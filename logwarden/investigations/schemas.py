@@ -1,6 +1,42 @@
-class InvestigationCreate:
-    pass
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from logwarden.investigations.investigation_status import InvestigationStatus
 
 
-class InvestigationResponse:
-    pass
+class InvestigationCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    incident_id: UUID
+    model_provider: str = Field(min_length=1)
+    model_name: str = Field(min_length=1)
+
+
+class InvestigationUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    model_provider: str | None = Field(default=None, min_length=1)
+    model_name: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "InvestigationUpdate":
+        for field_name in self.model_fields_set:
+            if getattr(self, field_name) is None:
+                raise ValueError(f"Field '{field_name}' cannot be null")
+        return self
+
+
+class InvestigationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    incident_id: UUID
+    status: InvestigationStatus
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    model_provider: str
+    model_name: str
+    error_message: str | None

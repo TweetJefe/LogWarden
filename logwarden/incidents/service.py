@@ -1,6 +1,8 @@
 from uuid import UUID
 
-from logwarden.incidents.exceptions import IncidentNotFoundError
+from sqlalchemy.exc import IntegrityError
+
+from logwarden.incidents.exceptions import IncidentConflictError, IncidentNotFoundError
 from logwarden.incidents.models import Incident
 from logwarden.incidents.repository import IncidentRepository
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse, IncidentUpdate
@@ -79,8 +81,13 @@ class IncidentService:
             return response
 
     async def delete_incident(self, incident_id: UUID) -> None:
-        async with self.repository.session.begin():
-            entity = await self.repository.get_incident_by_id(incident_id)
-            if entity is None:
-                raise IncidentNotFoundError(incident_id)
-            await self.repository.delete(entity)
+        try:
+            async with self.repository.session.begin():
+                entity = await self.repository.get_incident_by_id(incident_id)
+                if entity is None:
+                    raise IncidentNotFoundError(incident_id)
+                await self.repository.delete(entity)
+        except IntegrityError as exc:
+            if getattr(exc.orig, "sqlstate", None) == "23503":
+                raise IncidentConflictError(incident_id) from exc
+            raise

@@ -1,7 +1,9 @@
 from fastapi import APIRouter
 from logwarden.incidents.router import router as incident_router
 from logwarden.health.router import router as health_router
+from logwarden.investigations.router import router as investigation_router
 
 api_router = APIRouter()
 api_router.include_router(health_router)
 api_router.include_router(incident_router)
+api_router.include_router(investigation_router)
