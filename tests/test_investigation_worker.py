@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -18,19 +19,20 @@ from logwarden.investigations.exceptions import InvestigationConflictError
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.service import InvestigationService
+from logwarden.reports.schemas import ReportDraft
 from logwarden.workers.runner import claim_next, process_one
 
 
-def test_investigation_worker_lifecycle(tmp_path):
+def test_investigation_worker_lifecycle(tmp_path, monkeypatch):
     url = os.environ.get("LOGWARDEN_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to run the PostgreSQL worker test")
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with asyncio.Runner(loop_factory=loop_factory) as runner:
-        runner.run(check_lifecycle(tmp_path, url))
+        runner.run(check_lifecycle(tmp_path, url, monkeypatch))
 
 
-async def check_lifecycle(tmp_path, url):
+async def check_lifecycle(tmp_path, url, monkeypatch):
     engine = create_async_engine(url)
     settings = Settings(
         _env_file=None, database_url=url, log_source_root=tmp_path,
@@ -57,6 +59,7 @@ async def check_lifecycle(tmp_path, url):
                         for _ in range(2)
                     ]
                     session.add_all([first, second])
+                incident_id = incident.id
                 first_id, second_id = first.id, second.id
                 occurred_at = incident.created_at
                 service = InvestigationService(InvestigationRepository(session), IncidentRepository(session))
@@ -97,5 +100,35 @@ async def check_lifecycle(tmp_path, url):
                 failed = await service.get_by_id(second_id)
                 assert failed.status == "failed" and failed.finished_at is not None
                 assert failed.result is None and failed.error_message
+
+                path.write_text("\n".join(records), encoding="utf-8")
+                async with session.begin():
+                    ai_runs = [
+                        Investigation(incident_id=incident_id, model_provider="openrouter", model_name="vendor/model")
+                        for _ in range(2)
+                    ]
+                    session.add_all(ai_runs)
+                no_key_id, ready_id = [run.id for run in ai_runs]
+                await service.start(no_key_id)
+                await process_one(sessions, source)
+                missing_key = await service.get_by_id(no_key_id)
+                assert missing_key.status == "failed" and "OPENROUTER_API_KEY" in missing_key.error_message
+                assert missing_key.result.errors and missing_key.result.report is None
+
+                async def fake_analyze(lines, model_name, api_key):
+                    assert model_name == "vendor/model" and api_key.get_secret_value() == "test-key"
+                    return ReportDraft(
+                        assessment="hypotheses", summary="Timeout observed",
+                        hypotheses=[{"explanation": "Possible timeout", "confidence": "low", "line_numbers": [2]}],
+                        next_steps=["Check upstream latency"],
+                    )
+
+                monkeypatch.setattr("logwarden.workers.runner.analyze_logs", fake_analyze)
+                await service.start(ready_id)
+                await process_one(sessions, source, openrouter_api_key=SecretStr("test-key"))
+                ready = await service.get_by_id(ready_id)
+                assert ready.status == "completed"
+                assert ready.result.report.hypotheses[0].line_numbers == [2]
+                assert ready.result.report.analyzed_line_numbers == [1, 2, 3]
     finally:
         await engine.dispose()

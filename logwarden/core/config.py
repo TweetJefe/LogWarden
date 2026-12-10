@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,4 +15,5 @@ class Settings(BaseSettings):
     log_sources: dict[str, Path] = Field(default_factory=dict)
 
     redis_url: str = "redis://127.0.0.1:16379/0"
+    openrouter_api_key: SecretStr | None = None
     database_url: str

@@ -1,7 +1,10 @@
 import logging
 from datetime import datetime, timedelta
+from functools import partial
+from typing import NamedTuple
 from uuid import UUID
 
+from pydantic import SecretStr
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -10,6 +13,8 @@ from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.investigations.agents.log_analyst import ReportGenerationError, analyze_logs
+from logwarden.investigations.workflow import generate_report
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
@@ -31,7 +36,14 @@ def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
     return InvestigationResult(analyzed_lines=len(snapshot.lines), errors=errors)
 
 
-async def claim_next(session: AsyncSession) -> tuple[UUID, datetime] | None:
+class ClaimedRun(NamedTuple):
+    investigation_id: UUID
+    lease_until: datetime
+    provider: str
+    model_name: str
+
+
+async def claim_next(session: AsyncSession) -> ClaimedRun | None:
     async with session.begin():
         statement = (
             select(Investigation)
@@ -53,22 +65,28 @@ async def claim_next(session: AsyncSession) -> tuple[UUID, datetime] | None:
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
         run.lease_until = now + LEASE_DURATION
-        return run.id, run.lease_until
+        return ClaimedRun(run.id, run.lease_until, run.model_provider, run.model_name)
 
 
-async def process_one(sessions: async_sessionmaker, source: LogSourceClient) -> None:
+async def process_one(
+    sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
+) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
         if claim is None:
             return
-        investigation_id, lease_until = claim
+        investigation_id, lease_until = claim.investigation_id, claim.lease_until
         result = None
         error = None
         try:
             evidence = EvidenceService(EvidenceRepository(session), source)
             snapshot = await evidence.capture(investigation_id, occurred_at=None)
             result = analyze_snapshot(snapshot).model_dump()
-        except EvidenceConflictError as exc:
+            if claim.provider.casefold() == "openrouter":
+                analyze = partial(analyze_logs, model_name=claim.model_name, api_key=openrouter_api_key)
+                report = await generate_report(snapshot, analyze)
+                result["report"] = report.model_dump()
+        except (EvidenceConflictError, ReportGenerationError) as exc:
             error = str(exc)
         except Exception:
             logger.exception("Could not process investigation %s", investigation_id)

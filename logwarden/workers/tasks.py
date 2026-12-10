@@ -19,4 +19,4 @@ sessions = async_sessionmaker(engine, expire_on_commit=False)
 def process_next_investigation() -> None:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with asyncio.Runner(loop_factory=loop_factory) as runner:
-        runner.run(process_one(sessions, LogSourceClient(settings)))
+        runner.run(process_one(sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key))

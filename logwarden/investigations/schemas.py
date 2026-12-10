@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logwarden.investigations.investigation_status import InvestigationStatus
+from logwarden.reports.schemas import ReportResponse
 
 
 class InvestigationCreate(BaseModel):
@@ -51,6 +52,7 @@ class InvestigationErrorLine(BaseModel):
 
 
 class InvestigationResult(BaseModel):
+    report: ReportResponse | None = None
     analyzed_lines: int
     errors: list[InvestigationErrorLine]
 
