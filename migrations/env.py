@@ -1,6 +1,7 @@
 from logging.config import fileConfig
 from logwarden.core.config import Settings
 from logwarden.db.base import Base
+from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident
 from logwarden.investigations.models import Investigation
 from sqlalchemy import engine_from_config

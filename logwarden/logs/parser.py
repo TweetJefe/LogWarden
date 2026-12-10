@@ -12,6 +12,7 @@ from logwarden.logs.schemas import LogEntry
 class ParsedLogEntry:
     line_number: int
     entry: LogEntry
+    raw_line: str
 
 
 def parse_jsonl(text: str) -> Iterator[ParsedLogEntry]:
@@ -45,4 +46,4 @@ def parse_jsonl(text: str) -> Iterator[ParsedLogEntry]:
             )
             raise LogParseError(line_number, details) from exc
 
-        yield ParsedLogEntry(line_number=line_number, entry=entry)
+        yield ParsedLogEntry(line_number=line_number, entry=entry, raw_line=line.removesuffix("\r"))

@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 
 from logwarden.api.router import api_router
+from logwarden.evidence.exception_handlers import evidence_conflict_handler, evidence_not_found_handler
+from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoundError
 from logwarden.incidents.exception_handlers import (
     incident_conflict_handler,
     incident_not_found_handler,
@@ -16,6 +18,9 @@ from logwarden.investigations.exceptions import (
 )
 
 app = FastAPI()
+
+app.add_exception_handler(EvidenceNotFoundError, evidence_not_found_handler)
+app.add_exception_handler(EvidenceConflictError, evidence_conflict_handler)
 
 app.add_exception_handler(IncidentNotFoundError, incident_not_found_handler)
 app.add_exception_handler(IncidentConflictError, incident_conflict_handler)
