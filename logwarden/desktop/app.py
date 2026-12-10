@@ -1,0 +1,338 @@
+import os
+import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from tkinter import ttk
+
+from pydantic import ValidationError
+
+from logwarden.desktop.api import PAGE_SIZE, ApiError, DesktopApi
+from logwarden.desktop.widgets import INK, PAPER, set_theme, table, text_panel
+from logwarden.incidents.schemas import IncidentCreate
+from logwarden.investigations.schemas import InvestigationCreate
+
+
+def run_status(run):
+    if run.status == "pending" and run.queued_at:
+        return "В очереди"
+    return {"pending": "Готово к запуску", "running": "Идёт расследование",
+            "completed": "Завершено", "failed": "Ошибка", "cancelled": "Отменено"}[run.status]
+
+
+def local_time(value):
+    return value.astimezone().strftime("%d.%m.%Y %H:%M")
+
+
+class Desktop:
+    def __init__(self, root):
+        self.root = root
+        root.title("LogWarden")
+        root.geometry("1000x690")
+        root.minsize(720, 510)
+        root.configure(background=PAPER)
+        self.family = set_theme(root)
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="logwarden-http")
+        self.page = 0
+        self.busy = False
+        self.timer = None
+        self.api = None
+        self.incident_offset = 0
+        self.address = tk.StringVar(value=os.environ.get("LOGWARDEN_API_URL", "http://127.0.0.1:8000"))
+        self.notice = tk.StringVar()
+        header = tk.Frame(root, bg=INK, padx=22, pady=10)
+        header.pack(fill="x")
+        tk.Label(header, text="LogWarden", fg="white", bg=INK,
+                 font=(self.family, 15, "bold")).pack(side="left")
+        self.server = ttk.Button(header, text="Подключение", command=self.connection)
+        self.server.pack(side="right")
+        self.content = ttk.Frame(root, padding=(24, 16))
+        self.content.pack(fill="both", expand=True)
+        ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=680,
+                  style="Muted.TLabel").pack(fill="x")
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.connection()
+
+    def close(self):
+        self.page += 1
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.root.destroy()
+
+    def screen(self, title, back=None):
+        self.page += 1
+        self.busy = False
+        if self.timer is not None:
+            self.root.after_cancel(self.timer)
+            self.timer = None
+        for widget in self.content.winfo_children():
+            widget.destroy()
+        self.notice.set("")
+        if back:
+            ttk.Button(self.content, text="‹  Назад", command=back).pack(anchor="w", pady=(0, 7))
+        ttk.Label(self.content, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+
+    def request(self, work, done):
+        if self.busy:
+            return
+        self.busy = True
+        self.notice.set("Запрос к серверу…")
+        page = self.page
+        future = self.pool.submit(work)
+
+        def finish():
+            if self.page != page:
+                return
+            if not future.done():
+                self.root.after(70, finish)
+                return
+            self.busy = False
+            try:
+                value = future.result()
+            except ApiError as exc:
+                self.notice.set(str(exc))
+                return
+            self.notice.set("")
+            done(value)
+
+        self.root.after(30, finish)
+
+    def entry(self, label, default=""):
+        ttk.Label(self.content, text=label).pack(anchor="w", pady=(8, 3))
+        field = ttk.Entry(self.content, width=58)
+        field.insert(0, default)
+        field.pack(anchor="w", ipady=3)
+        return field
+
+    def button(self, label, action, parent=None, primary=False):
+        button = ttk.Button(parent or self.content, text=label, command=action,
+                            style="Primary.TButton" if primary else "TButton")
+        if parent is None:
+            button.pack(anchor="w", pady=(12, 0))
+        else:
+            button.pack(side="left", padx=(0, 6))
+        return button
+
+    def connection(self):
+        self.screen("Подключение к серверу", self.incidents if self.api else None)
+        ttk.Label(self.content, text="Адрес API").pack(anchor="w", pady=(10, 4))
+        field = ttk.Entry(self.content, textvariable=self.address, width=58)
+        field.pack(anchor="w", ipady=3)
+        field.focus_set()
+
+        def connect(event=None):
+            try:
+                candidate = DesktopApi(self.address.get())
+            except ApiError as exc:
+                self.notice.set(str(exc))
+                return
+
+            def connected(_):
+                self.api = candidate
+                self.server.configure(text=candidate.address)
+                self.incident_offset = 0
+                self.incidents()
+
+            self.request(candidate.check, connected)
+
+        field.bind("<Return>", connect)
+        self.button("Подключиться", connect, primary=True)
+
+    def pager(self, items, offset, navigate, open_selected):
+        bar = ttk.Frame(self.content)
+        bar.pack(fill="x")
+        if items:
+            self.button("Открыть", open_selected, bar, primary=True)
+        if offset:
+            self.button("Предыдущие", lambda: navigate(max(0, offset - PAGE_SIZE)), bar)
+        if len(items) > PAGE_SIZE:
+            self.button("Следующие", lambda: navigate(offset + PAGE_SIZE), bar)
+        if items:
+            ttk.Label(bar, text=f"{offset + 1}–{offset + min(PAGE_SIZE, len(items))}",
+                      style="Muted.TLabel").pack(side="right")
+
+    def incidents(self, offset=None):
+        if offset is not None:
+            self.incident_offset = offset
+        offset = self.incident_offset
+        self.screen("Инциденты")
+        bar = ttk.Frame(self.content)
+        bar.pack(fill="x")
+        self.button("Новый инцидент", self.new_incident, bar, primary=True)
+        self.button("Обновить", self.incidents, bar)
+
+        def loaded(items):
+            if not items:
+                ttk.Label(self.content, text="Инцидентов на этой странице нет.").pack(anchor="w", pady=12)
+            rows = [(i.service_name, i.error_code, i.description, local_time(i.created_at))
+                    for i in items[:PAGE_SIZE]]
+            action = table(self.content, [("Сервис", 150), ("HTTP", 68), ("Описание", 350), ("Создан", 145)],
+                           rows, lambda n: self.incident(items[n]))
+            self.pager(items, offset, self.incidents, action)
+
+        self.request(partial(self.api.incidents, offset), loaded)
+
+    def new_incident(self):
+        self.screen("Новый инцидент", self.incidents)
+        name = self.entry("Сервис")
+        code = self.entry("Код HTTP", "500")
+        description = self.entry("Описание")
+
+        def save():
+            try:
+                data = IncidentCreate(service_name=name.get(), error_code=code.get(), description=description.get())
+            except ValidationError:
+                self.notice.set("Введите сервис (до 100 символов), описание (до 2000) и код от 400 до 599.")
+                return
+            self.request(partial(self.api.create_incident, data), self.incident)
+
+        self.button("Создать инцидент", save, primary=True)
+
+    def incident(self, incident, offset=0):
+        self.screen(incident.service_name, self.incidents)
+        ttk.Label(self.content, text=f"HTTP {incident.error_code}   ·   {local_time(incident.created_at)}",
+                  style="Muted.TLabel").pack(anchor="w")
+        description = tk.Text(self.content, height=3, wrap="word", borderwidth=0,
+                              background=PAPER, foreground=INK, font=(self.family, 10))
+        description.insert("1.0", incident.description)
+        description.configure(state="disabled")
+        description.pack(fill="x", pady=(4, 10))
+        ttk.Label(self.content, text="Расследования", style="Heading.TLabel").pack(anchor="w")
+        back = partial(self.incident, incident, offset)
+        bar = ttk.Frame(self.content)
+        bar.pack(fill="x", pady=(8, 0))
+        self.button("Новое расследование", lambda: self.new_run(incident, back), bar, primary=True)
+        self.button("Обновить", back, bar)
+
+        def loaded(items):
+            if not items:
+                ttk.Label(self.content, text="На этой странице пока нет расследований.").pack(anchor="w", pady=8)
+            rows = [(local_time(r.created_at), run_status(r), r.model_provider, r.model_name)
+                    for r in items[:PAGE_SIZE]]
+            action = table(self.content, [("Создано", 145), ("Статус", 160), ("Провайдер", 120), ("Модель", 250)],
+                           rows, lambda n: self.run(items[n].id, back))
+            self.pager(items, offset, partial(self.incident, incident), action)
+
+        self.request(partial(self.api.runs, incident.id, offset), loaded)
+
+    def new_run(self, incident, back):
+        self.screen("Новое расследование", back)
+        ttk.Label(self.content, text=incident.service_name, style="Muted.TLabel").pack(anchor="w")
+        mode = tk.StringVar(value="local")
+        ttk.Radiobutton(self.content, text="Локальный разбор ошибок", variable=mode, value="local").pack(anchor="w")
+        ttk.Radiobutton(self.content, text="ИИ-отчёт через OpenRouter", variable=mode, value="openrouter").pack(anchor="w")
+        model = self.entry("Модель OpenRouter")
+
+        def update_model(*_):
+            model.configure(state="normal" if mode.get() == "openrouter" else "disabled")
+
+        mode.trace_add("write", update_model)
+        update_model()
+
+        def create():
+            model_name = model.get().strip() if mode.get() == "openrouter" else "log-errors"
+            if not model_name:
+                self.notice.set("Введите идентификатор модели OpenRouter.")
+                return
+            data = InvestigationCreate(incident_id=incident.id, model_provider=mode.get(), model_name=model_name)
+            self.request(partial(self.api.create_run, data), lambda run: self.run(run.id, back))
+
+        self.button("Создать расследование", create, primary=True)
+
+    def run(self, run_id, back, detail=None):
+        reload = partial(self.run, run_id, back)
+        self.screen("Расследование", back)
+        bar = ttk.Frame(self.content)
+        bar.pack(fill="x")
+        self.button("Обновить", reload, bar)
+
+        def loaded(run):
+            ttk.Label(self.content, text=f"{run_status(run)}   ·   {run.model_provider} / {run.model_name}",
+                      style="Heading.TLabel").pack(anchor="w", pady=(10, 2))
+            if run.status == "pending" and run.queued_at is None:
+                self.button("Запустить", lambda: self.request(partial(self.api.start, run.id), lambda _: reload()),
+                            bar, primary=True)
+            elif run.status in {"pending", "running"}:
+                self.notice.set("Статус обновляется автоматически.")
+                def poll():
+                    self.timer = None
+                    def refreshed(current):
+                        if current == run:
+                            self.notice.set("Статус обновляется автоматически.")
+                            self.timer = self.root.after(2000, poll)
+                        else:
+                            self.run(run_id, back, current)
+                    self.request(partial(self.api.detail, run_id), refreshed)
+                self.timer = self.root.after(2000, poll)
+
+            if run.result is not None or run.status in {"completed", "failed"}:
+                self.button("Открыть снимок", lambda: self.evidence(run.id, reload), bar)
+            text = text_panel(self.content, self.family)
+            self.render_result(text, run, lambda n: self.evidence(run.id, reload, n))
+
+        if detail is None:
+            self.request(partial(self.api.detail, run_id), loaded)
+        else:
+            loaded(detail)
+
+    def render_result(self, text, run, show_line):
+        def link(n):
+            tag = f"line-{n}"
+            text.insert("end", f"Строка {n}", ("reference", tag))
+            text.tag_bind(tag, "<Button-1>", lambda event: show_line(n))
+
+        if run.error_message:
+            text.insert("end", run.error_message + "\n")
+        result = run.result
+        if result is not None:
+            if result.report:
+                report = result.report
+                title = "Недостаточно данных" if report.assessment == "insufficient_evidence" else "ИИ-отчёт"
+                text.insert("end", title + "\n", "heading")
+                text.insert("end", report.summary + "\n")
+                confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
+                for hypothesis in report.hypotheses:
+                    text.insert("end", hypothesis.explanation + "\n", "heading")
+                    text.insert("end", f"Уверенность: {confidence[hypothesis.confidence]}   ")
+                    for n in hypothesis.line_numbers:
+                        link(n)
+                        text.insert("end", "   ")
+                    text.insert("end", "\n")
+                text.insert("end", "Что проверить дальше\n", "heading")
+                for step in report.next_steps:
+                    text.insert("end", f"• {step}\n")
+            text.insert("end", f"Ошибки в снимке: {len(result.errors)}\n", "heading")
+            text.insert("end", f"Проверено строк: {result.analyzed_lines}\n")
+            for error in result.errors:
+                link(error.line_number)
+                text.insert("end", f"   {error.level}   {error.message}\n")
+        text.configure(state="disabled")
+
+    def evidence(self, run_id, back, line=None):
+        self.screen("Снимок логов", back)
+        self.button("Обновить", lambda: self.evidence(run_id, back, line))
+
+        def loaded(snapshot):
+            ttk.Label(self.content, text=f"{snapshot.source_path}   ·   {len(snapshot.lines)} из {snapshot.matched_count}",
+                      style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+            text = text_panel(self.content, self.family)
+            target = None
+            for item in snapshot.lines:
+                start = text.index("end-1c")
+                text.insert("end", f"{item.line_number}    {item.raw_line}\n")
+                if item.line_number == line:
+                    target = start
+                    text.tag_add("highlight", start, "end-1c")
+            if not snapshot.lines:
+                text.insert("end", "В этом снимке нет строк.")
+            text.configure(state="disabled")
+            if target:
+                text.see(target)
+            elif line is not None:
+                self.notice.set(f"Строка {line} отсутствует в снимке.")
+
+        self.request(partial(self.api.evidence, run_id), loaded)
+
+
+def main():
+    root = tk.Tk()
+    Desktop(root)
+    root.mainloop()

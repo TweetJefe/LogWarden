@@ -1,0 +1,65 @@
+import tkinter as tk
+from tkinter import font, ttk
+
+INK = "#172d32"
+TEAL = "#006c60"
+PAPER = "#f4f7f6"
+MUTED = "#496461"
+
+
+def set_theme(root):
+    family = "Inter" if "Inter" in font.families(root) else "Segoe UI"
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", font=(family, 10), background=PAPER, foreground=INK)
+    style.configure("TButton", padding=(12, 7))
+    style.configure("Primary.TButton", background=TEAL, foreground="white", borderwidth=0)
+    style.map("Primary.TButton", background=[("active", "#00564d"), ("pressed", "#00473f")])
+    style.configure("Title.TLabel", font=(family, 22, "bold"))
+    style.configure("Heading.TLabel", font=(family, 13, "bold"))
+    style.configure("Muted.TLabel", foreground=MUTED)
+    style.configure("Treeview", rowheight=32, background="white", fieldbackground="white")
+    style.configure("Treeview.Heading", padding=(5, 6), font=(family, 10, "bold"))
+    style.map("Treeview", background=[("selected", TEAL)], foreground=[("selected", "white")])
+    return family
+
+
+def table(parent, columns, rows, open_row):
+    frame = ttk.Frame(parent)
+    frame.pack(fill="both", expand=True, pady=(12, 6))
+    tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", selectmode="browse")
+    for name, width in columns:
+        tree.heading(name, text=name)
+        tree.column(name, width=width, minwidth=60, anchor="w")
+    scrollbar = ttk.Scrollbar(frame, command=tree.yview)
+    tree.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    tree.pack(fill="both", expand=True)
+    for index, row in enumerate(rows):
+        tree.insert("", "end", iid=str(index), values=row)
+
+    def open_selected(event=None):
+        if tree.selection():
+            open_row(int(tree.selection()[0]))
+
+    tree.bind("<Double-1>", open_selected)
+    tree.bind("<Return>", open_selected)
+    if rows:
+        tree.selection_set("0")
+        tree.focus("0")
+    return open_selected
+
+
+def text_panel(parent, family):
+    frame = ttk.Frame(parent)
+    frame.pack(fill="both", expand=True, pady=(10, 0))
+    text = tk.Text(frame, wrap="word", padx=14, pady=12, borderwidth=0, font=(family, 11),
+                   background="white", foreground=INK, spacing3=4)
+    bar = ttk.Scrollbar(frame, command=text.yview)
+    text.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    text.pack(fill="both", expand=True)
+    text.tag_configure("heading", font=(family, 13, "bold"), spacing1=10)
+    text.tag_configure("reference", foreground=TEAL, underline=True)
+    text.tag_configure("highlight", background="#fbe8a4")
+    return text
