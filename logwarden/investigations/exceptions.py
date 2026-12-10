@@ -10,4 +10,4 @@ class InvestigationNotFoundError(Exception):
 class InvestigationConflictError(Exception):
     def __init__(self, investigation_id: UUID):
         self.investigation_id = investigation_id
-        super().__init__("Only pending investigations can be changed or deleted")
+        super().__init__("Only pending investigations without a start request can be changed or deleted")

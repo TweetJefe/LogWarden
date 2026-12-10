@@ -1,6 +1,6 @@
 from datetime import datetime
 from uuid import UUID
-from sqlalchemy import DateTime, Enum, ForeignKey, Text, Uuid, func, text
+from sqlalchemy import JSON, DateTime, Enum, ForeignKey, Index, Text, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
 from logwarden.investigations.investigation_status import InvestigationStatus
@@ -8,6 +8,15 @@ from logwarden.investigations.investigation_status import InvestigationStatus
 
 class Investigation(Base):
     __tablename__ = 'investigations'
+
+    __table_args__ = (
+        Index("ix_investigations_work_queue", "queued_at", "id",
+              postgresql_where=text("queued_at IS NOT NULL AND status IN ('pending', 'running')")),
+    )
+
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
     id: Mapped[UUID] = mapped_column(
         Uuid,

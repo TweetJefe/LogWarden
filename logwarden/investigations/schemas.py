@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -35,8 +36,24 @@ class InvestigationResponse(BaseModel):
     incident_id: UUID
     status: InvestigationStatus
     created_at: datetime
+    queued_at: datetime | None
     started_at: datetime | None
     finished_at: datetime | None
     model_provider: str
     model_name: str
     error_message: str | None
+
+
+class InvestigationErrorLine(BaseModel):
+    line_number: int
+    level: Literal["ERROR", "CRITICAL"]
+    message: str
+
+
+class InvestigationResult(BaseModel):
+    analyzed_lines: int
+    errors: list[InvestigationErrorLine]
+
+
+class InvestigationDetail(InvestigationResponse):
+    result: InvestigationResult | None

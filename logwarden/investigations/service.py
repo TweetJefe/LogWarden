@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from logwarden.incidents.exceptions import IncidentNotFoundError
@@ -11,6 +12,7 @@ from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.schemas import (
     InvestigationCreate,
+    InvestigationDetail,
     InvestigationResponse,
     InvestigationUpdate,
 )
@@ -34,12 +36,21 @@ class InvestigationService:
             response = InvestigationResponse.model_validate(created)
         return response
 
-    async def get_by_id(self, investigation_id: UUID) -> InvestigationResponse:
+    async def start(self, investigation_id: UUID) -> InvestigationResponse:
+        async with self.repository.session.begin():
+            entity = await self.repository.get_for_update(investigation_id)
+            if entity is None:
+                raise InvestigationNotFoundError(investigation_id)
+            if entity.status == InvestigationStatus.PENDING and entity.queued_at is None:
+                entity.queued_at = datetime.now(timezone.utc)
+            return InvestigationResponse.model_validate(entity)
+
+    async def get_by_id(self, investigation_id: UUID) -> InvestigationDetail:
         async with self.repository.session.begin():
             entity = await self.repository.get_by_id(investigation_id)
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
-            return InvestigationResponse.model_validate(entity)
+            return InvestigationDetail.model_validate(entity)
 
     async def get_investigations(
         self, limit: int, offset: int, incident_id: UUID | None = None,
@@ -51,10 +62,10 @@ class InvestigationService:
         self, investigation_id: UUID, data: InvestigationUpdate,
     ) -> InvestigationResponse:
         async with self.repository.session.begin():
-            entity = await self.repository.get_by_id(investigation_id)
+            entity = await self.repository.get_for_update(investigation_id)
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
-            if entity.status != InvestigationStatus.PENDING:
+            if entity.status != InvestigationStatus.PENDING or entity.queued_at is not None:
                 raise InvestigationConflictError(investigation_id)
             updated = await self.repository.update(
                 entity, data.model_dump(exclude_unset=True),
@@ -64,9 +75,9 @@ class InvestigationService:
 
     async def delete(self, investigation_id: UUID) -> None:
         async with self.repository.session.begin():
-            entity = await self.repository.get_by_id(investigation_id)
+            entity = await self.repository.get_for_update(investigation_id)
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
-            if entity.status != InvestigationStatus.PENDING:
+            if entity.status != InvestigationStatus.PENDING or entity.queued_at is not None:
                 raise InvestigationConflictError(investigation_id)
             await self.repository.delete(entity)

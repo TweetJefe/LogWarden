@@ -1,4 +1,9 @@
 services:
+  redis:
+    image: redis:8-alpine
+    ports:
+      - "127.0.0.1:16379:6379"
+
   postgres:
     image: postgres:18
     environment:

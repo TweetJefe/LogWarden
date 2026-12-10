@@ -14,4 +14,5 @@ class Settings(BaseSettings):
     log_source_root: Path = Path("data/log-sources")
     log_sources: dict[str, Path] = Field(default_factory=dict)
 
+    redis_url: str = "redis://127.0.0.1:16379/0"
     database_url: str

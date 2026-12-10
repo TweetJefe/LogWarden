@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query, Response
 from logwarden.investigations.dependencies import InvestigationServiceDependency
 from logwarden.investigations.schemas import (
     InvestigationCreate,
+    InvestigationDetail,
     InvestigationResponse,
     InvestigationUpdate,
 )
@@ -30,10 +31,23 @@ async def get_investigations(
     return await service.get_investigations(limit, offset, incident_id)
 
 
-@router.get("/{investigation_id}", response_model=InvestigationResponse)
+@router.post(
+    "/{investigation_id}/start", response_model=InvestigationResponse, status_code=202,
+    responses={200: {"model": InvestigationResponse, "description": "Investigation already finished"}},
+)
+async def start_investigation(
+    investigation_id: UUID, service: InvestigationServiceDependency, response: Response,
+) -> InvestigationResponse:
+    investigation = await service.start(investigation_id)
+    if investigation.status in {"completed", "failed", "cancelled"}:
+        response.status_code = 200
+    return investigation
+
+
+@router.get("/{investigation_id}", response_model=InvestigationDetail)
 async def get_investigation(
     investigation_id: UUID, service: InvestigationServiceDependency,
-) -> InvestigationResponse:
+) -> InvestigationDetail:
     return await service.get_by_id(investigation_id)
 
 

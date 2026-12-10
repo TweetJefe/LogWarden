@@ -1,1 +1,22 @@
+import asyncio
+import sys
 
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from logwarden.core.config import Settings
+from logwarden.integrations.log_source import LogSourceClient
+from logwarden.workers.celery_app import app
+from logwarden.workers.runner import process_one
+
+settings = Settings()
+# Every invocation gets its own event loop. Never reuse connections across loops or forks.
+engine = create_async_engine(settings.database_url, poolclass=NullPool)
+sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+
+@app.task(name="logwarden.process_next_investigation")
+def process_next_investigation() -> None:
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    with asyncio.Runner(loop_factory=loop_factory) as runner:
+        runner.run(process_one(sessions, LogSourceClient(settings)))
