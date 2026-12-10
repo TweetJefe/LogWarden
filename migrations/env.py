@@ -5,6 +5,7 @@ from logwarden.incidents.models import Incident
 from logwarden.investigations.models import Investigation
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
+from logwarden.logs.models import LogArtifact
 
 from alembic import context
 
