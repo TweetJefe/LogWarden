@@ -1,5 +1,7 @@
-from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -9,5 +11,7 @@ class Settings(BaseSettings):
     )
 
     log_storage_dir: Path = Path("data/logs")
+    log_source_root: Path = Path("data/log-sources")
+    log_sources: dict[str, Path] = Field(default_factory=dict)
 
     database_url: str
