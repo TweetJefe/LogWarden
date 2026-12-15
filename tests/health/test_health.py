@@ -2,7 +2,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
-from requests_toolbelt.adapters.appengine import monkeypatch
 from sqlalchemy.exc import SQLAlchemyError
 
 from logwarden.db.dependencies import get_session
@@ -15,7 +14,7 @@ def client():
         yield client
 
 @pytest.fixture
-def mock_session(mockeypatch):
+def mock_session(monkeypatch):
     session = AsyncMock()
     monkeypatch.setitem(
         app.dependency_overrides,
