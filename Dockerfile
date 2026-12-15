@@ -7,17 +7,27 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-default-groups --no-install-project --no-python-downloads
 
-FROM base AS api
+FROM builder AS worker-builder
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-default-groups --group worker --no-install-project --no-python-downloads
+
+FROM base AS runtime
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
 RUN groupadd --system logwarden && useradd --system --gid logwarden --create-home logwarden
+USER logwarden
+
+FROM runtime AS worker
+COPY --from=worker-builder /app/.venv /app/.venv
+COPY logwarden/ ./logwarden/
+CMD ["celery", "-A", "logwarden.workers.celery_app:app", "worker", "--concurrency=2", "-l", "INFO"]
+
+FROM runtime AS api
 COPY --from=builder /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY migrations/ ./migrations/
 COPY logwarden/ ./logwarden/
-
-USER logwarden
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "logwarden.main:app", "--host", "0.0.0.0", "--port", "8000"]

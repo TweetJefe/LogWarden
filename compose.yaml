@@ -1,8 +1,48 @@
+x-api-build: &api-build
+  context: .
+  target: api
+
+x-database: &database
+  DATABASE_URL: postgresql+psycopg://logwarden:logwarden@postgres:5432/logwarden
+
+x-log-environment: &log-environment
+  <<: *database
+  LOG_SOURCE_ROOT: /logs
+  LOG_SOURCES:
+
+x-log-volume: &log-volume
+  type: bind
+  source: ${LOG_SOURCE_ROOT:-./data/log-sources}
+  target: /logs
+  read_only: true
+
+x-celery: &celery
+  build:
+    context: .
+    target: worker
+  restart: unless-stopped
+  depends_on:
+    migrations:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+x-celery-health: &celery-health
+  interval: 30s
+  timeout: 10s
+  start_period: 15s
+  retries: 3
+
 services:
   redis:
     image: redis:8-alpine
     ports:
-      - "127.0.0.1:16379:6379"
+      - "127.0.0.1:${LOGWARDEN_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   postgres:
     image: postgres:18
@@ -11,7 +51,7 @@ services:
       POSTGRES_USER: logwarden
       POSTGRES_PASSWORD: logwarden
     ports:
-      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:${LOGWARDEN_POSTGRES_PORT:-15432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -19,6 +59,54 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrations:
+    build: *api-build
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: *api-build
+    restart: unless-stopped
+    environment: *log-environment
+    volumes:
+      - *log-volume
+    ports:
+      - "127.0.0.1:${LOGWARDEN_API_PORT:-8000}:8000"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  worker:
+    <<: *celery
+    environment:
+      <<: *log-environment
+      REDIS_URL: redis://redis:6379/0
+      OPENROUTER_API_KEY:
+    volumes:
+      - *log-volume
+    healthcheck:
+      <<: *celery-health
+      test: ["CMD-SHELL", "celery -A logwarden.workers.celery_app:app inspect ping -d celery@$$HOSTNAME -t 5"]
+
+  beat:
+    <<: *celery
+    command: ["celery", "-A", "logwarden.workers.celery_app:app", "beat", "--schedule=/tmp/celerybeat-schedule", "--enable-remote-control", "-l", "INFO"]
+    environment:
+      <<: *database
+      REDIS_URL: redis://redis:6379/0
+    healthcheck:
+      <<: *celery-health
+      test: ["CMD-SHELL", "celery -A logwarden.workers.celery_app:app inspect ping -d celerybeat@$$HOSTNAME -t 5"]
 
 volumes:
   postgres_data:
