@@ -15,11 +15,11 @@ def client():
         yield client
 
 @pytest.fixture
-def session():
+def mock_session(mockeypatch):
     session = AsyncMock()
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_session(),
+        get_session,
         lambda: session,
     )
 
