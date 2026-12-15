@@ -1,0 +1,13 @@
+**
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!migrations/
+migrations/**
+!migrations/**/*.py
+!migrations/script.py.mako
+!logwarden/
+logwarden/**
+!logwarden/**/*.py
+**/__pycache__/
+**/.env*
