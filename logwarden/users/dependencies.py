@@ -1,0 +1,36 @@
+from typing import Annotated
+
+from fastapi import Depends
+
+from logwarden.auth.dependencies import PasswordServiceDependency
+from logwarden.db.dependencies import SessionDependency
+from logwarden.users.repository import UserRepository
+from logwarden.users.service import UserService
+
+
+def get_user_repository(
+    session: SessionDependency,
+) -> UserRepository:
+    return UserRepository(session=session)
+
+
+UserRepositoryDependency = Annotated[
+    UserRepository,
+    Depends(get_user_repository),
+]
+
+
+def get_user_service(
+    repository: UserRepositoryDependency,
+    password_service: PasswordServiceDependency,
+) -> UserService:
+    return UserService(
+        repository=repository,
+        password_service=password_service,
+    )
+
+
+UserServiceDependency = Annotated[
+    UserService,
+    Depends(get_user_service),
+]
