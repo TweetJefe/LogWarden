@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
-
+from logwarden.users.enums import UserRole
 from logwarden.auth.passwords import PasswordService
 from logwarden.users.exceptions import (
     UsernameTakenError, UserNotFoundError,
@@ -23,6 +23,8 @@ class UserService:
     async def create_user(
             self,
             data: UserCreate,
+            *,
+            role: UserRole = UserRole.VIEWER
     ) -> UserResponse:
         hashed_password = await self.password_service.hash_password(
             data.password.get_secret_value()
@@ -32,6 +34,7 @@ class UserService:
             user = await self.repository.create(
                 username = data.username,
                 password_hash = hashed_password,
+                role = role,
             )
 
             if user is None:

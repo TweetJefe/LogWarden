@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from logwarden.users.enums import UserRole
+
 
 Username = Annotated[str, Field(pattern=r"^[a-z0-9_]{3,64}$")]
 
@@ -26,6 +28,7 @@ class UserResponse(BaseModel):
 
     id: UUID
     username: str
+    role: UserRole
     is_active: bool
     created_at: datetime
     updated_at: datetime

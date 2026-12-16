@@ -4,6 +4,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from logwarden.users.enums import UserRole
 from logwarden.users.models import User
 
 
@@ -31,17 +32,21 @@ class UserRepository:
             *,
             username: str,
             password_hash: str,
+            role: UserRole,
     ) -> User | None:
-        statement = (insert(User)
-        .values(
-            username=username,
-            password_hash=password_hash,
+        statement = (
+            insert(User)
+            .values(
+                username=username,
+                password_hash=password_hash,
+                role=role,
+            )
+            .on_conflict_do_nothing(
+                constraint="uq_users_username",
+            )
+            .returning(User)
         )
-        .on_conflict_do_nothing(
-            constraint="uq_users_username",
-        )
-        .returning(User)
-    )
+
         return await self.session.scalar(statement)
 
     async def update(

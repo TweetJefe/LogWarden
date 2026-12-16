@@ -11,11 +11,12 @@ from sqlalchemy import (
     Uuid,
     func,
     text,
-    true,
+    true, Enum,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from logwarden.db.base import Base
+from logwarden.users.enums import UserRole
 
 
 class User(Base):
@@ -70,4 +71,19 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+    role: Mapped[UserRole] = mapped_column(
+        Enum(
+            UserRole,
+            values_callable=lambda roles: [
+                role.value for role in roles
+            ],
+            native_enum=False,
+            create_constraint=True,
+            name="ck_users_role",
+            length=16,
+        ),
+        nullable=False,
+        server_default=UserRole.VIEWER.value,
     )
