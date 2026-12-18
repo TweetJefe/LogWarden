@@ -24,7 +24,7 @@ def get_token_service() -> TokenService:
 
     secret = settings.jwt_secret_key
 
-    if secret is None or len(secret.get_secert_value().encode()) < 32:
+    if secret is None or len(secret.get_secret_value().encode()) < 32:
         raise RuntimeError(
             "JWT_SECRET_KEY must contain at least 32 bytes"
         )
