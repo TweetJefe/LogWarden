@@ -44,7 +44,7 @@ async def _create_admin(data: UserCreate) -> None:
 
 @app.command("create-admin")
 def create_admin():
-    """Crate administrator."""
+    """Create administrator."""
     username = typer.prompt("Username")
     password = typer.prompt(
         "Password",
@@ -74,7 +74,7 @@ def create_admin():
     try:
         asyncio.run(
             _create_admin(data),
-            loopd_factory = factory
+            loop_factory = factory
         )
     except UsernameTakenError:
         typer.echo(
@@ -90,5 +90,9 @@ def create_admin():
         raise typer.Exit(code = 1) from None
 
     typer.echo(
-        f"Admin {data.username} crated successfully."
+        f"Admin {data.username} created successfully."
     )
+
+
+if __name__ == "__main__":
+    app()
