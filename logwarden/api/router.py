@@ -1,13 +1,17 @@
 from fastapi import APIRouter
-from logwarden.evidence.router import router as evidence_router
-from logwarden.incidents.router import router as incident_router
-from logwarden.health.router import router as health_router
-from logwarden.investigations.router import router as investigation_router
+
 from logwarden.auth.router import router as auth_router
+from logwarden.evidence.router import router as evidence_router
+from logwarden.health.router import router as health_router
+from logwarden.incidents.router import router as incident_router
+from logwarden.investigations.router import router as investigation_router
+
+v1_router = APIRouter(prefix="/api/v1")
+v1_router.include_router(auth_router)
+v1_router.include_router(incident_router)
+v1_router.include_router(investigation_router)
+v1_router.include_router(evidence_router)
 
 api_router = APIRouter()
 api_router.include_router(health_router)
-api_router.include_router(auth_router)
-api_router.include_router(incident_router)
-api_router.include_router(investigation_router)
-api_router.include_router(evidence_router)
+api_router.include_router(v1_router)

@@ -43,7 +43,7 @@ async def user(session: AsyncSession, monkeypatch) -> UserResponse:
 async def test_login_success(
     client: AsyncClient, user: UserResponse, session: AsyncSession, token_service: TokenService,
 ):
-    response = await client.post("/auth/login", json=CREDENTIALS)
+    response = await client.post("/api/v1/auth/login", json=CREDENTIALS)
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -71,7 +71,7 @@ async def test_login_rejected(
         async with session.begin():
             await session.execute(update(User).where(User.id == user.id).values(is_active=False))
 
-    response = await client.post("/auth/login", json=data)
+    response = await client.post("/api/v1/auth/login", json=data)
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid username or password"}
@@ -106,7 +106,7 @@ async def test_account_changed_during_verification(
         return valid
 
     monkeypatch.setattr(passwords, "verify_password", verify_and_change)
-    response = await client.post("/auth/login", json=CREDENTIALS)
+    response = await client.post("/api/v1/auth/login", json=CREDENTIALS)
 
     assert response.status_code == 401
     assert not session.in_transaction()
@@ -126,7 +126,7 @@ async def test_account_changed_during_verification(
     ids=["empty_password", "missing_username", "extra_field", "long_password", "invalid_username"],
 )
 async def test_invalid_login_request_does_not_echo_input(client: AsyncClient, data):
-    response = await client.post("/auth/login", json=data)
+    response = await client.post("/api/v1/auth/login", json=data)
 
     assert response.status_code == 422
     assert response.json() == {"detail": "Invalid login request"}
@@ -135,7 +135,7 @@ async def test_invalid_login_request_does_not_echo_input(client: AsyncClient, da
 
 
 async def test_other_routes_keep_validation_details(client: AsyncClient):
-    response = await client.get("/incidents/not-a-uuid")
+    response = await client.get("/api/v1/incidents/not-a-uuid")
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["path", "incident_id"]

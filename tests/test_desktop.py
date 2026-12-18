@@ -10,7 +10,8 @@ from logwarden.investigations.schemas import InvestigationCreate
 DATE = "2026-01-02T03:04:05Z"
 
 
-def test_api_flow_uses_configured_prefix_and_scopes_history():
+@pytest.mark.parametrize("suffix", ["/", "/api/v1/"])
+def test_api_flow_uses_configured_prefix_and_scopes_history(suffix):
     incident_id, run_id = uuid4(), uuid4()
     incident = dict(id=str(incident_id), created_at=DATE, updated_at=DATE, service_name="payments",
                     error_code=500, description="timeouts")
@@ -31,8 +32,12 @@ def test_api_flow_uses_configured_prefix_and_scopes_history():
     }
 
     def serve(request):
-        assert request.url.path.startswith("/prefix/")
-        route = request.url.path.removeprefix("/prefix/")
+        if request.url.path == "/prefix/health":
+            route = "health"
+        else:
+            assert request.url.path.startswith("/prefix/api/v1/")
+            route = request.url.path.removeprefix("/prefix/api/v1/")
+            assert route != "health"
         if request.method == "GET" and route in {"incidents", "investigations"}:
             assert request.url.params["offset"] == str(PAGE_SIZE)
             assert request.url.params["limit"] == str(PAGE_SIZE + 1)
@@ -40,7 +45,7 @@ def test_api_flow_uses_configured_prefix_and_scopes_history():
             assert request.url.params["incident_id"] == str(incident_id)
         return httpx.Response(200, json=routes[request.method, route])
 
-    api = DesktopApi("https://remote.test/prefix/", transport=httpx.MockTransport(serve))
+    api = DesktopApi(f"https://remote.test/prefix{suffix}", transport=httpx.MockTransport(serve))
     api.check()
     assert api.create_incident(IncidentCreate(**incident)).id == incident_id
     assert api.incidents(PAGE_SIZE)[0].id == incident_id

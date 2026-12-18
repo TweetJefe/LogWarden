@@ -7,6 +7,7 @@ from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
 
+API_PREFIX = "/api/v1"
 PAGE_SIZE = 25
 
 
@@ -21,13 +22,14 @@ class DesktopApi:
         except httpx.InvalidURL as exc:
             raise ApiError("Некорректный адрес сервера.") from exc
         if url.scheme not in {"https", "http"} or not url.host or url.userinfo or url.query or url.fragment:
-            raise ApiError("Введите адрес API в формате http://localhost:8000 или https://server/api.")
-        self.address = str(url).rstrip("/")
+            raise ApiError("Введите адрес API в формате http://localhost:8000 или https://server/logwarden.")
+        self.address = str(url).rstrip("/").removesuffix(API_PREFIX)
         self.transport = transport
 
-    def request(self, method, path, schema, **kwargs):
+    def request(self, method, path, schema, *, versioned=True, **kwargs):
+        base_url = self.address + (API_PREFIX if versioned else "")
         try:
-            with httpx.Client(base_url=self.address + "/", timeout=10, transport=self.transport) as client:
+            with httpx.Client(base_url=base_url + "/", timeout=10, transport=self.transport) as client:
                 response = client.request(method, path, **kwargs)
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -47,7 +49,7 @@ class DesktopApi:
             raise ApiError("Ответ сервера не соответствует формату LogWarden.") from exc
 
     def check(self):
-        if self.request("GET", "health", dict).get("status") != "ok":
+        if self.request("GET", "health", dict, versioned=False).get("status") != "ok":
             raise ApiError("Сервер не подтвердил готовность.")
 
     def incidents(self, offset: int):
