@@ -18,9 +18,10 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     database_url: str
 
-jwt_secret_key: SecretStr | None = None
+    jwt_secret_key: SecretStr | None = None
 
-jwt_access_token_expire_minutes: int = Field(
-    default=15,
-    gt=0,
-)
+    jwt_access_token_expire_minutes: int = Field(
+        default=15,
+        gt=0,
+    )
+
