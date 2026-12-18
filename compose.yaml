@@ -71,7 +71,10 @@ services:
   api:
     build: *api-build
     restart: unless-stopped
-    environment: *log-environment
+    environment:
+      <<: *log-environment
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-15}
     volumes:
       - *log-volume
     ports:

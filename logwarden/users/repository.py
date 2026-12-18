@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,3 +61,26 @@ class UserRepository:
                      .returning(User))
 
         return await self.session.scalar(statement)
+
+    async def record_login(
+            self,
+            *,
+            user_id: UUID,
+            username: str,
+            password_hash: str,
+    ) -> bool:
+        statement = (
+            update(User)
+            .where(
+                User.id == user_id,
+                User.username == username,
+                User.is_active.is_(True),
+                User.password_hash == password_hash,
+            )
+            .values(last_login_at=func.now())
+            .returning(User.id)
+        )
+
+        result = await self.session.scalar(statement)
+
+        return result is not None

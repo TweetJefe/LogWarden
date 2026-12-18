@@ -6,6 +6,7 @@ class PasswordService:
 
     def __init__(self, password_hasher: PasswordHash):
         self.password_hasher = password_hasher
+        self.dummy_hash = password_hasher.hash("dummy-password")
 
 
     async def hash_password(
