@@ -42,6 +42,7 @@ class GitEvidence(EvidenceItem):
 
 class ApiEvidence(EvidenceItem):
     source: Literal["api"] = "api"
+    line_number: int | None = Field(default=None, strict=True, gt=0)
     request_id: str = Field(pattern=r"^[a-zA-Z0-9._:-]{1,128}$")
     timestamp: AwareDatetime
     method: str = Field(pattern=r"^[A-Z]{1,16}$")
@@ -59,6 +60,9 @@ Evidence = Annotated[LogEvidence | GitEvidence | ApiEvidence, Field(discriminato
 def unique_references(items: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
     if len({item.reference for item in items}) != len(items):
         raise ValueError("Duplicate evidence reference")
+    api_lines = [item.line_number for item in items if isinstance(item, ApiEvidence) and item.line_number is not None]
+    if len(set(api_lines)) != len(api_lines):
+        raise ValueError("Duplicate API source line")
     return items
 
 

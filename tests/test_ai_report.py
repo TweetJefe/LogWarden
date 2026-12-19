@@ -7,7 +7,7 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from logwarden.evidence.items import GitEvidence
+from logwarden.evidence.items import ApiEvidence, GitEvidence
 from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
 from logwarden.investigations.agents import log_analyst
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst, GitAnalysisDraft
@@ -227,3 +227,35 @@ def test_filtered_logs_prevent_both_model_calls():
     state = asyncio.run(run_investigation(evidence, unexpected, git_evidence=(commit,), git_analyzer=unexpected))
     assert len(state.results) == 2 and all(r.status == AgentStatus.SKIPPED for r in state.results)
     assert state.report.assessment == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("with_git", [True, False])
+def test_api_failure_preserves_other_findings(with_git):
+    evidence = snapshot([("ERROR", "database timeout")])
+    error = ApiEvidence(
+        request_id="line-1", line_number=1, timestamp=evidence.window_start,
+        method="GET", route="/billing", status_code=500,
+    )
+    commit = GitEvidence(commit_sha="b" * 40, summary="Change pool size", committed_at=evidence.window_start)
+
+    async def analyze(lines):
+        return draft(1)
+
+    async def git(payload):
+        return GitAnalysisDraft(summary="Review pool change", hypotheses=[], next_steps=["Check release history"])
+
+    async def unavailable(payload):
+        raise ReportGenerationError("private response")
+
+    state = asyncio.run(run_investigation(
+        evidence, analyze, api_evidence=(error,), api_analyzer=unavailable,
+        git_evidence=(commit,) if with_git else (), git_analyzer=git if with_git else None,
+    ))
+    statuses = {item.agent: item.status for item in state.results}
+    assert statuses[Analyst.API] == AgentStatus.FAILED
+    assert statuses[Analyst.LOG] == AgentStatus.COMPLETED
+    if with_git:
+        assert statuses[Analyst.GIT] == AgentStatus.COMPLETED
+    assert state.report.analyzed_line_numbers == [1]
+    assert "private response" not in state.model_dump_json()
+    assert InvestigationState.model_validate_json(state.model_dump_json()) == state

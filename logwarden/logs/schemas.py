@@ -10,6 +10,13 @@ class LogEntry(BaseModel):
     message: str = Field(min_length=1)
     trace_id: str | None = None
     status_code: int | None = None
+    method: str | None = None
+    route: str | None = None
+
+    @field_validator("method", "route", mode="before")
+    @classmethod
+    def parse_http_text(cls, value: object) -> str | None:
+        return value if isinstance(value, str) else None
 
     @field_validator("status_code", mode="before")
     @classmethod

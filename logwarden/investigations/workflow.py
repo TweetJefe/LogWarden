@@ -2,8 +2,9 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 
-from logwarden.evidence.items import GitEvidence, LogEvidence
+from logwarden.evidence.items import ApiEvidence, GitEvidence, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
+from logwarden.investigations.agents.api_analyst import ApiAnalystAgent, ApiAnalyzer
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst, InvestigationContext
 from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
@@ -34,13 +35,15 @@ async def run_investigation(
     snapshot: EvidenceResponse, analyze: LogAnalyzer, *, incident_id: UUID | None = None,
     git_evidence: tuple[GitEvidence, ...] = (),
     git_analyzer: GitAnalyzer | None = None,
+    api_evidence: tuple[ApiEvidence, ...] = (),
+    api_analyzer: ApiAnalyzer | None = None,
 ) -> InvestigationState:
     initial = InvestigationState(
         context=InvestigationContext(
             investigation_id=snapshot.investigation_id, incident_id=incident_id,
             service_name=snapshot.service_name, window_start=snapshot.window_start, window_end=snapshot.window_end,
         ),
-        evidence=(*prepare_evidence(snapshot), *git_evidence),
+        evidence=(*prepare_evidence(snapshot), *git_evidence, *api_evidence),
     )
 
     log_analyst = LogAnalystAgent(analyze)
@@ -53,6 +56,7 @@ async def run_investigation(
     graph.add_node("log_analyst", analyze_evidence)
     graph.add_node("finalize", finalize)
     graph.add_edge(START, "log_analyst")
+    previous = "log_analyst"
     if git_analyzer is not None:
         git_analyst = GitAnalystAgent(git_analyzer)
 
@@ -65,10 +69,21 @@ async def run_investigation(
             return {"results": (result,)}
 
         graph.add_node("git_analyst", analyze_commits)
-        graph.add_edge("log_analyst", "git_analyst")
-        graph.add_edge("git_analyst", "finalize")
-    else:
-        graph.add_edge("log_analyst", "finalize")
+        graph.add_edge(previous, "git_analyst")
+        previous = "git_analyst"
+
+    if api_analyzer is not None:
+        api_analyst = ApiAnalystAgent(api_analyzer)
+
+        async def analyze_endpoints(state: InvestigationState):
+            result = await api_analyst.run(state.for_agent(Analyst.API))
+            return {"results": (result,)}
+
+        graph.add_node("api_analyst", analyze_endpoints)
+        graph.add_edge(previous, "api_analyst")
+        previous = "api_analyst"
+
+    graph.add_edge(previous, "finalize")
     graph.add_edge("finalize", END)
     result = await graph.compile().ainvoke(initial)
     return InvestigationState.model_validate(result)

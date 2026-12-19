@@ -9,12 +9,14 @@ from pydantic import SecretStr
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.investigations.agents.api_analyst import analyze_api
 from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.log_analyst import analyze_logs
@@ -34,13 +36,17 @@ LEASE_DURATION = timedelta(minutes=5)
 
 def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
     errors = []
+    api_errors = []
     for line in snapshot.lines:
         entry = LogEntry.model_validate_json(line.raw_line)
+        observation = api_error(entry, line.line_number)
+        if observation is not None:
+            api_errors.append(observation)
         if entry.level in (LogLevel.ERROR, LogLevel.CRITICAL):
             errors.append(InvestigationErrorLine(
                 line_number=line.line_number, level=entry.level.value, message=entry.message,
             ))
-    return InvestigationResult(analyzed_lines=len(snapshot.lines), errors=errors)
+    return InvestigationResult(analyzed_lines=len(snapshot.lines), errors=errors, api_errors=tuple(api_errors))
 
 
 class ClaimedRun(NamedTuple):
@@ -79,6 +85,7 @@ async def claim_next(session: AsyncSession) -> ClaimedRun | None:
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
+    api_analysis_enabled: bool = False,
 ) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
@@ -99,12 +106,18 @@ async def process_one(
                 git_analyzer = None
                 if git_analysis_enabled and analysis.git is not None:
                     git_analyzer = partial(analyze_git, model_name=claim.model_name, api_key=openrouter_api_key)
+                api_analyzer = None
+                if api_analysis_enabled:
+                    api_analyzer = partial(analyze_api, model_name=claim.model_name, api_key=openrouter_api_key)
                 state = await run_investigation(
                     snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                     git_evidence=analysis.git.commits if analysis.git else (),
+                    api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
                 )
                 analysis.report = state.require_report()
-                analysis.git_analysis = next((item for item in state.results if item.agent == Analyst.GIT), None)
+                results = {item.agent: item for item in state.results}
+                analysis.git_analysis = results.get(Analyst.GIT)
+                analysis.api_analysis = results.get(Analyst.API)
         except (EvidenceConflictError, ReportGenerationError) as exc:
             error = str(exc)
         except Exception:

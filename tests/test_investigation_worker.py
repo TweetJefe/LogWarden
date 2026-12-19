@@ -82,7 +82,8 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 path = tmp_path / "app.jsonl"
                 records = [
                     json.dumps({"timestamp": occurred_at.isoformat(), "service_name": "payments",
-                                "level": level, "message": level})
+                                "level": level, "message": level, "method": "GET", "route": "/billing",
+                                "status_code": 503 if level == "INFO" else 200})
                     for level in ("INFO", "ERROR", "CRITICAL")
                 ]
                 path.write_text("\n".join(records), encoding="utf-8")
@@ -91,6 +92,9 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 detail = await service.get_by_id(started.id)
                 assert detail.status == "completed" and detail.finished_at >= detail.started_at
                 assert detail.result.analyzed_lines == 3
+                row, = detail.result.api_errors
+                assert row.line_number == 1 and row.status_code == 503
+                assert detail.result.api_analysis is None
                 assert detail.result.git.status == "unavailable" and not detail.result.git.commits
                 assert [(e.line_number, e.level) for e in detail.result.errors] == [(2, "ERROR"), (3, "CRITICAL")]
                 assert (await service.start(started.id)).status == "completed"
@@ -141,6 +145,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 assert ready.result.report.analyzed_line_numbers == [1, 2, 3]
                 assert ready.result.git.commits and ready.result.git_analysis is None
                 git_call.assert_not_awaited()
+                assert ready.result.api_analysis is None and ready.result.api_errors == detail.result.api_errors
 
                 await service.start(partial_id)
                 await process_one(

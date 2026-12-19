@@ -12,6 +12,7 @@ from logwarden.desktop.management import Management
 from logwarden.desktop.monitoring import Monitoring
 from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
+from logwarden.evidence.api import group_api_errors
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
 
@@ -318,7 +319,8 @@ class Desktop:
         ttk.Label(
             self.content, style="Muted.TLabel", wraplength=700,
             text="OpenRouter получает фрагменты логов. Если на сервере включён анализ Git, "
-                 "отдельным запросом передаются резюме сбоя, SHA, время и заголовки коммитов.",
+                 "отдельным запросом передаются резюме сбоя, SHA, время и заголовки коммитов. "
+                 "При анализе API передаются методы, маршруты и статистика HTTP-ошибок.",
         ).pack(anchor="w")
         model = self.entry("Модель OpenRouter")
 
@@ -380,11 +382,28 @@ class Desktop:
             text.insert("end", f"Строка {n}", ("reference", tag))
             text.tag_bind(tag, "<Button-1>", lambda event: show_line(n))
 
+        confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
+
+        def show_analysis(source, analysis, show_reference):
+            titles = {
+                "completed": f"Анализ {source}",
+                "skipped": f"Анализ {source} пропущен",
+                "failed": f"Ошибка анализа {source}",
+            }
+            text.insert("end", titles[analysis.status] + "\n", "heading")
+            text.insert("end", analysis.summary + "\n")
+            for finding in analysis.findings:
+                text.insert("end", finding.explanation + "\n", "heading")
+                text.insert("end", f"Уверенность: {confidence[finding.confidence]}\n")
+                for ref in finding.evidence_ids:
+                    show_reference(ref)
+            for step in analysis.next_steps:
+                text.insert("end", f"• {step}\n")
+
         if run.error_message:
             text.insert("end", run.error_message + "\n")
         result = run.result
         if result is not None:
-            confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
             if result.report:
                 report = result.report
                 title = "Недостаточно данных" if report.assessment == "insufficient_evidence" else "ИИ-отчёт"
@@ -401,20 +420,32 @@ class Desktop:
                 for step in report.next_steps:
                     text.insert("end", f"• {step}\n")
             if result.git_analysis:
-                analysis = result.git_analysis
-                titles = {"completed": "Анализ Git", "skipped": "Анализ Git пропущен", "failed": "Ошибка анализа Git"}
-                text.insert("end", titles[analysis.status] + "\n", "heading")
-                text.insert("end", analysis.summary + "\n")
                 commits = {item.reference: item for item in result.git.commits} if result.git else {}
-                for finding in analysis.findings:
-                    text.insert("end", finding.explanation + "\n", "heading")
-                    text.insert("end", f"Уверенность: {confidence[finding.confidence]}\n")
-                    for ref in finding.evidence_ids:
-                        commit = commits.get(ref)
-                        if commit:
-                            text.insert("end", f"{commit.commit_sha[:12]}  {commit.summary}\n")
-                for step in analysis.next_steps:
-                    text.insert("end", f"• {step}\n")
+
+                def show_commit(ref):
+                    commit = commits.get(ref)
+                    if commit:
+                        text.insert("end", f"{commit.commit_sha[:12]}  {commit.summary}\n")
+
+                show_analysis("Git", result.git_analysis, show_commit)
+            if result.api_errors:
+                text.insert("end", "HTTP-ошибки по маршрутам в снимке\n", "heading")
+                for group in group_api_errors(result.api_errors):
+                    first = group[0]
+                    text.insert("end", f"{first.method} {first.route}   HTTP {first.status_code}   × {len(group)}   ")
+                    if first.line_number is not None:
+                        link(first.line_number)
+                    text.insert("end", "\n")
+            if result.api_analysis:
+                requests = {row.reference: row for row in result.api_errors}
+
+                def show_request(ref):
+                    row = requests.get(ref)
+                    if row and row.line_number is not None:
+                        link(row.line_number)
+                        text.insert("end", f"   {row.method} {row.route}   HTTP {row.status_code}\n")
+
+                show_analysis("API", result.api_analysis, show_request)
             text.insert("end", f"Ошибки в снимке: {len(result.errors)}\n", "heading")
             text.insert("end", f"Проверено строк: {result.analyzed_lines}\n")
             for error in result.errors:

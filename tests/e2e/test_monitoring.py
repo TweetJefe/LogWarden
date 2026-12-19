@@ -26,6 +26,7 @@ def append_error(path, timestamp, message):
     entry = {
         "timestamp": f"2026-01-01T{timestamp}Z", "service_name": path.stem, "level": "ERROR",
         "status_code": 500, "message": message, "trace_id": "local-trace-only",
+        "method": "POST", "route": "/checkout/124?coupon=local-only", "request_id": "request-private",
     }
     with path.open("a", encoding="utf-8") as log:
         log.write(json.dumps(entry) + "\n")
@@ -118,13 +119,22 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert only_run.id == run.id and only_run.triggered_at == group.first_seen_at
 
         requests = requests_for(stack, run.model_name)
-        assert len(requests) == 2
+        assert len(requests) == 3
         prompts = [
             json.loads(message["content"]) for request in requests
             for message in request["messages"] if message["role"] == "user"
         ]
         lines, = [prompt for prompt in prompts if isinstance(prompt, list)]
-        changes, = [prompt for prompt in prompts if isinstance(prompt, dict)]
+        changes, = [prompt for prompt in prompts if isinstance(prompt, dict) and "commits" in prompt]
+        http, = [prompt for prompt in prompts if isinstance(prompt, dict) and "http_errors" in prompt]
+        group, = http["http_errors"]
+        assert group["method"] == "POST" and group["route"] == "/checkout/{id}"
+        assert group["status_code"] == 500 and group["count"] == 1 and group["line_numbers"] == [3]
+        assert "database timeout" not in json.dumps(http) and "adjust pool size" not in json.dumps(http)
+        assert "/checkout/" not in json.dumps(lines) and "/checkout/" not in json.dumps(changes)
+        assert run.result.api_analysis.status == "completed" and run.result.api_analysis.agent == "api"
+        assert run.result.api_analysis.findings[0].evidence_ids == ("api:line-3",)
+        assert run.result.api_errors[0].line_number == 3
         selected, = lines
         assert selected["line_number"] == 3 and selected["message"] == "database timeout"
         assert selected["status_code"] == 500
@@ -142,6 +152,7 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert analysis.agent == "git" and analysis.investigation_id == run.id and analysis.status == "completed"
         assert analysis.findings[0].evidence_ids == (commit.reference,)
         payload = json.dumps(requests)
+        assert "coupon=local-only" not in payload and "request-private" not in payload
         for excluded in ("synthetic-filter-marker", "local-trace-only", "historical failure", "second burst"):
             assert excluded not in payload
         evidence = client.evidence(run.id)
@@ -226,6 +237,9 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
         assert run.result.git_analysis.summary in report.get("1.0", "end")
         assert run.result.git.commits[0].commit_sha[:12] in report.get("1.0", "end")
         assert "Compare the deployed revision" in report.get("1.0", "end")
+        assert "POST /checkout/{id}" in report.get("1.0", "end")
+        assert run.result.api_analysis.summary in report.get("1.0", "end")
+        assert "Compare traces for checkout" in report.get("1.0", "end")
         assert report.tag_ranges("line-3")
         assert ui.api.unread_count() == before - 1
         assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))

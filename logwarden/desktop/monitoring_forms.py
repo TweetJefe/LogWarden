@@ -101,7 +101,8 @@ def service_form(ui, back, saved, service=None):
         if data.is_monitoring_enabled and data.auto_investigation and data.auto_openrouter_model:
             warnings.append(f"Фрагменты логов будут отправляться в OpenRouter ({data.auto_openrouter_model}). "
                             "Если на сервере включён анализ Git, отдельным запросом передаются резюме сбоя, "
-                            "SHA, время и заголовки коммитов. Запросы могут быть платными.")
+                            "SHA, время и заголовки коммитов. При анализе API передаются методы, маршруты "
+                            "и статистика HTTP-ошибок. Запросы могут быть платными.")
         if warnings and not confirm(ui, "Сохранить настройки?", " ".join(warnings)):
             return
         ui.request(work, saved)
