@@ -17,7 +17,7 @@ from logwarden.investigations.agents.contracts import (
 )
 from logwarden.investigations.agents.prompts import API_ANALYST_V1
 from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
-from logwarden.investigations.exceptions import AttemptLimitExceeded, ReportGenerationError
+from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
 MAX_API_PAYLOAD_BYTES = 8192
 MAX_GROUPS = 20
@@ -78,7 +78,7 @@ class ApiAnalystAgent:
         try:
             async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
                 draft = await self.analyze(payload)
-        except AttemptLimitExceeded as exc:
+        except RunLimitExceeded as exc:
             return AgentResult(
                 investigation_id=investigation_id, agent=data.agent,
                 status=AgentStatus.FAILED if exc.retry else AgentStatus.SKIPPED, summary=str(exc),

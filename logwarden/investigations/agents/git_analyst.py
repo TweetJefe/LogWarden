@@ -18,7 +18,7 @@ from logwarden.investigations.agents.contracts import (
 )
 from logwarden.investigations.agents.prompts import GIT_ANALYST_V1
 from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
-from logwarden.investigations.exceptions import AttemptLimitExceeded, ReportGenerationError
+from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
 MAX_GIT_PAYLOAD_BYTES = 8192
 GitAnalyzer = Callable[[str], Awaitable[GitAnalysisDraft]]
@@ -81,7 +81,7 @@ class GitAnalystAgent:
         try:
             async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
                 draft = await self.analyze(payload)
-        except AttemptLimitExceeded as exc:
+        except RunLimitExceeded as exc:
             return AgentResult(
                 investigation_id=investigation_id, agent=data.agent,
                 status=AgentStatus.FAILED if exc.retry else AgentStatus.SKIPPED, summary=str(exc),

@@ -38,10 +38,15 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     attempts = sum(step.http_attempts for step in metrics.steps)
     usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
+    if metrics.max_output_tokens is not None:
+        accounted = sum(step.accounted_output_tokens for step in metrics.steps)
+        lines.append(f"Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
     for step in metrics.steps:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
         if step.limit_blocked:
             parts.append("исчерпан лимит запросов")
+        if step.output_limit_blocked:
+            parts.append("недостаточно выходных токенов")
         if step.prompt_version:
             parts.append(step.prompt_version)
         if step.http_attempts:
@@ -50,6 +55,9 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
                 parts.append("расход токенов неизвестен")
             else:
                 parts.append(f"токены на входе {step.input_tokens}, на выходе {step.output_tokens}")
+        reserved = step.accounted_output_tokens - (step.output_tokens or 0)
+        if reserved > 0:
+            parts.append(f"резерв без подтверждения {reserved}")
         lines.append(" · ".join(parts))
     return "\n".join(lines) + "\n"
 

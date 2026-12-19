@@ -35,4 +35,5 @@ def process_next_investigation() -> None:
             api_analysis_enabled=settings.api_analysis_enabled,
             root_cause_analysis_enabled=settings.root_cause_analysis_enabled,
             max_http_attempts=settings.openrouter_max_attempts_per_run,
+            max_output_tokens=settings.openrouter_max_output_tokens_per_run,
         ))

@@ -16,7 +16,7 @@ from logwarden.investigations.agents.contracts import (
 )
 from logwarden.investigations.agents.prompts import INVESTIGATOR_V1
 from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
-from logwarden.investigations.exceptions import AttemptLimitExceeded
+from logwarden.investigations.exceptions import RunLimitExceeded
 from logwarden.investigations.state import InvestigationState
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ class InvestigatorAgent:
             )
             analysis.validate_for(state.context, state.results)
             return analysis
-        except AttemptLimitExceeded as exc:
+        except RunLimitExceeded as exc:
             return RootCauseAnalysis(
                 investigation_id=investigation_id,
                 status=AgentStatus.FAILED if exc.retry else AgentStatus.SKIPPED, summary=str(exc),

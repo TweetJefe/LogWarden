@@ -122,6 +122,8 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert len(requests) == 4
         metrics = run.result.agent_metrics
         assert metrics.max_http_attempts == 4 and not any(step.limit_blocked for step in metrics.steps)
+        assert metrics.max_output_tokens == 4096 and not any(step.output_limit_blocked for step in metrics.steps)
+        assert [step.accounted_output_tokens for step in metrics.steps] == [15, 15, 15, 15, 0]
         assert [step.stage for step in metrics.steps] == ["log", "git", "api", "investigator", "report"]
         assert [step.input_tokens for step in metrics.steps] == [100, 200, 300, 400, None]
         assert [step.output_tokens for step in metrics.steps] == [15, 15, 15, 15, None]
@@ -266,6 +268,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert content.count("Что проверить дальше") == 1
         assert "Выполнение агентов" in content and "HTTP-попыток 4 из 4" in content
         assert "токены на входе 400, на выходе 15" in content
+        assert "Учтено выходных токенов с резервом 60 из 4096" in content
         assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
         assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)
         assert run.result.report.summary in content
