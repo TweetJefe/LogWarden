@@ -1,0 +1,210 @@
+import json
+import time
+
+import pytest
+
+from logwarden.desktop.api import DesktopApi
+from logwarden.detection.schemas import RuleCreate
+from logwarden.notifications.enums import NotificationKind
+from logwarden.services.schemas import ServiceCreate
+from tests.e2e.runtime import INVALID_CITATION_MODEL, REPORT_MODEL
+
+
+def wait_for(description, check, timeout=25):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.15)
+    pytest.fail(f"Timed out waiting for {description}")
+
+
+def append_error(path, timestamp, message):
+    entry = {
+        "timestamp": f"2026-01-01T{timestamp}Z", "service_name": path.stem, "level": "ERROR",
+        "status_code": 500, "message": message, "trace_id": "local-trace-only",
+    }
+    with path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(entry) + "\n")
+
+
+def requests_for(stack, model):
+    requests = (json.loads(path.read_text(encoding="utf-8")) for path in stack.workspace.glob("request-*.json"))
+    return [body for body in requests if body["model"] == model]
+
+
+def trigger(stack, client, name, model):
+    path = stack.workspace / f"{name}.jsonl"
+    append_error(path, "09:00:00", "historical failure")
+    service = client.create_service(ServiceCreate(
+        name=name, environment="production", log_path=path.name, is_monitoring_enabled=True,
+        auto_investigation=True, auto_openrouter_model=model,
+    ))
+    rule = client.create_rule(service.id, RuleCreate(
+        name="Repeated HTTP 500", status_code=500, level="ERROR", threshold=2,
+        window_seconds=60, dedup_window_seconds=300,
+    ))
+    wait_for("the initial log position", lambda: client.monitoring_status(service.id).byte_offset == path.stat().st_size)
+    assert client.monitoring_status(service.id).entries_read == 0
+    append_error(path, "10:00:00", "password=synthetic-filter-marker")
+    wait_for("the first match", lambda: client.monitoring_status(service.id).entries_read == 1)
+    assert client.detection_groups(service.id, 0) == []
+    client.logout()
+    append_error(path, "10:00:01", "database timeout")
+    wait_for("an automatic model request with the client logged out", lambda: requests_for(stack, model))
+    client.login(**stack.credentials)
+
+    group, = client.detection_groups(service.id, 0)
+    assert group.rule_id == rule.id and group.occurrence_count == 1
+    incident = client.incident(group.incident_id)
+    assert incident.source == "automatic" and incident.error_code == 500 and incident.service_id == service.id
+    run, = client.runs(incident.id, 0)
+    assert run.source == "automatic" and run.triggered_at == group.last_seen_at
+    assert run.model_provider == "openrouter" and run.model_name == model
+
+    def finished():
+        detail = client.detail(run.id)
+        return detail if detail.status in {"completed", "failed"} else None
+
+    return service, incident, wait_for("a terminal investigation status", finished)
+
+
+@pytest.fixture(scope="module")
+def completed(stack):
+    client = DesktopApi(stack.url)
+    client.check()
+    client.login(**stack.credentials)
+    try:
+        service, incident, run = trigger(stack, client, "payments", REPORT_MODEL)
+        assert run.status == "completed", run.error_message
+        path = stack.workspace / service.log_path
+        append_error(path, "10:02:00", "second burst")
+        append_error(path, "10:02:01", "second burst")
+        wait_for("the repeated burst", lambda: client.monitoring_status(service.id).entries_read == 4)
+        replacement = path.with_suffix(".new")
+        replacement.touch()
+
+        def rotate():
+            try:
+                replacement.replace(path)
+            except PermissionError:
+                return False
+            return True
+
+        wait_for("the log file to be released", rotate)
+        wait_for("log rotation", lambda: client.monitoring_status(service.id).byte_offset == 0)
+        return service, incident, run
+    finally:
+        client.logout()
+
+
+def test_from_log_to_report_and_inbox(stack, completed):
+    service, incident, run = completed
+    client = DesktopApi(stack.url)
+    client.login(**stack.credentials)
+    try:
+        group, = client.detection_groups(service.id, 0)
+        assert group.incident_id == incident.id and group.occurrence_count == 2
+        assert len(client.detections(service.id, group.group_id, 0)) == 2
+        assert client.incident(incident.id).occurrence_count == 2
+        only_run, = client.runs(incident.id, 0)
+        assert only_run.id == run.id and only_run.triggered_at == group.first_seen_at
+
+        request, = requests_for(stack, run.model_name)
+        payload = json.dumps(request)
+        prompt, = [message["content"] for message in request["messages"] if message["role"] == "user"]
+        selected, = json.loads(prompt)
+        assert selected["line_number"] == 3 and selected["message"] == "database timeout"
+        for excluded in ("synthetic-filter-marker", "local-trace-only", "historical failure", "second burst"):
+            assert excluded not in payload
+        evidence = client.evidence(run.id)
+        assert [line.line_number for line in evidence.lines] == [2, 3]
+        assert "database timeout" in evidence.lines[-1].raw_line
+        report = client.detail(run.id).result.report
+        assert report.summary == "Database timeout observed"
+        assert report.analyzed_line_numbers == report.hypotheses[0].line_numbers == [3]
+        assert report.next_steps == ["Check connection pool metrics"]
+        result, opened = [n for n in client.notifications(0) if n.incident_id == incident.id]
+        assert opened.kind == NotificationKind.INCIDENT_CREATED
+        assert result.kind == NotificationKind.INVESTIGATION_COMPLETED and result.investigation_id == run.id
+    finally:
+        client.logout()
+
+
+def test_invalid_citation_produces_failure_notification(stack):
+    client = DesktopApi(stack.url)
+    client.login(**stack.credentials)
+    try:
+        _, incident, run = trigger(stack, client, "orders", INVALID_CITATION_MODEL)
+        request, = requests_for(stack, run.model_name)
+        assert "synthetic-filter-marker" not in json.dumps(request)
+        assert run.status == "failed" and "outside the supplied evidence" in run.error_message
+        assert run.result.report is None
+        assert client.evidence(run.id).matched_count == 2
+        failed, opened = [n for n in client.notifications(0) if n.incident_id == incident.id]
+        assert opened.kind == NotificationKind.INCIDENT_CREATED
+        assert failed.kind == NotificationKind.INVESTIGATION_FAILED and failed.investigation_id == run.id
+        assert "synthetic-filter-marker" not in failed.model_dump_json()
+    finally:
+        client.logout()
+
+
+def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
+    import tkinter as tk
+    from tkinter import ttk
+
+    from logwarden.desktop.app import Desktop
+
+    service, _, run = completed
+    ui = Desktop(desktop_root)
+    errors = []
+    desktop_root.report_callback_exception = lambda _, exc, tb: errors.append(exc)
+
+    def controls(kind, parent=ui.content):
+        for child in parent.winfo_children():
+            if isinstance(child, kind):
+                yield child
+            yield from controls(kind, child)
+
+    def click(button):
+        if isinstance(button, str):
+            button = next(item for item in controls(ttk.Button) if item.cget("text") == button)
+        button.invoke()
+
+        def idle():
+            desktop_root.update()
+            assert not errors, errors
+            return not ui.busy
+
+        wait_for("desktop request", idle, timeout=12)
+
+    try:
+        ui.address.set(stack.url)
+        _, username, password = controls(ttk.Entry)
+        username.insert(0, stack.credentials["username"])
+        password.insert(0, stack.credentials["password"])
+        click("Войти")
+        assert ui.api is not None, ui.notice.get()
+        before = ui.api.unread_count()
+        click(ui.notifications.button)
+        table, = controls(ttk.Treeview)
+        target, = [
+            row for row in table.get_children()
+            if table.item(row, "values")[:3] == ("Новое", "Расследование завершено", service.name)
+        ]
+        table.selection_set(target)
+        click("Открыть")
+        report, = controls(tk.Text)
+        assert run.result.report.summary in report.get("1.0", "end")
+        assert report.tag_ranges("line-3")
+        assert ui.api.unread_count() == before - 1
+        assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))
+        click("Открыть снимок")
+        snapshot, = controls(tk.Text)
+        third_line, = [line for line in snapshot.get("1.0", "end").splitlines() if line.startswith("3    ")]
+        assert "database timeout" in third_line
+        click(ui.server)
+        assert ui.api is None
+    finally:
+        ui.close()
