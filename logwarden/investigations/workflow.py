@@ -1,3 +1,5 @@
+import logging
+from collections.abc import Awaitable
 from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
@@ -5,12 +7,37 @@ from langgraph.graph import END, START, StateGraph
 from logwarden.evidence.items import ApiEvidence, GitEvidence, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.investigations.agents.api_analyst import ApiAnalystAgent, ApiAnalyzer
-from logwarden.investigations.agents.contracts import AgentStatus, Analyst, InvestigationContext
+from logwarden.investigations.agents.contracts import (
+    AgentInput,
+    AgentResult,
+    AgentStatus,
+    Analyst,
+    InvestigationContext,
+)
 from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
 from logwarden.investigations.report_input import prepare_evidence
 from logwarden.investigations.state import InvestigationState
 from logwarden.reports.schemas import Hypothesis, ReportResponse
+
+
+logger = logging.getLogger(__name__)
+
+
+async def _run_optional(data: AgentInput, analysis: Awaitable[AgentResult]) -> dict[str, tuple[AgentResult, ...]]:
+    try:
+        result = await analysis
+        result.validate_for(data)
+    except Exception as exc:
+        logger.warning(
+            "Optional analyst %s failed for investigation %s (%s)",
+            data.agent.value, data.context.investigation_id, type(exc).__name__,
+        )
+        result = AgentResult(
+            investigation_id=data.context.investigation_id, agent=data.agent,
+            status=AgentStatus.FAILED, summary="Не удалось завершить дополнительный анализ.",
+        )
+    return {"results": (result,)}
 
 
 def finalize(state: InvestigationState) -> dict[str, ReportResponse]:
@@ -56,34 +83,33 @@ async def run_investigation(
     graph.add_node("log_analyst", analyze_evidence)
     graph.add_node("finalize", finalize)
     graph.add_edge(START, "log_analyst")
-    previous = "log_analyst"
+    branches: list[str] = []
+
     if git_analyzer is not None:
         git_analyst = GitAnalystAgent(git_analyzer)
 
         async def analyze_commits(state: InvestigationState):
             logs = next(item for item in state.results if item.agent == Analyst.LOG)
-            result = await git_analyst.run(
-                state.for_agent(Analyst.GIT),
-                log_summary=logs.summary if logs.status == AgentStatus.COMPLETED else None,
-            )
-            return {"results": (result,)}
+            data = state.for_agent(Analyst.GIT)
+            summary = logs.summary if logs.status == AgentStatus.COMPLETED else None
+            return await _run_optional(data, git_analyst.run(data, log_summary=summary))
 
         graph.add_node("git_analyst", analyze_commits)
-        graph.add_edge(previous, "git_analyst")
-        previous = "git_analyst"
+        branches.append("git_analyst")
 
     if api_analyzer is not None:
         api_analyst = ApiAnalystAgent(api_analyzer)
 
         async def analyze_endpoints(state: InvestigationState):
-            result = await api_analyst.run(state.for_agent(Analyst.API))
-            return {"results": (result,)}
+            data = state.for_agent(Analyst.API)
+            return await _run_optional(data, api_analyst.run(data))
 
         graph.add_node("api_analyst", analyze_endpoints)
-        graph.add_edge(previous, "api_analyst")
-        previous = "api_analyst"
+        branches.append("api_analyst")
 
-    graph.add_edge(previous, "finalize")
+    for branch in branches:
+        graph.add_edge("log_analyst", branch)
+    graph.add_edge(branches or ["log_analyst"], "finalize")
     graph.add_edge("finalize", END)
     result = await graph.compile().ainvoke(initial)
     return InvestigationState.model_validate(result)
