@@ -8,3 +8,9 @@ class InvalidCredentialsError(Exception):
 
 class PermissionDeniedError(Exception):
     pass
+
+
+class LoginRateLimitError(Exception):
+    def __init__(self, retry_after: int):
+        super().__init__("Too many login attempts")
+        self.retry_after = retry_after
