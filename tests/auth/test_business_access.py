@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from logwarden.auth.models import AuthSession
 from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
 from logwarden.db.dependencies import get_session
+from logwarden.detection.models import Detection, DetectionRule
 from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident
 from logwarden.investigations.models import Investigation
@@ -26,7 +27,16 @@ MANAGED_USER_ID, MANAGED_SESSION_ID = uuid4(), uuid4()
 NEW_USER = {"username": "new_member", "password": "ExamplePassword123!"}
 SERVICE_ID = uuid4()
 SERVICE = {"name": "billing", "environment": "staging", "log_path": "billing/app.jsonl"}
+RULE_ID = uuid4()
+RULES = "/services/{service_id}/detection-rules"
+RULE = {"name": "Timeouts", "status_code": 504, "threshold": 3, "window_seconds": 60}
 ROUTES = [
+    ("GET", RULES, Permission.SERVICE_READ, None, 200),
+    ("GET", RULES + "/{rule_id}", Permission.SERVICE_READ, None, 200),
+    ("GET", "/services/{service_id}/detections", Permission.SERVICE_READ, None, 200),
+    ("POST", RULES, Permission.SERVICE_MANAGE, RULE, 201),
+    ("PATCH", RULES + "/{rule_id}", Permission.SERVICE_MANAGE, {"is_enabled": False}, 200),
+    ("DELETE", RULES + "/{rule_id}", Permission.SERVICE_MANAGE, None, 204),
     ("GET", "/services", Permission.SERVICE_READ, None, 200),
     ("GET", "/services/{service_id}", Permission.SERVICE_READ, None, 200),
     ("GET", "/services/{service_id}/monitoring", Permission.SERVICE_READ, None, 200),
@@ -68,6 +78,7 @@ def route_url(method, path, user_id=None):
         user_id=user_id or uuid4(),
         session_id=MANAGED_SESSION_ID,
         service_id=SERVICE_ID,
+        rule_id=RULE_ID,
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
         investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
     )
@@ -77,12 +88,13 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, Incident, Investigation, Evidence):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
         session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))
         session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])
         await session.flush()
+        session.add(DetectionRule(id=RULE_ID, service_id=SERVICE_ID, **{**RULE, "name": "Seed"}))
         session.add_all([
             Investigation(id=value, incident_id=INCIDENT_ID, **MODEL) for value in (RUN_ID, DELETE_RUN_ID)
         ])

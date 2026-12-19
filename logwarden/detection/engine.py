@@ -1,0 +1,71 @@
+from bisect import insort
+from collections import deque
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from logwarden.detection.models import Detection, DetectionRule
+from logwarden.detection.repository import RuleRepository
+from logwarden.logs.schemas import LogEntry
+
+MAX_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def evaluate(rule: DetectionRule, entries: list[LogEntry], now: datetime) -> list[Detection]:
+    if not rule.is_enabled:
+        return []
+
+    latest_allowed = now + MAX_CLOCK_SKEW
+    matches = []
+    for entry in entries:
+        if rule.level is not None and rule.level != entry.level:
+            continue
+        if rule.status_code is not None and rule.status_code != entry.status_code:
+            continue
+        try:
+            timestamp = entry.timestamp.astimezone(UTC)
+        except OverflowError:
+            continue
+        if timestamp <= latest_allowed:
+            matches.append(timestamp)
+
+    if not matches:
+        return []
+
+    recent = deque(value.astimezone(UTC) for value in rule.matched_at)
+    window = timedelta(seconds=rule.window_seconds)
+    detections = []
+    for timestamp in sorted(matches):
+        end = max(timestamp, recent[-1]) if recent else timestamp
+        if end - timestamp >= window:
+            continue
+        while recent and end - recent[0] >= window:
+            recent.popleft()
+        was_active = len(recent) >= rule.threshold
+        if not recent or timestamp >= recent[-1]:
+            recent.append(timestamp)
+        else:
+            insort(recent, timestamp)
+        if len(recent) > rule.threshold:
+            recent.popleft()
+        if not was_active and len(recent) == rule.threshold:
+            detections.append(Detection(
+                service_id=rule.service_id,
+                rule_id=rule.id,
+                rule_name=rule.name,
+                level=rule.level,
+                status_code=rule.status_code,
+                threshold=rule.threshold,
+                window_seconds=rule.window_seconds,
+                triggered_at=end,
+            ))
+
+    rule.matched_at = list(recent)
+    return detections
+
+
+async def detect(session: AsyncSession, service_id: UUID, entries: list[LogEntry], now: datetime) -> None:
+    if entries:
+        for rule in await RuleRepository(session).enabled(service_id):
+            session.add_all(evaluate(rule, entries, now))

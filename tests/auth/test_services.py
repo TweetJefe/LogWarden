@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.db.database import settings
 from logwarden.db.dependencies import get_session
+from logwarden.detection.models import Detection, DetectionRule
 from logwarden.evidence.models import Evidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.models import Incident
@@ -41,7 +42,7 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, Incident, Investigation, Evidence):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
 
     sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
@@ -221,7 +222,7 @@ async def test_monitoring_lifecycle(api, session, tmp_path):
 async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions, tmp_path):
     async with auth_sessions.begin() as session:
         connection = await session.connection()
-        for model in (Service, LogCursor):
+        for model in (Service, LogCursor, DetectionRule, Detection):
             await connection.run_sync(model.__table__.create)
         prod = Service(**PRODUCTION, is_monitoring_enabled=True)
         stage = Service(**STAGING, is_monitoring_enabled=True)

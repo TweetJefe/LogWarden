@@ -17,6 +17,8 @@ from logwarden.auth.exceptions import (
     PermissionDeniedError,
     SessionNotFoundError,
 )
+from logwarden.detection.exception_handlers import missing_rule_filter_handler, rule_not_found_handler
+from logwarden.detection.exceptions import MissingRuleFilterError, RuleNotFoundError
 from logwarden.evidence.exception_handlers import evidence_conflict_handler, evidence_not_found_handler
 from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoundError
 from logwarden.incidents.exception_handlers import (
@@ -69,5 +71,8 @@ app.add_exception_handler(UsernameTakenError, username_taken_handler)
 app.add_exception_handler(InvalidLogPathError, invalid_log_path_handler)
 app.add_exception_handler(ServiceNotFoundError, service_not_found_handler)
 app.add_exception_handler(ServiceConflictError, service_conflict_handler)
+
+app.add_exception_handler(RuleNotFoundError, rule_not_found_handler)
+app.add_exception_handler(MissingRuleFilterError, missing_rule_filter_handler)
 
 app.include_router(api_router)

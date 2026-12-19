@@ -1,0 +1,42 @@
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from logwarden.detection.models import Detection, DetectionRule
+
+
+class RuleRepository:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def get(self, service_id: UUID, rule_id: UUID) -> DetectionRule | None:
+        statement = select(DetectionRule).where(DetectionRule.service_id == service_id, DetectionRule.id == rule_id)
+        return await self.session.scalar(statement)
+
+    async def list_rules(self, service_id: UUID, limit: int, offset: int) -> list[DetectionRule]:
+        statement = (
+            select(DetectionRule).where(DetectionRule.service_id == service_id)
+            .order_by(DetectionRule.id.desc()).limit(limit).offset(offset)
+        )
+        return list(await self.session.scalars(statement))
+
+    async def enabled(self, service_id: UUID) -> list[DetectionRule]:
+        statement = select(DetectionRule).where(
+            DetectionRule.service_id == service_id, DetectionRule.is_enabled.is_(True),
+        )
+        return list(await self.session.scalars(statement))
+
+    async def history(self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None) -> list[Detection]:
+        statement = select(Detection).where(Detection.service_id == service_id)
+        if rule_id is not None:
+            statement = statement.where(Detection.rule_id == rule_id)
+        return list(await self.session.scalars(statement.order_by(Detection.id.desc()).limit(limit).offset(offset)))
+
+    async def save(self, rule: DetectionRule) -> None:
+        self.session.add(rule)
+        await self.session.flush()
+        await self.session.refresh(rule)
+
+    async def delete(self, rule: DetectionRule) -> None:
+        await self.session.delete(rule)
