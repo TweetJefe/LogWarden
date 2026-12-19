@@ -448,6 +448,22 @@ async def test_automatic_investigation_pins_openrouter_model(api, worker_session
     assert run["model_provider"] == "openrouter" and run["status"] == "completed"
     detail = (await api.get(f"{RUNS}/{run['id']}")).json()
     assert detail["result"]["report"]["analyzed_line_numbers"] == [2]
+    url = f"{RUNS}/{run['id']}/report"
+    markdown = await api.get(url)
+    assert markdown.status_code == 200
+    assert markdown.headers["content-type"] == "text/markdown; charset=utf-8"
+    assert markdown.headers["content-disposition"] == f'attachment; filename="logwarden-{run["id"]}.md"'
+    assert markdown.headers["cache-control"] == "no-store"
+    assert "Possible timeout" in markdown.text and "`log:2`" in markdown.text
+    assert "production.jsonl" not in markdown.text
+    assert (await api.get(url, params={"format": "markdown"})).content == markdown.content
+    exported = await api.get(url, params={"format": "json"})
+    assert exported.status_code == 200
+    assert exported.headers["content-type"] == "application/json"
+    assert exported.headers["content-disposition"] == f'attachment; filename="logwarden-{run["id"]}.json"'
+    assert exported.json() == detail["result"]["final_report"]
+    assert (await api.get(url, params={"format": "html"})).status_code == 422
+    assert (await api.get(f"{RUNS}/{uuid4()}/report")).status_code == 404
 
 
 async def test_queue_failure_rolls_back_incident_and_cursor(api, worker_sessions, tmp_path, monkeypatch):

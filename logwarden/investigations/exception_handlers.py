@@ -4,11 +4,12 @@ from fastapi.responses import JSONResponse
 from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
+    ReportNotFoundError,
 )
 
 
 async def investigation_not_found_handler(
-    request: Request, exc: InvestigationNotFoundError,
+    request: Request, exc: InvestigationNotFoundError | ReportNotFoundError,
 ) -> JSONResponse:
     return JSONResponse(status_code=404, content={"detail": str(exc)})
 

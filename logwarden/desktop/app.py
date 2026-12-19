@@ -2,7 +2,9 @@ import os
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from tkinter import ttk
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from tkinter import filedialog, ttk
 
 from pydantic import ValidationError
 
@@ -15,6 +17,8 @@ from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, 
 from logwarden.evidence.api import group_api_errors
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
+from logwarden.reports.export import ReportFormat, render_report
+from logwarden.reports.models import Report
 
 
 def run_status(run):
@@ -368,6 +372,10 @@ class Desktop:
 
             if run.result is not None or run.status in {"completed", "failed"}:
                 self.button("Открыть снимок", lambda: self.evidence(run.id, reload), bar)
+            report = run.exportable_report
+            if report is not None:
+                self.button("Сохранить Markdown", partial(self.save_report, report, ReportFormat.MARKDOWN), bar)
+                self.button("Сохранить JSON", partial(self.save_report, report, ReportFormat.JSON), bar)
             text = text_panel(self.content, self.family)
             self.render_result(text, run, lambda n: self.evidence(run.id, reload, n))
 
@@ -375,6 +383,34 @@ class Desktop:
             self.request(partial(self.api.detail, run_id), loaded)
         else:
             loaded(detail)
+
+    def save_report(self, report: Report, file_format: ReportFormat):
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="Сохранить отчёт", confirmoverwrite=True,
+            initialfile=file_format.filename(report.context.investigation_id),
+            defaultextension=file_format.extension,
+            filetypes=[(file_format.name, "*" + file_format.extension)],
+        )
+        if not filename:
+            return
+        target = Path(filename)
+        if target.suffix.lower() != file_format.extension:
+            self.notice.set(f"Выберите файл с расширением {file_format.extension}.")
+            return
+        try:
+            content = render_report(report, file_format)
+            temporary = NamedTemporaryFile(dir=target.parent, delete=False)
+            try:
+                with temporary:
+                    temporary.write(content)
+                Path(temporary.name).replace(target)
+            except OSError:
+                Path(temporary.name).unlink(missing_ok=True)
+                raise
+        except OSError:
+            self.notice.set("Не удалось сохранить отчёт. Проверьте доступ к файлу и свободное место.")
+            return
+        self.notice.set(f"Отчёт сохранён · {target.name}")
 
     def render_result(self, text, run, show_line):
         def link(n):

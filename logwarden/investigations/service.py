@@ -6,6 +6,7 @@ from logwarden.incidents.repository import IncidentRepository
 from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
+    ReportNotFoundError,
 )
 from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
 from logwarden.investigations.models import Investigation
@@ -16,6 +17,7 @@ from logwarden.investigations.schemas import (
     InvestigationResponse,
     InvestigationUpdate,
 )
+from logwarden.reports.models import Report
 
 
 class InvestigationService:
@@ -51,6 +53,13 @@ class InvestigationService:
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
             return InvestigationDetail.model_validate(entity)
+
+    async def get_report(self, investigation_id: UUID) -> Report:
+        detail = await self.get_by_id(investigation_id)
+        report = detail.exportable_report
+        if report is None:
+            raise ReportNotFoundError(investigation_id)
+        return report
 
     async def get_investigations(
         self, limit: int, offset: int, incident_id: UUID | None = None,

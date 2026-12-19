@@ -70,6 +70,7 @@ ROUTES = [
     ("PATCH", "/incidents/{incident_id}", Permission.INCIDENT_UPDATE, {"description": "Changed"}, 200),
     ("GET", "/investigations", Permission.INVESTIGATION_LIST, None, 200),
     ("GET", "/investigations/{investigation_id}", Permission.INVESTIGATION_READ, None, 200),
+    ("GET", "/investigations/{investigation_id}/report", Permission.INVESTIGATION_READ, None, 404),
     ("POST", "/investigations", Permission.INVESTIGATION_CREATE, {**MODEL, "incident_id": str(INCIDENT_ID)}, 201),
     ("PATCH", "/investigations/{investigation_id}", Permission.INVESTIGATION_UPDATE, MODEL, 200),
     ("PUT", "/investigations/{investigation_id}/evidence", Permission.EVIDENCE_CAPTURE, None, 200),

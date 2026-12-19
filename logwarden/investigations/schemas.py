@@ -71,3 +71,14 @@ class InvestigationResult(BaseModel):
 
 class InvestigationDetail(InvestigationResponse):
     result: InvestigationResult | None
+
+    @property
+    def exportable_report(self) -> Report | None:
+        if self.status != InvestigationStatus.COMPLETED or self.result is None:
+            return None
+        report = self.result.final_report
+        if report is None or report.context.investigation_id != self.id:
+            return None
+        if report.context.incident_id is not None and report.context.incident_id != self.incident_id:
+            return None
+        return report

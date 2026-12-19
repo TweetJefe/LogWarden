@@ -13,6 +13,8 @@ from logwarden.investigations.schemas import (
     InvestigationResponse,
     InvestigationUpdate,
 )
+from logwarden.reports.export import ReportFormat, render_report
+from logwarden.reports.models import Report
 
 router = APIRouter(prefix="/investigations", tags=["investigations"], responses=AUTHORIZATION_RESPONSES)
 
@@ -63,6 +65,35 @@ async def get_investigation(
     investigation_id: UUID, service: InvestigationServiceDependency,
 ) -> InvestigationDetail:
     return await service.get_by_id(investigation_id)
+
+
+@router.get(
+    "/{investigation_id}/report",
+    response_class=Response,
+    responses={
+        200: {
+            "model": Report,
+            "description": "Saved investigation report",
+            "content": {"text/markdown": {"schema": {"type": "string"}}},
+        },
+        404: {"description": "Investigation or final report not found"},
+    },
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_READ))],
+)
+async def download_report(
+    investigation_id: UUID, service: InvestigationServiceDependency,
+    file_format: ReportFormat = Query(default=ReportFormat.MARKDOWN, alias="format"),
+) -> Response:
+    report = await service.get_report(investigation_id)
+    return Response(
+        content=render_report(report, file_format),
+        media_type=file_format.media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{file_format.filename(investigation_id)}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.patch(

@@ -33,6 +33,7 @@ from logwarden.investigations.exception_handlers import (
 from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
+    ReportNotFoundError,
 )
 from logwarden.services.exception_handlers import (
     invalid_log_path_handler,
@@ -62,6 +63,7 @@ app.add_exception_handler(EvidenceConflictError, evidence_conflict_handler)
 app.add_exception_handler(IncidentNotFoundError, incident_not_found_handler)
 app.add_exception_handler(IncidentConflictError, incident_conflict_handler)
 app.add_exception_handler(InvestigationNotFoundError, investigation_not_found_handler)
+app.add_exception_handler(ReportNotFoundError, investigation_not_found_handler)
 app.add_exception_handler(InvestigationConflictError, investigation_conflict_handler)
 
 app.add_exception_handler(LastActiveAdminError, last_active_admin_handler)

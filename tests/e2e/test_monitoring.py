@@ -205,7 +205,7 @@ def test_invalid_citation_produces_failure_notification(stack):
         client.logout()
 
 
-def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
+def test_desktop_opens_report_from_notification(stack, completed, desktop_root, monkeypatch, tmp_path):
     import tkinter as tk
     from tkinter import ttk
 
@@ -269,6 +269,19 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
         assert run.result.api_analysis.summary in report.get("1.0", "end")
         assert "Compare traces for checkout" in report.get("1.0", "end")
         assert report.tag_ranges("line-3")
+
+        def select_file(**options):
+            return str(tmp_path / options["initialfile"])
+
+        monkeypatch.setattr("logwarden.desktop.app.filedialog.asksaveasfilename", select_file)
+        click("Сохранить Markdown")
+        click("Сохранить JSON")
+        markdown = (tmp_path / f"logwarden-{run.id}.md").read_text(encoding="utf-8")
+        assert "`api:line-3`" in markdown and "`log:3`" in markdown
+        assert run.result.git.commits[0].commit_sha in markdown
+        assert run.result.root_cause_analysis.summary in markdown
+        exported = json.loads((tmp_path / f"logwarden-{run.id}.json").read_text(encoding="utf-8"))
+        assert exported == run.result.final_report.model_dump(mode="json")
         assert ui.api.unread_count() == before - 1
         assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))
         click("Открыть снимок")

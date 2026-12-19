@@ -18,7 +18,12 @@ def test_openapi_exposes_v1_and_unversioned_health_checks():
         "/api/v1/investigations/{investigation_id}",
         "/api/v1/investigations/{investigation_id}/start",
         "/api/v1/investigations/{investigation_id}/evidence",
+        "/api/v1/investigations/{investigation_id}/report",
     } <= paths.keys()
+    download = paths["/api/v1/investigations/{investigation_id}/report"]["get"]
+    content = download["responses"]["200"]["content"]
+    assert content["application/json"]["schema"]["$ref"] == "#/components/schemas/Report"
+    assert content["text/markdown"]["schema"]["type"] == "string"
 
 
 @pytest.mark.parametrize(
