@@ -19,6 +19,7 @@ pytestmark = pytest.mark.anyio
 INCIDENT_ID, RUN_ID, DELETE_INCIDENT_ID, DELETE_RUN_ID = [uuid4() for _ in range(4)]
 INCIDENT = {"service_name": "payments", "description": "Timeout", "error_code": 500}
 MODEL = {"model_provider": "local", "model_name": "log-errors"}
+PASSWORD_TARGET_ID = uuid4()
 NEW_USER = {"username": "new_member", "password": "ExamplePassword123!"}
 ROUTES = [
     ("GET", "/users", Permission.USER_READ, None, 200),
@@ -27,6 +28,10 @@ ROUTES = [
     ("PATCH", "/users/{user_id}", Permission.USER_UPDATE, {"username": "renamed"}, 200),
     ("PATCH", "/users/{user_id}/role", Permission.USER_CHANGE_ROLE, {"role": "admin"}, 200),
     ("PATCH", "/users/{user_id}/status", Permission.USER_CHANGE_STATUS, {"is_active": True}, 200),
+    (
+        "PATCH", "/users/{user_id}/password", Permission.USER_RESET_PASSWORD,
+        {"new_password": "NewMemberPassword123!"}, 204,
+    ),
     ("GET", "/incidents", Permission.INCIDENT_READ, None, 200),
     ("GET", "/incidents/{incident_id}", Permission.INCIDENT_READ, None, 200),
     ("POST", "/incidents", Permission.INCIDENT_CREATE, INCIDENT, 201),
@@ -57,6 +62,7 @@ async def business_data(user, session: AsyncSession, monkeypatch):
         connection = await session.connection()
         for model in (Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
+        session.add(User(id=PASSWORD_TARGET_ID, username="member", password_hash="unused"))
         session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])
         await session.flush()
         session.add_all([
@@ -103,14 +109,18 @@ async def test_anonymous_access_rejected(client: AsyncClient, value):
 
 @pytest.mark.parametrize("role", list(UserRole))
 async def test_business_permissions(
-    client: AsyncClient, pair, user, business_data, session: AsyncSession, role,
+    client: AsyncClient, pair, user, business_data, session: AsyncSession, role, credentials,
 ):
     headers = {"Authorization": f"Bearer {pair['access_token']}"}
     async with session.begin():
         await session.execute(update(User).where(User.id == user.id).values(role=role))
 
     for method, path, permission, body, success in ROUTES:
-        response = await client.request(method, route_url(method, path, user.id), json=body, headers=headers)
+        target_id = user.id
+        if permission == Permission.USER_RESET_PASSWORD:
+            target_id = PASSWORD_TARGET_ID
+            body = {**body, "current_password": credentials["password"]}
+        response = await client.request(method, route_url(method, path, target_id), json=body, headers=headers)
         expected = success if permission in ROLE_PERMISSIONS[role] else 403
         assert response.status_code == expected, (role, method, path, response.status_code)
         if expected == 403:

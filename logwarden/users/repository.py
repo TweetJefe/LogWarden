@@ -89,6 +89,17 @@ class UserRepository:
 
         return await self.session.scalar(statement)
 
+    async def lock_password_target(self, actor_id: UUID, target_id: UUID) -> User | None:
+        statement = (
+            select(User)
+            .where(User.id.in_([actor_id, target_id]))
+            .order_by(User.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        users = await self.session.scalars(statement)
+        return next((user for user in users if user.id == target_id), None)
+
     async def lock_admins_and_target(self, user_id: UUID) -> tuple[set[UUID], User | None]:
         active_admin = and_(User.role == UserRole.ADMIN, User.is_active.is_(True))
         statement = (

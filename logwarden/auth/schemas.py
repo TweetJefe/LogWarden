@@ -1,8 +1,8 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from logwarden.users.schemas import Username
+from logwarden.users.schemas import NewPassword, Username
 
 
 class LoginRequest(BaseModel):
@@ -17,6 +17,21 @@ class LoginRequest(BaseModel):
         max_length=128,
         exclude=True,
     )
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    current_password: SecretStr = Field(
+        min_length=1, max_length=128, exclude=True, description="Password of the signed-in user",
+    )
+    new_password: NewPassword
+
+    @model_validator(mode="after")
+    def validate_password_change(self) -> Self:
+        if self.current_password == self.new_password:
+            raise ValueError("Choose a different password")
+        return self
 
 
 class RefreshRequest(BaseModel):

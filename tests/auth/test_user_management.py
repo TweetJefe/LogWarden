@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.auth.dependencies import get_password_service
@@ -21,13 +21,6 @@ pytestmark = pytest.mark.anyio
 USERS = "/api/v1/users"
 MEMBER = {"username": "new_member", "password": "MemberPassword123!"}
 PUBLIC_FIELDS = {"id", "username", "role", "is_active", "created_at", "updated_at", "last_login_at"}
-
-
-@pytest.fixture
-async def admin_headers(pair, user, session: AsyncSession) -> dict[str, str]:
-    async with session.begin():
-        await session.execute(update(User).where(User.id == user.id).values(role=UserRole.ADMIN))
-    return {"Authorization": f"Bearer {pair['access_token']}"}
 
 
 async def test_create_read_rename_and_login(client: AsyncClient, admin_headers):

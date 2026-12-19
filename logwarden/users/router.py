@@ -1,10 +1,14 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
+from logwarden.auth.current_user import AccessTokenDependency
+from logwarden.auth.login_dependencies import AuthServiceDependency
 from logwarden.auth.permissions import Permission
+from logwarden.auth.router import AUTH_HEADERS
+from logwarden.auth.schemas import PasswordChange
 from logwarden.users.dependencies import UserServiceDependency
 from logwarden.users.enums import UserRole
 from logwarden.users.schemas import (
@@ -115,3 +119,35 @@ async def change_user_status(
     actor: Annotated[UserResponse, Depends(require_permission(Permission.USER_CHANGE_STATUS))],
 ) -> UserResponse:
     return await service.change_status(actor_id=actor.id, user_id=user_id, is_active=data.is_active)
+
+
+@router.patch(
+    "/{user_id}/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permission(Permission.USER_RESET_PASSWORD))],
+    description=(
+        "Reset another user's password. Confirm with your own administrator password. "
+        "All sessions of the target user end on success."
+    ),
+    responses={
+        401: {"description": "Invalid session or administrator password"},
+        403: {"description": "Insufficient permissions or self-reset"},
+        404: {"description": "User not found"},
+        422: {"description": "Invalid password change request"},
+        429: {"description": "Too many attempts"},
+    },
+)
+async def reset_user_password(
+    user_id: UUID,
+    data: PasswordChange,
+    request: Request,
+    token: AccessTokenDependency,
+    service: AuthServiceDependency,
+) -> Response:
+    await service.change_password(
+        token,
+        data,
+        client_host=request.client.host if request.client else "unknown",
+        reset_user_id=user_id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=AUTH_HEADERS)

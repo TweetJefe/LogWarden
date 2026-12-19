@@ -8,13 +8,14 @@ from logwarden.users.enums import UserRole
 
 
 Username = Annotated[str, Field(pattern=r"^[a-z0-9_]{3,64}$")]
+NewPassword = Annotated[SecretStr, Field(min_length=15, max_length=128, exclude=True)]
 
 
 class UserCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     username: Username
-    password: SecretStr = Field(min_length=15, max_length=128, exclude=True)
+    password: NewPassword
 
 
 class UserUpdate(BaseModel):

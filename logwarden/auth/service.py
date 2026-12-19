@@ -2,13 +2,20 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from logwarden.auth.audit import audit
-from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError, LoginRateLimitError
+from logwarden.auth.exceptions import (
+    InvalidCredentialsError,
+    InvalidTokenError,
+    LoginRateLimitError,
+    PermissionDeniedError,
+)
 from logwarden.auth.limits import LoginLimiter, LoginScope
 from logwarden.auth.models import AuthSession
 from logwarden.auth.passwords import PasswordService
+from logwarden.auth.permissions import Permission, check_permission
 from logwarden.auth.repository import AuthRepository
-from logwarden.auth.schemas import LoginRequest, RefreshRequest, TokenResponse
+from logwarden.auth.schemas import LoginRequest, PasswordChange, RefreshRequest, TokenResponse
 from logwarden.auth.tokens import TokenClaims, TokenService
+from logwarden.users.exceptions import UserNotFoundError
 from logwarden.users.models import User
 from logwarden.users.repository import UserRepository
 from logwarden.users.schemas import UserResponse
@@ -80,6 +87,54 @@ class AuthService:
             raise InvalidTokenError()
         audit("auth.refresh.success", user_id=claims.user_id)
         return pair
+
+    async def change_password(
+        self,
+        token: str,
+        data: PasswordChange,
+        *,
+        client_host: str,
+        reset_user_id: UUID | None = None,
+    ) -> None:
+        claims = self.token_service.decode_access_token(token)
+        target_id = reset_user_id if reset_user_id is not None else claims.user_id
+        async with self.user_repository.session.begin():
+            _, actor = await self._active_session(claims)
+            if reset_user_id is not None:
+                check_permission(actor.role, Permission.USER_RESET_PASSWORD)
+                if actor.id == target_id:
+                    raise PermissionDeniedError()
+                if await self.user_repository.get_by_id(target_id) is None:
+                    raise UserNotFoundError("User not found")
+            current_hash = actor.password_hash
+            scope = self.login_limiter.scope(client_host, actor.username)
+
+        deadline = await self.login_limiter.reserve(scope)
+        if not await self.password_service.verify_password(
+            password=data.current_password.get_secret_value(),
+            hashed_password=current_hash,
+        ):
+            audit("auth.password.failed", user_id=claims.user_id, warning=True)
+            raise InvalidCredentialsError()
+
+        new_hash = await self.password_service.hash_password(data.new_password.get_secret_value())
+        async with self.user_repository.session.begin():
+            target = await self.user_repository.lock_password_target(claims.user_id, target_id)
+            _, actor = await self._active_session(claims, lock=True)
+            if actor.password_hash != current_hash:
+                raise InvalidTokenError()
+            if reset_user_id is not None:
+                check_permission(actor.role, Permission.USER_RESET_PASSWORD)
+            if target is None:
+                raise UserNotFoundError("User not found")
+
+            target.password_hash = new_hash
+            await self.user_repository.save_changes(target)
+            await self.auth_repository.revoke_active_sessions(target_id)
+            await self.login_limiter.record_success(scope, deadline)
+
+        event = "auth.password.reset" if reset_user_id is not None else "auth.password.changed"
+        audit(event, user_id=claims.user_id, target_user_id=target_id)
 
     async def login(self, data: LoginRequest, *, client_host: str) -> TokenResponse:
         scope = self.login_limiter.scope(client_host, data.username)

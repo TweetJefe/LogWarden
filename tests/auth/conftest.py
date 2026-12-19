@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from logwarden.auth.dependencies import get_password_service, get_token_service
@@ -14,6 +14,7 @@ from logwarden.auth.tokens import TokenService
 from logwarden.db.dependencies import get_session
 from logwarden.main import app
 from logwarden.users.dependencies import get_user_repository, get_user_service
+from logwarden.users.enums import UserRole
 from logwarden.users.models import User
 from logwarden.users.schemas import UserCreate, UserResponse
 
@@ -50,6 +51,13 @@ async def pair(client: AsyncClient, user: UserResponse, credentials) -> dict:
     response = await client.post("/api/v1/auth/login", json=credentials)
     assert response.status_code == 200
     return response.json()
+
+
+@pytest.fixture
+async def admin_headers(pair, user, session: AsyncSession) -> dict[str, str]:
+    async with session.begin():
+        await session.execute(update(User).where(User.id == user.id).values(role=UserRole.ADMIN))
+    return {"Authorization": f"Bearer {pair['access_token']}"}
 
 
 @pytest.fixture

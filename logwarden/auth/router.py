@@ -2,7 +2,7 @@ from fastapi import APIRouter, Request, Response, status
 
 from logwarden.auth.current_user import AccessTokenDependency, CurrentUserDependency
 from logwarden.auth.login_dependencies import AuthServiceDependency
-from logwarden.auth.schemas import LoginRequest, RefreshRequest, TokenResponse
+from logwarden.auth.schemas import LoginRequest, PasswordChange, RefreshRequest, TokenResponse
 from logwarden.users.schemas import UserResponse
 
 
@@ -73,3 +73,25 @@ async def logout(token: AccessTokenDependency, service: AuthServiceDependency) -
 async def me(current_user: CurrentUserDependency, response: Response) -> UserResponse:
     response.headers.update(AUTH_HEADERS)
     return current_user
+
+
+@router.patch(
+    "/me/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    description="Confirm your current password. All your sessions end on success.",
+    responses={
+        401: {"description": "Invalid session or current password"},
+        422: {"description": "Invalid password change request"},
+        429: {"description": "Too many attempts"},
+    },
+)
+async def change_password(
+    data: PasswordChange,
+    request: Request,
+    token: AccessTokenDependency,
+    service: AuthServiceDependency,
+) -> Response:
+    await service.change_password(
+        token, data, client_host=request.client.host if request.client else "unknown",
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=AUTH_HEADERS)
