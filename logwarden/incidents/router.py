@@ -15,6 +15,7 @@ router = APIRouter(prefix="/incidents", tags=["incidents"], responses=AUTHORIZAT
     response_model=IncidentResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_permission(Permission.INCIDENT_CREATE))],
+    responses={404: {"description": "Service not found"}, 409: {"description": "Ambiguous or conflicting service"}},
 )
 async def create_incident(
     incident: IncidentCreate, service: IncidentServiceDependency,
@@ -50,6 +51,10 @@ async def get_incidents(
     "/{incident_id}",
     response_model=IncidentResponse,
     dependencies=[Depends(require_permission(Permission.INCIDENT_UPDATE))],
+    responses={
+        404: {"description": "Incident or service not found"},
+        409: {"description": "Ambiguous or conflicting service"},
+    },
 )
 async def update_incident(
     incident_id: UUID, data: IncidentUpdate, service: IncidentServiceDependency,

@@ -1,0 +1,80 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
+
+from logwarden.services.exceptions import InvalidLogPathError, ServiceConflictError, ServiceNotFoundError
+from logwarden.services.models import Service
+from logwarden.services.repository import ServiceRepository
+from logwarden.services.schemas import ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
+
+
+class ServiceRegistry:
+    def __init__(self, repository: ServiceRepository, root: Path):
+        self.repository = repository
+        self.root = root
+
+    def _check_path(self, log_path: str) -> None:
+        try:
+            root = self.root.resolve()
+            path = (root / log_path).resolve()
+            if not path.is_relative_to(root) or path == root or (path.exists() and not path.is_file()):
+                raise InvalidLogPathError()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise InvalidLogPathError() from exc
+
+    @asynccontextmanager
+    async def _write(self):
+        try:
+            async with self.repository.session.begin():
+                yield
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "uq_services_name_environment":
+                raise ServiceConflictError("Service already exists in this environment") from exc
+            if constraint == "fk_incidents_service_id":
+                raise ServiceConflictError("Service has related incidents and cannot be deleted") from exc
+            raise
+
+    async def _get(self, service_id: UUID, *, lock: bool = False) -> Service:
+        service = await self.repository.get(service_id, lock=lock)
+        if service is None:
+            raise ServiceNotFoundError()
+        return service
+
+    async def create(self, data: ServiceCreate) -> ServiceResponse:
+        await run_in_threadpool(self._check_path, data.log_path)
+        async with self._write():
+            service = Service(**data.model_dump())
+            await self.repository.save(service)
+            return ServiceResponse.model_validate(service)
+
+    async def get(self, service_id: UUID) -> ServiceResponse:
+        async with self.repository.session.begin():
+            return ServiceResponse.model_validate(await self._get(service_id))
+
+    async def list_services(self, filters: ServiceFilters) -> list[ServiceResponse]:
+        async with self.repository.session.begin():
+            services = await self.repository.list_services(filters)
+            return [ServiceResponse.model_validate(service) for service in services]
+
+    async def update(self, service_id: UUID, data: ServiceUpdate) -> ServiceResponse:
+        if data.log_path is not None:
+            await run_in_threadpool(self._check_path, data.log_path)
+        async with self._write():
+            service = await self._get(service_id, lock=True)
+            changes = data.model_dump(exclude_unset=True)
+            changes = {key: value for key, value in changes.items() if getattr(service, key) != value}
+            if {"name", "environment"} & changes.keys() and await self.repository.has_incidents(service_id):
+                raise ServiceConflictError("Cannot change the name or environment of a service with incidents")
+            for key, value in changes.items():
+                setattr(service, key, value)
+            if changes:
+                await self.repository.save(service)
+            return ServiceResponse.model_validate(service)
+
+    async def delete(self, service_id: UUID) -> None:
+        async with self._write():
+            await self.repository.delete(await self._get(service_id, lock=True))

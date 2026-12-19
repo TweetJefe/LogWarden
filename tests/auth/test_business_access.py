@@ -13,6 +13,7 @@ from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
+from logwarden.services.models import Service
 from logwarden.users.enums import UserRole
 from logwarden.users.models import User
 
@@ -22,7 +23,14 @@ INCIDENT = {"service_name": "payments", "description": "Timeout", "error_code": 
 MODEL = {"model_provider": "local", "model_name": "log-errors"}
 MANAGED_USER_ID, MANAGED_SESSION_ID = uuid4(), uuid4()
 NEW_USER = {"username": "new_member", "password": "ExamplePassword123!"}
+SERVICE_ID = uuid4()
+SERVICE = {"name": "billing", "environment": "staging", "log_path": "billing/app.jsonl"}
 ROUTES = [
+    ("GET", "/services", Permission.SERVICE_READ, None, 200),
+    ("GET", "/services/{service_id}", Permission.SERVICE_READ, None, 200),
+    ("POST", "/services", Permission.SERVICE_MANAGE, SERVICE, 201),
+    ("PATCH", "/services/{service_id}", Permission.SERVICE_MANAGE, {"is_monitoring_enabled": True}, 200),
+    ("DELETE", "/services/{service_id}", Permission.SERVICE_MANAGE, None, 204),
     ("GET", "/audit-logs", Permission.AUDIT_READ, None, 200),
     ("GET", "/users", Permission.USER_READ, None, 200),
     ("GET", "/users/{user_id}", Permission.USER_READ, None, 200),
@@ -57,6 +65,7 @@ def route_url(method, path, user_id=None):
     return "/api/v1" + path.format(
         user_id=user_id or uuid4(),
         session_id=MANAGED_SESSION_ID,
+        service_id=SERVICE_ID,
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
         investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
     )
@@ -66,8 +75,9 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Incident, Investigation, Evidence):
+        for model in (Service, Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
+        session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))
         session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])
         await session.flush()

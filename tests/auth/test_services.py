@@ -1,0 +1,172 @@
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from logwarden.db.database import settings
+from logwarden.db.dependencies import get_session
+from logwarden.evidence.models import Evidence
+from logwarden.evidence.schemas import EvidenceResponse
+from logwarden.incidents.models import Incident
+from logwarden.integrations.log_source import LogSourceClient
+from logwarden.investigations.models import Investigation
+from logwarden.main import app
+from logwarden.services.models import Service
+from logwarden.services.schemas import ServiceCreate
+from logwarden.workers.runner import process_one
+
+pytestmark = pytest.mark.anyio
+SERVICES = "/api/v1/services"
+INCIDENTS = "/api/v1/incidents"
+RUNS = "/api/v1/investigations"
+PRODUCTION = {"name": "payments", "environment": "production", "log_path": "production.jsonl"}
+STAGING = {**PRODUCTION, "environment": "staging", "log_path": "staging.jsonl"}
+INCIDENT = {"description": "Timeout", "error_code": 500}
+
+
+@pytest.mark.parametrize("path", [
+    "", ".", "..", "a/../b", "/tmp/file", "a//b", "C:/file", r"a\b", "NUL.jsonl", "a\x00b",
+])
+def test_invalid_log_path(path):
+    with pytest.raises(ValidationError):
+        ServiceCreate(**{**PRODUCTION, "log_path": path})
+
+
+@pytest.fixture
+async def api(client, admin_headers, session, tmp_path, monkeypatch):
+    async with session.begin():
+        connection = await session.connection()
+        for model in (Service, Incident, Investigation, Evidence):
+            await connection.run_sync(model.__table__.create)
+
+    sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
+
+    async def request_session():
+        async with sessions() as scoped:
+            yield scoped
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, request_session)
+    monkeypatch.setattr(settings, "log_source_root", tmp_path)
+    monkeypatch.setattr(settings, "log_sources", {"payments": Path("legacy.jsonl")})
+    client.headers.update(admin_headers)
+    return client
+
+
+async def create(api, path, body):
+    response = await api.post(path, json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def investigation(api, incident):
+    run = await create(api, RUNS, {
+        "incident_id": incident["id"], "model_provider": "local", "model_name": "log-errors",
+    })
+    return f"{RUNS}/{run['id']}"
+
+
+def write_log(path, incident):
+    path.write_text(json.dumps({
+        "timestamp": incident["created_at"], "service_name": incident["service_name"],
+        "level": "ERROR", "message": path.name,
+    }), encoding="utf-8")
+
+
+async def test_registry_crud_and_filters(api):
+    production = await create(api, SERVICES, PRODUCTION)
+    url = f"{SERVICES}/{production['id']}"
+    assert production["is_monitoring_enabled"] is production["auto_investigation"] is False
+    assert (await api.post(SERVICES, json=PRODUCTION)).status_code == 409
+    staging = await create(api, SERVICES, STAGING)
+    assert (await api.patch(url, json={"environment": "staging"})).status_code == 409
+    changes = {"is_monitoring_enabled": True, "auto_investigation": True, "description": "Billing"}
+    updated = (await api.patch(url, json=changes)).json()
+    assert changes.items() <= updated.items()
+    assert (await api.get(url)).json() == updated
+    filters = {"search": "PAY", "environment": "production", "is_monitoring_enabled": True}
+    assert (await api.get(SERVICES, params=filters)).json() == [updated]
+    assert (await api.get(SERVICES, params={"auto_investigation": False})).json() == [staging]
+    assert (await api.get(SERVICES, params={"search": "_"})).json() == []
+    assert (await api.get(SERVICES, params={"limit": 1, "offset": 1})).json() == [updated]
+    assert (await api.delete(url)).status_code == 204
+    assert (await api.get(url)).status_code == 404
+    assert (await api.delete(url)).status_code == 404
+
+
+async def test_invalid_settings(api, tmp_path):
+    (tmp_path / "folder").mkdir()
+    registered = await create(api, SERVICES, PRODUCTION)
+    url = f"{SERVICES}/{registered['id']}"
+    for changes in [
+        {}, {"log_path": None}, {"log_path": "folder"}, {"log_path": "../app.jsonl"},
+        {"environment": "test"}, {"name": " "}, {"unknown": True}, {"auto_investigation": "yes"},
+    ]:
+        assert (await api.patch(url, json=changes)).status_code == 422
+    assert (await api.get(url)).json() == registered
+    assert (await api.get(SERVICES, params={"limit": 101})).status_code == 422
+
+
+async def test_incident_binding_and_conflicts(api):
+    prod = await create(api, SERVICES, PRODUCTION)
+    body = {**INCIDENT, "service_name": "payments"}
+    incident = await create(api, INCIDENTS, body)
+    assert incident["service_id"] == prod["id"]
+    url = f"{SERVICES}/{prod['id']}"
+    for changes in [{"name": "new"}, {"environment": "development"}]:
+        assert (await api.patch(url, json=changes)).status_code == 409
+    assert (await api.delete(url)).status_code == 409
+    stage = await create(api, SERVICES, STAGING)
+    assert (await api.post(INCIDENTS, json=body)).status_code == 409
+    assert (await api.post(INCIDENTS, json=INCIDENT)).status_code == 422
+    invalid = {**INCIDENT, "service_id": str(uuid4())}
+    assert (await api.post(INCIDENTS, json=invalid)).status_code == 404
+    mismatch = {**INCIDENT, "service_name": "other", "service_id": stage["id"]}
+    assert (await api.post(INCIDENTS, json=mismatch)).status_code == 409
+    target = f"{INCIDENTS}/{incident['id']}"
+    changed = (await api.patch(target, json={"service_id": stage["id"]})).json()
+    assert changed["service_id"] == stage["id"]
+    assert changed["service_name"] == "payments"
+    assert (await api.delete(url)).status_code == 204
+
+
+async def test_capture_and_worker_use_registered_path(api, tmp_path, session):
+    await create(api, SERVICES, PRODUCTION)
+    stage = await create(api, SERVICES, STAGING)
+    incident = await create(api, INCIDENTS, {**INCIDENT, "service_id": stage["id"]})
+    assert incident["service_name"] == "payments"
+    write_log(tmp_path / "staging.jsonl", incident)
+    url = await investigation(api, incident) + "/evidence"
+    snapshot = EvidenceResponse.model_validate((await api.put(url)).json())
+    assert snapshot.source_path == "staging.jsonl"
+    assert snapshot.matched_count == 1
+    updated = await api.patch(f"{SERVICES}/{stage['id']}", json={"log_path": "new.jsonl"})
+    assert updated.status_code == 200
+    assert EvidenceResponse.model_validate((await api.put(url)).json()) == snapshot
+    write_log(tmp_path / "new.jsonl", incident)
+    run = await investigation(api, incident)
+    assert (await api.post(run + "/start")).status_code == 202
+    sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
+    await process_one(sessions, LogSourceClient(settings))
+    assert (await api.get(run)).json()["status"] == "completed"
+    evidence = (await api.get(run + "/evidence")).json()
+    assert evidence["source_path"] == "new.jsonl"
+    assert "new.jsonl" in evidence["lines"][0]["raw_line"]
+
+
+async def test_unbound_incident_uses_legacy_mapping_or_unique_registration(api, tmp_path, monkeypatch):
+    incident = await create(api, INCIDENTS, {**INCIDENT, "service_name": "payments"})
+    assert incident["service_id"] is None
+    await create(api, SERVICES, PRODUCTION)
+    write_log(tmp_path / "legacy.jsonl", incident)
+    write_log(tmp_path / "production.jsonl", incident)
+    url = await investigation(api, incident) + "/evidence"
+    assert (await api.put(url)).json()["source_path"] == "legacy.jsonl"
+    monkeypatch.setattr(settings, "log_sources", {})
+    url = await investigation(api, incident) + "/evidence"
+    assert (await api.put(url)).json()["source_path"] == "production.jsonl"
+    await create(api, SERVICES, STAGING)
+    url = await investigation(api, incident) + "/evidence"
+    assert (await api.put(url)).status_code == 409

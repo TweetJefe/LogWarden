@@ -6,27 +6,39 @@ from logwarden.incidents.exceptions import IncidentConflictError, IncidentNotFou
 from logwarden.incidents.models import Incident
 from logwarden.incidents.repository import IncidentRepository
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse, IncidentUpdate
+from logwarden.services.exceptions import ServiceConflictError, ServiceNotFoundError
+from logwarden.services.repository import ServiceRepository
 
 
 class IncidentService:
 
-    def __init__(self, repository: IncidentRepository):
+    def __init__(self, repository: IncidentRepository, services: ServiceRepository):
         self.repository = repository
+        self.services = services
+
+    async def _resolve_service(self, service_id: UUID | None, name: str | None) -> tuple[UUID | None, str]:
+        matches = await self.services.matches(service_id=service_id, name=name)
+        if not matches:
+            if service_id is not None or name is None:
+                raise ServiceNotFoundError()
+            return None, name
+        if len(matches) > 1:
+            raise ServiceConflictError("Multiple environments match this name. Specify service_id")
+        service = matches[0]
+        if name is not None and name != service.name:
+            raise ServiceConflictError("service_name does not match service_id")
+        return service.id, service.name
 
     async def create(self, incident: IncidentCreate) -> IncidentResponse:
-        entity = Incident(
-            service_name = incident.service_name,
-            description = incident.description,
-            error_code = incident.error_code
-        )
-
         async with self.repository.session.begin():
-            created = await self.repository.create(entity)
-
-        return IncidentResponse.model_validate(
-            created,
-            from_attributes=True
-        )
+            service_id, name = await self._resolve_service(incident.service_id, incident.service_name)
+            created = await self.repository.create(Incident(
+                service_id=service_id,
+                service_name=name,
+                description=incident.description,
+                error_code=incident.error_code,
+            ))
+            return IncidentResponse.model_validate(created, from_attributes=True)
 
     async def get_by_id(self, incident_id: UUID) -> IncidentResponse:
         async with self.repository.session.begin():
@@ -68,6 +80,10 @@ class IncidentService:
                 raise IncidentNotFoundError(incident_id)
 
             changes = data.model_dump(exclude_unset=True)
+            if data.service_id is not None or (data.service_name and data.service_name != entity.service_name):
+                changes["service_id"], changes["service_name"] = await self._resolve_service(
+                    data.service_id, data.service_name,
+                )
 
             updated = await self.repository.update(
                 incident = entity,

@@ -19,5 +19,7 @@ class LogSourceClient:
         return path
 
     def read(self, service_name: str) -> Iterator[ParsedLogEntry]:
-        path = self.path_for(service_name)
+        return self.read_path(self.path_for(service_name))
+
+    def read_path(self, path: Path) -> Iterator[ParsedLogEntry]:
         return FileLogSource(self.root).read(path)

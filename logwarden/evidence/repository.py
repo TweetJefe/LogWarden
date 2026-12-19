@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident
 from logwarden.investigations.models import Investigation
+from logwarden.services.models import Service
 
 
 class EvidenceRepository:
@@ -20,6 +21,12 @@ class EvidenceRepository:
             .with_for_update(of=Investigation)
         )
         return await self.session.scalar(statement)
+
+    async def log_paths(self, incident: Incident) -> list[str]:
+        statement = select(Service.log_path).where(Service.name == incident.service_name)
+        if incident.service_id is not None:
+            statement = statement.where(Service.id == incident.service_id)
+        return list(await self.session.scalars(statement.limit(2)))
 
     async def get(self, investigation_id: UUID) -> Evidence | None:
         return await self.session.get(Evidence, investigation_id)

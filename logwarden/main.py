@@ -32,6 +32,12 @@ from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
 )
+from logwarden.services.exception_handlers import (
+    invalid_log_path_handler,
+    service_conflict_handler,
+    service_not_found_handler,
+)
+from logwarden.services.exceptions import InvalidLogPathError, ServiceConflictError, ServiceNotFoundError
 from logwarden.users.exception_handlers import (
     last_active_admin_handler,
     username_taken_handler,
@@ -59,5 +65,9 @@ app.add_exception_handler(InvestigationConflictError, investigation_conflict_han
 app.add_exception_handler(LastActiveAdminError, last_active_admin_handler)
 app.add_exception_handler(UserNotFoundError, user_not_found_handler)
 app.add_exception_handler(UsernameTakenError, username_taken_handler)
+
+app.add_exception_handler(InvalidLogPathError, invalid_log_path_handler)
+app.add_exception_handler(ServiceNotFoundError, service_not_found_handler)
+app.add_exception_handler(ServiceConflictError, service_conflict_handler)
 
 app.include_router(api_router)

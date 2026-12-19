@@ -1,7 +1,8 @@
 from uuid import UUID
-from sqlalchemy import Uuid, text, String, Integer, CheckConstraint
+from sqlalchemy import ForeignKey, Uuid, text, String, Integer, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
+from logwarden.services.models import Service
 from datetime import datetime
 from sqlalchemy import DateTime, func
 
@@ -19,6 +20,10 @@ class Incident(Base):
         Uuid,
         primary_key=True,
         server_default=text("uuidv7()"),
+    )
+
+    service_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(Service.id, name="fk_incidents_service_id", ondelete="RESTRICT"), index=True,
     )
 
     service_name: Mapped[str] = mapped_column(
@@ -48,4 +53,3 @@ class Incident(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
-

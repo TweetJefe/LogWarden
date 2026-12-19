@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
@@ -8,6 +9,7 @@ from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoun
 from logwarden.evidence.models import Evidence
 from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
+from logwarden.incidents.models import Incident
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.exceptions import InvestigationNotFoundError
 from logwarden.logs.exceptions import LogParseError, LogSourceError
@@ -18,8 +20,19 @@ class EvidenceService:
         self.repository = repository
         self.source = source
 
-    def _read_lines(self, service_name: str, center: datetime) -> tuple[int, list[EvidenceLine]]:
-        return select_lines(self.source.read(service_name), service_name, center)
+    async def _source_path(self, incident: Incident) -> Path:
+        if incident.service_id is None and incident.service_name in self.source.sources:
+            return self.source.path_for(incident.service_name)
+
+        paths = await self.repository.log_paths(incident)
+        if len(paths) > 1:
+            raise LogSourceError("Multiple environments match this name. Specify service_id on the incident")
+        if not paths:
+            raise LogSourceError(f"No log source configured for service '{incident.service_name}'")
+        return Path(paths[0])
+
+    def _read_lines(self, path: Path, service_name: str, center: datetime) -> tuple[int, list[EvidenceLine]]:
+        return select_lines(self.source.read_path(path), service_name, center)
 
     async def get(self, investigation_id: UUID) -> EvidenceResponse:
         async with self.repository.session.begin():
@@ -48,9 +61,9 @@ class EvidenceService:
                 raise EvidenceConflictError("Time is outside the supported evidence window") from exc
 
             try:
-                path = self.source.path_for(incident.service_name)
+                path = await self._source_path(incident)
                 matched_count, lines = await run_in_threadpool(
-                    self._read_lines, incident.service_name, center,
+                    self._read_lines, path, incident.service_name, center,
                 )
             except (LogParseError, LogSourceError) as exc:
                 raise EvidenceConflictError(str(exc)) from exc

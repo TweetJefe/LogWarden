@@ -27,6 +27,8 @@ class Permission(StrEnum):
     USER_SESSION_READ = "user:session_read"
     USER_SESSION_REVOKE = "user:session_revoke"
     AUDIT_READ = "audit:read"
+    SERVICE_READ = "service:read"
+    SERVICE_MANAGE = "service:manage"
 
 
 _VIEWER = frozenset({
@@ -43,6 +45,7 @@ _ENGINEER = _VIEWER | {
     Permission.INVESTIGATION_START,
     Permission.EVIDENCE_READ,
     Permission.EVIDENCE_CAPTURE,
+    Permission.SERVICE_READ,
 }
 
 _ADMIN = _ENGINEER | {
@@ -57,6 +60,7 @@ _ADMIN = _ENGINEER | {
     Permission.USER_SESSION_READ,
     Permission.USER_SESSION_REVOKE,
     Permission.AUDIT_READ,
+    Permission.SERVICE_MANAGE,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({
