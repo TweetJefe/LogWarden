@@ -38,6 +38,9 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     attempts = sum(step.http_attempts for step in metrics.steps)
     usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
+    if metrics.max_input_bytes is not None:
+        used = sum(step.input_bytes or 0 for step in metrics.steps)
+        lines.append(f"Объём запросов {used} из {metrics.max_input_bytes} байт")
     if metrics.max_output_tokens is not None:
         accounted = sum(step.accounted_output_tokens for step in metrics.steps)
         lines.append(f"Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
@@ -45,12 +48,16 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
         if step.limit_blocked:
             parts.append("исчерпан лимит запросов")
+        if step.blocked_input_bytes is not None:
+            parts.append(f"запрос на {step.blocked_input_bytes} байт превышает остаток лимита")
         if step.output_limit_blocked:
             parts.append("недостаточно выходных токенов")
         if step.prompt_version:
             parts.append(step.prompt_version)
         if step.http_attempts:
             parts.append(f"HTTP-попыток {step.http_attempts}")
+            if step.input_bytes is not None:
+                parts.append(f"{step.input_bytes} байт")
             if step.input_tokens is None or step.output_tokens is None:
                 parts.append("расход токенов неизвестен")
             else:

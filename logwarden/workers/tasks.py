@@ -36,4 +36,5 @@ def process_next_investigation() -> None:
             root_cause_analysis_enabled=settings.root_cause_analysis_enabled,
             max_http_attempts=settings.openrouter_max_attempts_per_run,
             max_output_tokens=settings.openrouter_max_output_tokens_per_run,
+            max_input_bytes=settings.openrouter_max_input_bytes_per_run,
         ))

@@ -37,3 +37,7 @@ class AttemptLimitExceeded(RunLimitExceeded):
 
 class OutputTokenLimitExceeded(RunLimitExceeded):
     message = "Недостаточно выходных токенов в лимите этого запуска."
+
+
+class InputSizeLimitExceeded(RunLimitExceeded):
+    message = "Запрос превышает оставшийся лимит входных данных OpenRouter для этого запуска."

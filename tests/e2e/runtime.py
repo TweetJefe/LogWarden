@@ -25,7 +25,7 @@ async def openrouter_response(transport, request):
         raise AssertionError(f"Unexpected outbound request to {request.url.host}")
     body = json.loads(request.content)
     pending = Path(f"request-{uuid4().hex}.tmp")
-    pending.write_text(json.dumps(body), encoding="utf-8")
+    pending.write_bytes(request.content)
     pending.replace(pending.with_suffix(".json"))
 
     prompt, = [json.loads(message["content"]) for message in body["messages"] if message["role"] == "user"]
@@ -121,6 +121,7 @@ def run_stack(database_url, workspace, credentials, ready, stop):
         GIT_LOOKBACK_HOURS="24", GIT_ANALYSIS_ENABLED="true", API_ANALYSIS_ENABLED="true",
         ROOT_CAUSE_ANALYSIS_ENABLED="true", OPENROUTER_MAX_ATTEMPTS_PER_RUN="4",
         OPENROUTER_MAX_OUTPUT_TOKENS_PER_RUN="4096",
+        OPENROUTER_MAX_INPUT_BYTES_PER_RUN="131072",
         JWT_SECRET_KEY=secrets.token_hex(32), OPENROUTER_API_KEY="test-only",
         REDIS_URL="memory://", CELERY_BROKER_URL="memory://",
         CELERY_BROKER_READ_URL="memory://", CELERY_BROKER_WRITE_URL="memory://",
