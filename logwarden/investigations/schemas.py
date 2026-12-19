@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from logwarden.investigations.investigation_status import InvestigationStatus
+from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
 from logwarden.reports.schemas import ReportResponse
 
 
@@ -36,6 +36,8 @@ class InvestigationResponse(BaseModel):
     id: UUID
     incident_id: UUID
     status: InvestigationStatus
+    source: InvestigationSource = InvestigationSource.MANUAL
+    triggered_at: datetime | None = None
     created_at: datetime
     queued_at: datetime | None
     started_at: datetime | None

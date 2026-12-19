@@ -2,6 +2,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident
@@ -13,14 +14,18 @@ class EvidenceRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_incident_and_lock_investigation(self, investigation_id: UUID) -> Incident | None:
+    async def get_incident_and_lock_investigation(
+        self, investigation_id: UUID,
+    ) -> tuple[Incident, Investigation] | None:
         statement = (
-            select(Incident)
+            select(Incident, Investigation)
+            .options(defer(Investigation.result))
             .join(Investigation, Investigation.incident_id == Incident.id)
             .where(Investigation.id == investigation_id)
             .with_for_update(of=Investigation)
         )
-        return await self.session.scalar(statement)
+        row = (await self.session.execute(statement)).one_or_none()
+        return (row[0], row[1]) if row is not None else None
 
     async def log_paths(self, incident: Incident) -> list[str]:
         statement = select(Service.log_path).where(Service.name == incident.service_name)

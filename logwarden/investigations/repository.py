@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from logwarden.investigations.investigation_status import InvestigationSource
 from logwarden.investigations.models import Investigation
 
 
@@ -27,10 +28,15 @@ class InvestigationRepository:
 
     async def get_investigations(
         self, limit: int, offset: int, incident_id: UUID | None = None,
+        source: InvestigationSource | None = None,
     ) -> list[Investigation]:
         statement = select(Investigation).options(defer(Investigation.result))
         if incident_id is not None:
             statement = statement.where(Investigation.incident_id == incident_id)
+        if source == InvestigationSource.AUTOMATIC:
+            statement = statement.where(Investigation.triggered_at.is_not(None))
+        elif source == InvestigationSource.MANUAL:
+            statement = statement.where(Investigation.triggered_at.is_(None))
         statement = (
             statement.order_by(Investigation.created_at.desc(), Investigation.id.desc())
             .limit(limit)

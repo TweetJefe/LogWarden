@@ -37,9 +37,12 @@ def transition(incident: Incident, target: IncidentStatus, actor_id: UUID | None
     )
 
 
-async def record_detections(repository: IncidentRepository, service: Service, events: list[Detection]) -> None:
+async def record_detections(
+    repository: IncidentRepository, service: Service, events: list[Detection],
+) -> list[Incident]:
+    created = []
     if not events:
-        return
+        return created
     groups = {event.group_id: event for event in events}
     group_ids = list(groups)
     summaries = await repository.group_totals(service.id, group_ids)
@@ -48,7 +51,7 @@ async def record_detections(repository: IncidentRepository, service: Service, ev
         incident = existing.get(group_id)
         if incident is None:
             event = groups[group_id]
-            repository.session.add(Incident(
+            incident = Incident(
                 service_id=service.id,
                 group_id=group_id,
                 service_name=service.name,
@@ -57,7 +60,9 @@ async def record_detections(repository: IncidentRepository, service: Service, ev
                 first_seen_at=first,
                 last_seen_at=last,
                 occurrence_count=count,
-            ))
+            )
+            repository.session.add(incident)
+            created.append(incident)
             continue
         if count <= incident.occurrence_count:
             continue
@@ -68,3 +73,4 @@ async def record_detections(repository: IncidentRepository, service: Service, ev
             change = transition(incident, IncidentStatus.OPEN, actor_id=None)
             if change is not None:
                 repository.session.add(change)
+    return created

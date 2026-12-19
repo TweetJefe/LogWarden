@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
 from logwarden.auth.permissions import Permission
 from logwarden.investigations.dependencies import InvestigationServiceDependency
+from logwarden.investigations.investigation_status import InvestigationSource
 from logwarden.investigations.schemas import (
     InvestigationCreate,
     InvestigationDetail,
@@ -35,8 +36,9 @@ async def get_investigations(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     incident_id: UUID | None = None,
+    source: InvestigationSource | None = None,
 ) -> list[InvestigationResponse]:
-    return await service.get_investigations(limit, offset, incident_id)
+    return await service.get_investigations(limit, offset, incident_id, source)
 
 
 @router.post(

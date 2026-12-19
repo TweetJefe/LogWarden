@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from logwarden.detection.engine import detect
 from logwarden.incidents.lifecycle import record_detections
 from logwarden.incidents.repository import IncidentRepository
+from logwarden.investigations.automatic import queue_automatic_investigations
 from logwarden.logs.exceptions import LogSourceError
 from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.reader import Position, read_batch
@@ -48,7 +49,8 @@ async def poll_service(session: AsyncSession, root: Path, service_id: UUID) -> N
             return
 
         events = await detect(session, service.id, batch.entries, cursor.last_checked_at)
-        await record_detections(IncidentRepository(session), service, events)
+        created = await record_detections(IncidentRepository(session), service, events)
+        await queue_automatic_investigations(session, service, created, batch.position)
         cursor.last_error = None
         cursor.file_key = batch.position.file_key
         cursor.byte_offset = batch.position.offset

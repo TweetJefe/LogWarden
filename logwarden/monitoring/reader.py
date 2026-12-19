@@ -1,11 +1,13 @@
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
 
 from logwarden.logs.exceptions import LogParseError, LogSourceError
-from logwarden.logs.parser import parse_jsonl
+from logwarden.logs.parser import ParsedLogEntry, parse_jsonl
 from logwarden.logs.schemas import LogEntry
 from logwarden.logs.sources import FileLogSource
 
@@ -39,12 +41,44 @@ def _tail(stream: BinaryIO, offset: int) -> bytes:
     return data
 
 
-def _parse(data: bytes) -> LogEntry | None:
+def _parse(data: bytes) -> ParsedLogEntry | None:
     try:
-        record = next(parse_jsonl(data.decode("utf-8")), None)
+        return next(parse_jsonl(data.decode("utf-8")), None)
     except (ValueError, RecursionError, OverflowError) as exc:
         raise LogParseError(1, "Invalid JSONL record") from exc
-    return record.entry if record is not None else None
+
+
+def read_trigger_log(root: Path, path: Path, offset: int, anchor: str) -> Iterator[ParsedLogEntry]:
+    source = FileLogSource(root)
+    size = min(offset, source.max_bytes)
+    remaining = offset - size
+    first_line = 1
+    partial = False
+    with source.open_log(path) as stream:
+        if os.fstat(stream.fileno()).st_size < offset:
+            raise LogSourceError("The monitored log was truncated before evidence could be captured")
+        while remaining:
+            block = stream.read(min(remaining, MAX_BATCH_BYTES))
+            if not block:
+                raise LogSourceError("Log changed while reading")
+            remaining -= len(block)
+            first_line += block.count(b"\n")
+            partial = not block.endswith(b"\n")
+        content = stream.read(size)
+    if len(content) != size or sha256(content[-ANCHOR_BYTES:]).hexdigest() != anchor:
+        raise LogSourceError("The monitored log changed before evidence could be captured")
+
+    for number, line in enumerate(BytesIO(content), first_line):
+        if partial and number == first_line:
+            continue
+        if not line.endswith(b"\n") or len(line) - 1 > MAX_LINE_BYTES:
+            continue
+        try:
+            record = _parse(line[:-1])
+        except LogParseError:
+            continue
+        if record is not None:
+            yield ParsedLogEntry(line_number=number, entry=record.entry, raw_line=record.raw_line)
 
 
 def read_batch(root: Path, path: str, name: str, previous: Position | None) -> LogBatch:
@@ -84,12 +118,12 @@ def read_batch(root: Path, path: str, name: str, previous: Position | None) -> L
                 invalid += 1
             else:
                 try:
-                    entry = _parse(chunk[start:end])
+                    record = _parse(chunk[start:end])
                 except LogParseError:
                     invalid += 1
                 else:
-                    if entry is not None and entry.service_name == name:
-                        entries.append(entry)
+                    if record is not None and record.entry.service_name == name:
+                        entries.append(record.entry)
             start = end + 1
 
         offset += start

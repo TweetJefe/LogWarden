@@ -7,7 +7,7 @@ from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
 )
-from logwarden.investigations.investigation_status import InvestigationStatus
+from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.schemas import (
@@ -54,9 +54,11 @@ class InvestigationService:
 
     async def get_investigations(
         self, limit: int, offset: int, incident_id: UUID | None = None,
+        source: InvestigationSource | None = None,
     ) -> list[InvestigationResponse]:
-        entities = await self.repository.get_investigations(limit, offset, incident_id)
-        return [InvestigationResponse.model_validate(entity) for entity in entities]
+        async with self.repository.session.begin():
+            entities = await self.repository.get_investigations(limit, offset, incident_id, source)
+            return [InvestigationResponse.model_validate(entity) for entity in entities]
 
     async def update(
         self, investigation_id: UUID, data: InvestigationUpdate,

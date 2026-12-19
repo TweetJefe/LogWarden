@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.db.database import settings
@@ -15,8 +15,10 @@ from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
+from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.watcher import poll_logs
+from logwarden.reports.schemas import ReportDraft
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
 from logwarden.workers.runner import process_one
@@ -105,7 +107,7 @@ async def test_invalid_settings(api, tmp_path):
     url = f"{SERVICES}/{registered['id']}"
     for changes in [
         {}, {"log_path": None}, {"log_path": "folder"}, {"log_path": "../app.jsonl"},
-        {"environment": "test"}, {"name": " "}, {"unknown": True}, {"auto_investigation": "yes"},
+        {"environment": "test"}, {"name": " "}, {"auto_openrouter_model": "invalid"}, {"unknown": True}, {"auto_investigation": "yes"},
     ]:
         assert (await api.patch(url, json=changes)).status_code == 422
     assert (await api.get(url)).json() == registered
@@ -301,3 +303,151 @@ async def test_level_only_incident_and_evidence_use_log_time(api, tmp_path, sess
     evidence = (await api.put(run + "/evidence")).json()
     assert evidence["matched_count"] == 1 and evidence["lines"][0]["line_number"] == 2
     assert (await api.delete(f"{INCIDENTS}/{item['id']}")).status_code == 409
+
+
+@pytest.fixture
+def worker_sessions(session):
+    return async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
+
+
+async def enable_automation(api, worker_sessions, tmp_path, **options):
+    prod = await create(api, SERVICES, {
+        **PRODUCTION, "is_monitoring_enabled": True, "auto_investigation": True, **options,
+    })
+    await create(api, f"{SERVICES}/{prod['id']}/detection-rules", {
+        "name": "HTTP failure", "level": "ERROR", "threshold": 1,
+        "window_seconds": 1, "dedup_window_seconds": 30,
+    })
+    path = tmp_path / prod["log_path"]
+    path.write_bytes(b"bad historical record\n")
+    await poll_logs(worker_sessions, tmp_path)
+    return prod, path
+
+
+def append_error(path, second):
+    with path.open("ab") as log:
+        log.write(json.dumps({
+            "timestamp": f"2026-01-01T10:00:{second:02d}Z", "service_name": "payments",
+            "level": "ERROR", "message": f"timeout at {second}",
+        }).encode() + b"\n")
+
+
+async def test_automatic_investigation_keeps_original_trigger_on_reopen(api, worker_sessions, tmp_path):
+    prod, path = await enable_automation(api, worker_sessions, tmp_path)
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path)
+    incident, = (await api.get(INCIDENTS)).json()
+    run, = (await api.get(RUNS)).json()
+    assert run["incident_id"] == incident["id"] and run["source"] == "automatic"
+    assert run["triggered_at"] == incident["last_seen_at"]
+    assert run["model_provider"] == "local" and run["model_name"] == "log-errors"
+    assert run["status"] == "pending" and run["queued_at"]
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).json() == run
+    assert (await api.delete(url)).status_code == 409
+    assert (await api.patch(url, json={"model_name": "other"})).status_code == 409
+    override = {"occurred_at": "2026-01-01T10:00:05Z"}
+    assert (await api.put(url + "/evidence", params=override)).status_code == 409
+
+    status = f"{INCIDENTS}/{incident['id']}/status"
+    assert (await api.patch(status, json={"status": "resolved"})).status_code == 200
+    append_error(path, 5)
+    await poll_logs(worker_sessions, tmp_path)
+    reopened, = (await api.get(INCIDENTS)).json()
+    assert reopened["status"] == "open" and reopened["occurrence_count"] == 2
+    assert (await api.get(RUNS)).json() == [run]
+    changes = {"log_path": "another.jsonl", "auto_investigation": False}
+    assert (await api.patch(f"{SERVICES}/{prod['id']}", json=changes)).status_code == 200
+    await process_one(worker_sessions, LogSourceClient(settings))
+    detail = (await api.get(url)).json()
+    assert detail["status"] == "completed" and detail["result"]["report"] is None
+    assert detail["result"]["errors"] == [{"line_number": 2, "level": "ERROR", "message": "timeout at 0"}]
+    path.unlink()
+    evidence = (await api.get(url + "/evidence")).json()
+    assert evidence["matched_count"] == 1 and evidence["lines"][0]["line_number"] == 2
+
+
+async def test_automatic_and_manual_investigations_are_independent(api, worker_sessions, tmp_path):
+    prod, path = await enable_automation(api, worker_sessions, tmp_path)
+    await create(api, INCIDENTS, {**INCIDENT, "service_id": prod["id"]})
+    assert (await api.get(RUNS)).json() == []
+    for second in (0, 5, 40):
+        append_error(path, second)
+    await poll_logs(worker_sessions, tmp_path)
+    automatic = (await api.get(RUNS, params={"source": "automatic"})).json()
+    assert len(automatic) == len({run["incident_id"] for run in automatic}) == 2
+    incident_id = automatic[0]["incident_id"]
+    await investigation(api, {"id": incident_id})
+    manual, = (await api.get(RUNS, params={"source": "manual"})).json()
+    assert manual["triggered_at"] is None and manual["queued_at"] is None
+    filters = {"source": "automatic", "incident_id": incident_id}
+    assert (await api.get(RUNS, params=filters)).json() == [automatic[0]]
+    assert (await api.get(RUNS, params={"source": "unknown"})).status_code == 422
+
+
+async def test_automatic_investigation_after_rotation(api, worker_sessions, tmp_path):
+    _, path = await enable_automation(api, worker_sessions, tmp_path)
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path)
+    path.write_bytes(b"replacement log header\n")
+    append_error(path, 1)
+    await process_one(worker_sessions, LogSourceClient(settings))
+    run, = (await api.get(RUNS)).json()
+    assert run["status"] == "failed" and "changed" in run["error_message"]
+    assert (await api.get(f"{RUNS}/{run['id']}/evidence")).status_code == 404
+
+
+async def test_automatic_investigation_large_file(api, worker_sessions, tmp_path):
+    _, path = await enable_automation(api, worker_sessions, tmp_path)
+    path.write_bytes(b"header\n" + b"x" * (11 * 1024 * 1024) + b"\n")
+    append_error(path, 0)
+    for _ in range(12):
+        await poll_logs(worker_sessions, tmp_path)
+    await process_one(worker_sessions, LogSourceClient(settings))
+    run, = (await api.get(RUNS)).json()
+    assert run["status"] == "completed"
+    evidence = (await api.get(f"{RUNS}/{run['id']}/evidence")).json()
+    assert evidence["lines"][0]["line_number"] == 3
+
+
+async def test_automatic_investigation_pins_openrouter_model(api, worker_sessions, tmp_path, monkeypatch):
+    prod, path = await enable_automation(api, worker_sessions, tmp_path, auto_openrouter_model="vendor/model")
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path)
+    service = await api.patch(f"{SERVICES}/{prod['id']}", json={"auto_openrouter_model": None})
+    assert service.json()["auto_openrouter_model"] is None
+
+    async def analyze(lines, model_name, api_key):
+        assert model_name == "vendor/model" and api_key.get_secret_value() == "test-key"
+        return ReportDraft(
+            assessment="hypotheses", summary="Timeout observed",
+            hypotheses=[{"explanation": "Possible timeout", "confidence": "low", "line_numbers": [2]}],
+            next_steps=["Check upstream latency"],
+        )
+
+    monkeypatch.setattr("logwarden.workers.runner.analyze_logs", analyze)
+    await process_one(worker_sessions, LogSourceClient(settings), openrouter_api_key=SecretStr("test-key"))
+    run, = (await api.get(RUNS)).json()
+    assert run["model_provider"] == "openrouter" and run["status"] == "completed"
+    detail = (await api.get(f"{RUNS}/{run['id']}")).json()
+    assert detail["result"]["report"]["analyzed_line_numbers"] == [2]
+
+
+async def test_queue_failure_rolls_back_incident_and_cursor(api, worker_sessions, tmp_path, monkeypatch):
+    prod, path = await enable_automation(api, worker_sessions, tmp_path)
+    append_error(path, 0)
+    queue = watcher.queue_automatic_investigations
+
+    async def interrupt(session, *args):
+        await queue(session, *args)
+        await session.flush()
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watcher, "queue_automatic_investigations", interrupt)
+        async with worker_sessions() as session:
+            with pytest.raises(RuntimeError, match="interrupted"):
+                await watcher.poll_service(session, tmp_path, UUID(prod["id"]))
+    assert (await api.get(INCIDENTS)).json() == (await api.get(RUNS)).json() == []
+    await poll_logs(worker_sessions, tmp_path)
+    assert len((await api.get(INCIDENTS)).json()) == len((await api.get(RUNS)).json()) == 1

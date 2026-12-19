@@ -20,6 +20,9 @@ def relative_log_path(value: str) -> str:
 ServiceName = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")]
 Description = Annotated[str, Field(max_length=2000, pattern=r"^[^\x00]*$")]
 LogPath = Annotated[str, Field(min_length=1, max_length=1024), AfterValidator(relative_log_path)]
+OpenRouterModelName = Annotated[
+    str, Field(min_length=3, max_length=200, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._:-]*$"),
+]
 
 
 class ServiceCreate(BaseModel):
@@ -31,6 +34,7 @@ class ServiceCreate(BaseModel):
     log_path: LogPath
     is_monitoring_enabled: StrictBool = False
     auto_investigation: StrictBool = False
+    auto_openrouter_model: OpenRouterModelName | None = None
 
 
 class ServiceUpdate(BaseModel):
@@ -42,10 +46,12 @@ class ServiceUpdate(BaseModel):
     log_path: LogPath | None = None
     is_monitoring_enabled: StrictBool | None = None
     auto_investigation: StrictBool | None = None
+    auto_openrouter_model: OpenRouterModelName | None = None
 
     @model_validator(mode="after")
     def validate_changes(self) -> Self:
-        if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set):
+        required = self.model_fields_set - {"auto_openrouter_model"}
+        if not self.model_fields_set or any(getattr(self, key) is None for key in required):
             raise ValueError("Provide at least one field and omit unchanged fields")
         return self
 
@@ -60,6 +66,7 @@ class ServiceResponse(BaseModel):
     log_path: str
     is_monitoring_enabled: bool
     auto_investigation: bool
+    auto_openrouter_model: str | None
     created_at: datetime
     updated_at: datetime
 

@@ -6,3 +6,8 @@ class InvestigationStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class InvestigationSource(StrEnum):
+    MANUAL = "manual"
+    AUTOMATIC = "automatic"

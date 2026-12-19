@@ -1,19 +1,33 @@
 from datetime import datetime
 from uuid import UUID
-from sqlalchemy import JSON, DateTime, Enum, ForeignKey, Index, Text, Uuid, func, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, String, Text, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
-from logwarden.investigations.investigation_status import InvestigationStatus
+from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
 
 
 class Investigation(Base):
     __tablename__ = 'investigations'
 
     __table_args__ = (
+        Index(
+            "uq_investigations_automatic_incident", "incident_id", unique=True,
+            postgresql_where=text("triggered_at IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "(triggered_at IS NULL AND trigger_log_path IS NULL AND trigger_offset IS NULL AND trigger_anchor IS NULL) "
+            "OR (triggered_at IS NOT NULL AND queued_at IS NOT NULL AND trigger_log_path IS NOT NULL "
+            "AND trigger_offset IS NOT NULL AND trigger_offset > 0 AND trigger_anchor IS NOT NULL)",
+            name="ck_investigations_automatic_trigger",
+        ),
         Index("ix_investigations_work_queue", "queued_at", "id",
               postgresql_where=text("queued_at IS NOT NULL AND status IN ('pending', 'running')")),
     )
 
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trigger_log_path: Mapped[str | None] = mapped_column(String(1024))
+    trigger_offset: Mapped[int | None] = mapped_column(BigInteger)
+    trigger_anchor: Mapped[str | None] = mapped_column(String(64))
     queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
@@ -70,3 +84,9 @@ class Investigation(Base):
         Text,
         nullable=True,
     )
+
+    @property
+    def source(self) -> InvestigationSource:
+        if self.triggered_at is not None:
+            return InvestigationSource.AUTOMATIC
+        return InvestigationSource.MANUAL
