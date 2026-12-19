@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from logwarden.audit.dependencies import get_audit_service
 from logwarden.auth.dependencies import (
     PasswordServiceDependency,
     TokenServiceDependency,
@@ -21,6 +22,7 @@ def get_auth_service(
     return AuthService(
         user_repository=user_repository,
         auth_repository=AuthRepository(user_repository.session),
+        audit_service=get_audit_service(user_repository.session),
         login_limiter=LoginLimiter(
             user_repository.session,
             key=token_service.secret_key.get_secret_value().encode(),

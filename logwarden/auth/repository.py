@@ -48,13 +48,14 @@ class AuthRepository:
         )
         return await self.session.scalar(statement) is not None
 
-    async def revoke_active_sessions(self, user_id: UUID) -> None:
+    async def revoke_active_sessions(self, user_id: UUID) -> int:
         statement = (
             update(AuthSession)
             .where(self._active_for(user_id))
             .values(revoked_at=func.statement_timestamp())
         )
-        await self.session.execute(statement)
+        result = await self.session.execute(statement)
+        return result.rowcount
 
     async def get_session_user(
         self, session_id: UUID, user_id: UUID, *, lock: bool = False,

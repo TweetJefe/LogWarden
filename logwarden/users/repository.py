@@ -74,21 +74,6 @@ class UserRepository:
 
         return await self.session.scalar(statement)
 
-    async def update(
-            self,
-            *,
-            user_id: UUID,
-            username: str,
-    ) -> User | None:
-        statement = (
-            update(User)
-            .where(User.id == user_id)
-            .values(username=username)
-            .returning(User)
-        )
-
-        return await self.session.scalar(statement)
-
     async def lock_actor_and_target(self, actor_id: UUID, target_id: UUID) -> User | None:
         statement = (
             select(User)

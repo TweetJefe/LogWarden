@@ -1,4 +1,5 @@
 from logging.config import fileConfig
+from logwarden.audit.models import AuditEvent
 from logwarden.auth.models import AuthSession, LoginWindow
 from logwarden.core.config import Settings
 from logwarden.db.base import Base

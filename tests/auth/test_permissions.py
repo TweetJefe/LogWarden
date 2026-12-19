@@ -29,6 +29,7 @@ EXPECTED_ROLES = {
     Permission.USER_RESET_PASSWORD: ADMINS,
     Permission.USER_SESSION_READ: ADMINS,
     Permission.USER_SESSION_REVOKE: ADMINS,
+    Permission.AUDIT_READ: ADMINS,
 }
 
 

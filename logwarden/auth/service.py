@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from logwarden.audit.enums import AuditAction
+from logwarden.audit.schemas import AuditDetails
+from logwarden.audit.service import AuditService
 from logwarden.auth.audit import audit
 from logwarden.auth.exceptions import (
     InvalidCredentialsError,
@@ -33,12 +36,14 @@ class AuthService:
         self,
         user_repository: UserRepository,
         auth_repository: AuthRepository,
+        audit_service: AuditService,
         login_limiter: LoginLimiter,
         password_service: PasswordService,
         token_service: TokenService,
     ):
         self.user_repository = user_repository
         self.auth_repository = auth_repository
+        self.audit_service = audit_service
         self.login_limiter = login_limiter
         self.password_service = password_service
         self.token_service = token_service
@@ -113,11 +118,23 @@ class AuthService:
                 raise UserNotFoundError("User not found")
 
             if session_id is None:
-                await self.auth_repository.revoke_active_sessions(target_id)
-            elif not target.is_active or not await self.auth_repository.revoke_active_session(
-                target_id, session_id,
-            ):
-                raise SessionNotFoundError()
+                revoked = await self.auth_repository.revoke_active_sessions(target_id)
+                action = AuditAction.SESSIONS_REVOKED
+            else:
+                if not target.is_active or not await self.auth_repository.revoke_active_session(
+                    target_id, session_id,
+                ):
+                    raise SessionNotFoundError()
+                revoked = 1
+                action = AuditAction.SESSION_REVOKED
+
+            if user_id is not None and revoked:
+                self.audit_service.record(
+                    action,
+                    actor_id=actor.id,
+                    target_user_id=target_id,
+                    details=AuditDetails(revoked_sessions=revoked),
+                )
 
         event = "auth.sessions.revoked" if session_id is None else "auth.session.revoked"
         audit(event, user_id=claims.user_id, target_user_id=target_id)
@@ -189,7 +206,14 @@ class AuthService:
 
             target.password_hash = new_hash
             await self.user_repository.save_changes(target)
-            await self.auth_repository.revoke_active_sessions(target_id)
+            revoked = await self.auth_repository.revoke_active_sessions(target_id)
+            if reset_user_id is not None:
+                self.audit_service.record(
+                    AuditAction.PASSWORD_RESET,
+                    actor_id=actor.id,
+                    target_user_id=target_id,
+                    details=AuditDetails(revoked_sessions=revoked),
+                )
             await self.login_limiter.record_success(scope, deadline)
 
         event = "auth.password.reset" if reset_user_id is not None else "auth.password.changed"

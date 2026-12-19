@@ -23,6 +23,7 @@ MODEL = {"model_provider": "local", "model_name": "log-errors"}
 MANAGED_USER_ID, MANAGED_SESSION_ID = uuid4(), uuid4()
 NEW_USER = {"username": "new_member", "password": "ExamplePassword123!"}
 ROUTES = [
+    ("GET", "/audit-logs", Permission.AUDIT_READ, None, 200),
     ("GET", "/users", Permission.USER_READ, None, 200),
     ("GET", "/users/{user_id}", Permission.USER_READ, None, 200),
     ("POST", "/users", Permission.USER_CREATE, NEW_USER, 201),

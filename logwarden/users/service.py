@@ -2,6 +2,9 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from logwarden.audit.enums import AuditAction
+from logwarden.audit.schemas import AuditDetails
+from logwarden.audit.service import AuditService
 from logwarden.auth.exceptions import PermissionDeniedError
 from logwarden.auth.passwords import PasswordService
 from logwarden.auth.repository import AuthRepository
@@ -18,17 +21,20 @@ class UserService:
         self,
         repository: UserRepository,
         auth_repository: AuthRepository,
+        audit_service: AuditService,
         password_service: PasswordService,
     ):
         self.repository = repository
         self.auth_repository = auth_repository
+        self.audit_service = audit_service
         self.password_service = password_service
 
     async def create_user(
-            self,
-            data: UserCreate,
-            *,
-            role: UserRole = UserRole.VIEWER
+        self,
+        data: UserCreate,
+        *,
+        actor_id: UUID | None = None,
+        role: UserRole = UserRole.VIEWER,
     ) -> UserResponse:
         hashed_password = await self.password_service.hash_password(
             data.password.get_secret_value()
@@ -36,15 +42,21 @@ class UserService:
 
         async with self.repository.session.begin():
             user = await self.repository.create(
-                username = data.username,
-                password_hash = hashed_password,
-                role = role,
+                username=data.username,
+                password_hash=hashed_password,
+                role=role,
             )
 
             if user is None:
                 raise UsernameTakenError(
                     "Username is already in use"
                 )
+            self.audit_service.record(
+                AuditAction.USER_CREATED,
+                actor_id=actor_id,
+                target_user_id=user.id,
+                details=AuditDetails(username=user.username, role=user.role, is_active=user.is_active),
+            )
             return UserResponse.model_validate(user)
 
     async def get_users(
@@ -81,23 +93,28 @@ class UserService:
             return UserResponse.model_validate(user)
 
     async def update_user(
-            self,
-            data: UserUpdate,
-            user_id: UUID,
+        self,
+        data: UserUpdate,
+        user_id: UUID,
+        *,
+        actor_id: UUID | None = None,
     ) -> UserResponse:
         try:
             async with self.repository.session.begin():
-                updated = await self.repository.update(
-                    user_id=user_id,
-                    username=data.username,
-                )
-
-                if updated is None:
-                    raise UserNotFoundError(
-                        "User not found"
+                user = await self.repository.lock_actor_and_target(actor_id or user_id, user_id)
+                if user is None:
+                    raise UserNotFoundError("User not found")
+                if user.username != data.username:
+                    previous_username = user.username
+                    user.username = data.username
+                    await self.repository.save_changes(user)
+                    self.audit_service.record(
+                        AuditAction.USER_RENAMED,
+                        actor_id=actor_id,
+                        target_user_id=user.id,
+                        details=AuditDetails(previous_username=previous_username, username=user.username),
                     )
-
-                return UserResponse.model_validate(updated)
+                return UserResponse.model_validate(user)
 
         except IntegrityError as exc:
             diag = getattr(exc.orig, "diag", None)
@@ -137,8 +154,15 @@ class UserService:
                 actor_id=actor_id, user_id=user_id, removes_admin=role != UserRole.ADMIN,
             )
             if user.role != role:
+                previous_role = user.role
                 user.role = role
                 await self.repository.save_changes(user)
+                self.audit_service.record(
+                    AuditAction.ROLE_CHANGED,
+                    actor_id=actor_id,
+                    target_user_id=user.id,
+                    details=AuditDetails(previous_role=previous_role, role=role),
+                )
 
             return UserResponse.model_validate(user)
 
@@ -154,8 +178,17 @@ class UserService:
                 actor_id=actor_id, user_id=user_id, removes_admin=not is_active,
             )
             if user.is_active != is_active:
+                previous_status = user.is_active
                 user.is_active = is_active
                 await self.repository.save_changes(user)
-                await self.auth_repository.revoke_active_sessions(user_id)
+                revoked = await self.auth_repository.revoke_active_sessions(user_id)
+                self.audit_service.record(
+                    AuditAction.USER_ENABLED if is_active else AuditAction.USER_DISABLED,
+                    actor_id=actor_id,
+                    target_user_id=user.id,
+                    details=AuditDetails(
+                        previous_is_active=previous_status, is_active=is_active, revoked_sessions=revoked,
+                    ),
+                )
 
             return UserResponse.model_validate(user)

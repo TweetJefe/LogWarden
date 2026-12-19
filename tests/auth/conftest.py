@@ -9,6 +9,7 @@ from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from logwarden.auth.dependencies import get_password_service, get_token_service
+from logwarden.audit.models import AuditEvent
 from logwarden.auth.models import AuthSession, LoginWindow
 from logwarden.auth.tokens import TokenService
 from logwarden.db.dependencies import get_session
@@ -76,6 +77,7 @@ async def auth_sessions():
             await conn.run_sync(User.__table__.create)
             await conn.run_sync(AuthSession.__table__.create)
             await conn.run_sync(LoginWindow.__table__.create)
+            await conn.run_sync(AuditEvent.__table__.create)
         yield sessions
     finally:
         try:

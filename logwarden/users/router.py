@@ -26,14 +26,17 @@ router = APIRouter(prefix="/users", tags=["users"], responses=AUTHORIZATION_RESP
     "",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_permission(Permission.USER_CREATE))],
     responses={
         409: {"description": "Username is already in use"},
         422: {"description": "Invalid user request"},
     },
 )
-async def create_user(data: UserCreate, service: UserServiceDependency) -> UserResponse:
-    return await service.create_user(data)
+async def create_user(
+    data: UserCreate,
+    service: UserServiceDependency,
+    actor: Annotated[UserResponse, Depends(require_permission(Permission.USER_CREATE))],
+) -> UserResponse:
+    return await service.create_user(data, actor_id=actor.id)
 
 
 @router.get(
@@ -71,7 +74,6 @@ async def get_user(user_id: UUID, service: UserServiceDependency) -> UserRespons
 @router.patch(
     "/{user_id}",
     response_model=UserResponse,
-    dependencies=[Depends(require_permission(Permission.USER_UPDATE))],
     responses={
         404: {"description": "User not found"},
         409: {"description": "Username is already in use"},
@@ -79,9 +81,12 @@ async def get_user(user_id: UUID, service: UserServiceDependency) -> UserRespons
     },
 )
 async def update_user(
-    user_id: UUID, data: UserUpdate, service: UserServiceDependency,
+    user_id: UUID,
+    data: UserUpdate,
+    service: UserServiceDependency,
+    actor: Annotated[UserResponse, Depends(require_permission(Permission.USER_UPDATE))],
 ) -> UserResponse:
-    return await service.update_user(data=data, user_id=user_id)
+    return await service.update_user(data=data, user_id=user_id, actor_id=actor.id)
 
 
 @router.patch(
