@@ -1,11 +1,11 @@
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
-from logwarden.users.enums import UserRole
+
+from logwarden.auth.exceptions import PermissionDeniedError
 from logwarden.auth.passwords import PasswordService
-from logwarden.users.exceptions import (
-    UsernameTakenError, UserNotFoundError,
-)
+from logwarden.users.enums import UserRole
+from logwarden.users.exceptions import LastActiveAdminError, UsernameTakenError, UserNotFoundError
 from logwarden.users.repository import UserRepository
 from logwarden.users.schemas import UserCreate, UserResponse, UserUpdate
 
@@ -108,3 +108,26 @@ class UserService:
                 ) from exc
 
             raise
+
+    async def change_role(
+        self,
+        *,
+        actor_id: UUID,
+        user_id: UUID,
+        role: UserRole,
+    ) -> UserResponse:
+        async with self.repository.session.begin():
+            admin_ids, user = await self.repository.lock_admins_and_target(user_id)
+            if actor_id not in admin_ids:
+                raise PermissionDeniedError()
+
+            if user is None:
+                raise UserNotFoundError("User not found")
+
+            if role != UserRole.ADMIN and admin_ids == {user_id}:
+                raise LastActiveAdminError("At least one active administrator is required")
+
+            if user.role != role:
+                await self.repository.update_role(user, role)
+
+            return UserResponse.model_validate(user)

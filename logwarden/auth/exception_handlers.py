@@ -11,7 +11,7 @@ from logwarden.auth.exceptions import (
     PermissionDeniedError,
 )
 from logwarden.auth.router import AUTH_HEADERS, login, refresh
-from logwarden.users.router import create_user, update_user
+from logwarden.users.router import change_user_role, create_user, update_user
 
 
 async def login_rate_limit_handler(request: Request, exc: LoginRateLimitError) -> JSONResponse:
@@ -70,7 +70,7 @@ async def validation_error_handler(
     exc: RequestValidationError,
 ) -> Response:
     endpoint = request.scope.get("endpoint")
-    if endpoint in (create_user, update_user):
+    if endpoint in (create_user, update_user, change_user_role):
         return JSONResponse(
             status_code=422,
             content={"detail": "Invalid user request"},

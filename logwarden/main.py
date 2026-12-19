@@ -30,8 +30,12 @@ from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
 )
-from logwarden.users.exception_handlers import username_taken_handler, user_not_found_handler
-from logwarden.users.exceptions import UsernameTakenError, UserNotFoundError
+from logwarden.users.exception_handlers import (
+    last_active_admin_handler,
+    username_taken_handler,
+    user_not_found_handler,
+)
+from logwarden.users.exceptions import LastActiveAdminError, UsernameTakenError, UserNotFoundError
 
 app = FastAPI()
 
@@ -49,6 +53,7 @@ app.add_exception_handler(IncidentConflictError, incident_conflict_handler)
 app.add_exception_handler(InvestigationNotFoundError, investigation_not_found_handler)
 app.add_exception_handler(InvestigationConflictError, investigation_conflict_handler)
 
+app.add_exception_handler(LastActiveAdminError, last_active_admin_handler)
 app.add_exception_handler(UserNotFoundError, user_not_found_handler)
 app.add_exception_handler(UsernameTakenError, username_taken_handler)
 

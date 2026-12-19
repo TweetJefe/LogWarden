@@ -25,6 +25,7 @@ ROUTES = [
     ("GET", "/users/{user_id}", Permission.USER_READ, None, 200),
     ("POST", "/users", Permission.USER_CREATE, NEW_USER, 201),
     ("PATCH", "/users/{user_id}", Permission.USER_UPDATE, {"username": "renamed"}, 200),
+    ("PATCH", "/users/{user_id}/role", Permission.USER_CHANGE_ROLE, {"role": "admin"}, 200),
     ("GET", "/incidents", Permission.INCIDENT_READ, None, 200),
     ("GET", "/incidents/{incident_id}", Permission.INCIDENT_READ, None, 200),
     ("POST", "/incidents", Permission.INCIDENT_CREATE, INCIDENT, 201),

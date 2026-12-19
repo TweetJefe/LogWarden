@@ -4,3 +4,7 @@ class UserNotFoundError(Exception):
 
 class UsernameTakenError(Exception):
     pass
+
+
+class LastActiveAdminError(Exception):
+    pass

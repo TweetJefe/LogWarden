@@ -24,6 +24,7 @@ EXPECTED_ROLES = {
     Permission.USER_READ: ADMINS,
     Permission.USER_CREATE: ADMINS,
     Permission.USER_UPDATE: ADMINS,
+    Permission.USER_CHANGE_ROLE: ADMINS,
 }
 
 
