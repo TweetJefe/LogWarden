@@ -13,3 +13,5 @@ htmlcov/
 /data/logs/
 /celerybeat-schedule*
 /data/log-sources/
+
+/docs/**/*.md
