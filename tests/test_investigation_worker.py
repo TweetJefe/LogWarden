@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -16,12 +17,13 @@ from logwarden.incidents.models import Incident
 from logwarden.incidents.repository import IncidentRepository
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
-from logwarden.investigations.exceptions import InvestigationConflictError
+from logwarden.investigations.exceptions import InvestigationConflictError, ReportGenerationError
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.service import InvestigationService
 from logwarden.reports.schemas import ReportDraft
 from logwarden.workers.runner import claim_next, process_one
+from tests.git_history import build_history
 
 
 def test_investigation_worker_lifecycle(tmp_path, monkeypatch):
@@ -37,7 +39,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
     engine = create_async_engine(url)
     settings = Settings(
         _env_file=None, database_url=url, log_source_root=tmp_path,
-        log_sources={"payments": "app.jsonl"}, git_source_root=tmp_path, git_sources={"payments": "missing"},
+        log_sources={"payments": "app.jsonl"}, git_source_root=tmp_path, git_sources={"payments": "billing"},
     )
     source = LogSourceClient(settings)
     try:
@@ -107,10 +109,10 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 async with session.begin():
                     ai_runs = [
                         Investigation(incident_id=incident_id, model_provider="openrouter", model_name="vendor/model")
-                        for _ in range(2)
+                        for _ in range(3)
                     ]
                     session.add_all(ai_runs)
-                no_key_id, ready_id = [run.id for run in ai_runs]
+                no_key_id, ready_id, partial_id = [run.id for run in ai_runs]
                 await service.start(no_key_id)
                 await process_one(sessions, source)
                 missing_key = await service.get_by_id(no_key_id)
@@ -126,11 +128,30 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                     )
 
                 monkeypatch.setattr("logwarden.workers.runner.analyze_logs", fake_analyze)
+                build_history(tmp_path / "billing", [(occurred_at - timedelta(minutes=5), "Adjust pool")])
+                git_call = AsyncMock(side_effect=ReportGenerationError("private response"))
+                monkeypatch.setattr("logwarden.workers.runner.analyze_git", git_call)
                 await service.start(ready_id)
-                await process_one(sessions, source, openrouter_api_key=SecretStr("test-key"))
+                await process_one(
+                    sessions, source, openrouter_api_key=SecretStr("test-key"), git_client=GitClient(settings),
+                )
                 ready = await service.get_by_id(ready_id)
                 assert ready.status == "completed"
                 assert ready.result.report.hypotheses[0].line_numbers == [2]
                 assert ready.result.report.analyzed_line_numbers == [1, 2, 3]
+                assert ready.result.git.commits and ready.result.git_analysis is None
+                git_call.assert_not_awaited()
+
+                await service.start(partial_id)
+                await process_one(
+                    sessions, source, openrouter_api_key=SecretStr("test-key"), git_client=GitClient(settings),
+                    git_analysis_enabled=True,
+                )
+                partial = await service.get_by_id(partial_id)
+                git_call.assert_awaited_once()
+                assert partial.status == "completed" and partial.error_message is None
+                assert partial.result.report == ready.result.report
+                assert partial.result.git_analysis.status == "failed"
+                assert "private response" not in partial.model_dump_json()
     finally:
         await engine.dispose()

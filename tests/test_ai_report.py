@@ -10,7 +10,7 @@ from pydantic import SecretStr, ValidationError
 from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
 from logwarden.investigations.agents import log_analyst
-from logwarden.investigations.agents.contracts import AgentStatus, Analyst
+from logwarden.investigations.agents.contracts import AgentStatus, Analyst, GitAnalysisDraft
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_PAYLOAD_BYTES, encode_lines, prepare_lines
 from logwarden.investigations.state import InvestigationState
@@ -194,3 +194,36 @@ def test_graph_keeps_commits_separate_from_log_analysis():
     assert state.report.analyzed_line_numbers == [1]
     assert state.results[0].findings[0].evidence_ids == ("log:1",)
     assert InvestigationState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_git_analysis_failure_preserves_the_log_report():
+    evidence = snapshot([("ERROR", "database timeout")])
+    commit = GitEvidence(commit_sha="b" * 40, summary="Change pool size", committed_at=evidence.window_start)
+
+    async def analyze(lines):
+        return draft(1)
+
+    async def invalid_link(payload):
+        return GitAnalysisDraft(
+            summary="Check the pool",
+            hypotheses=[{"explanation": "May affect the pool", "confidence": "low", "commit_shas": ["c" * 40]}],
+            next_steps=["Check release history"],
+        )
+
+    state = asyncio.run(run_investigation(evidence, analyze, git_evidence=(commit,), git_analyzer=invalid_link))
+    assert {item.agent: item.status for item in state.results} == {
+        Analyst.LOG: AgentStatus.COMPLETED, Analyst.GIT: AgentStatus.FAILED,
+    }
+    assert state.report.model_dump() == {**draft(1).model_dump(), "analyzed_line_numbers": [1]}
+
+
+def test_filtered_logs_prevent_both_model_calls():
+    evidence = snapshot([("ERROR", "password=private")])
+    commit = GitEvidence(commit_sha="b" * 40, summary="Change pool size", committed_at=evidence.window_start)
+
+    async def unexpected(payload):
+        pytest.fail("No network call expected")
+
+    state = asyncio.run(run_investigation(evidence, unexpected, git_evidence=(commit,), git_analyzer=unexpected))
+    assert len(state.results) == 2 and all(r.status == AgentStatus.SKIPPED for r in state.results)
+    assert state.report.assessment == "insufficient_evidence"

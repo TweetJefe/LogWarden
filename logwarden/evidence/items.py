@@ -5,6 +5,7 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 from logwarden.logs.enums import LogLevel
 
 MAX_MESSAGE_CHARS = 600
+CommitSha = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 
 
 class EvidenceItem(BaseModel):
@@ -31,7 +32,7 @@ class LogEvidence(EvidenceItem):
 class GitEvidence(EvidenceItem):
     source: Literal["git"] = "git"
     committed_at: AwareDatetime | None = None
-    commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    commit_sha: CommitSha
     summary: str = Field(min_length=1, max_length=1200)
 
     @property

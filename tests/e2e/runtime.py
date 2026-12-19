@@ -28,17 +28,29 @@ async def openrouter_response(transport, request):
     pending.write_text(json.dumps(body), encoding="utf-8")
     pending.replace(pending.with_suffix(".json"))
 
-    citation = {REPORT_MODEL: 3, INVALID_CITATION_MODEL: 2}[body["model"]]
-    report = {
-        "assessment": "hypotheses",
-        "summary": "Database timeout observed",
-        "hypotheses": [{
-            "explanation": "The connection pool may be saturated",
-            "confidence": "low",
-            "line_numbers": [citation],
-        }],
-        "next_steps": ["Check connection pool metrics"],
-    }
+    prompt, = [json.loads(message["content"]) for message in body["messages"] if message["role"] == "user"]
+    if isinstance(prompt, dict):
+        report = {
+            "summary": "Check the pool change",
+            "hypotheses": [{
+                "explanation": "Pool size might affect timeouts",
+                "confidence": "low",
+                "commit_shas": [prompt["commits"][0]["sha"]],
+            }],
+            "next_steps": ["Compare the deployed revision"],
+        }
+    else:
+        citation = {REPORT_MODEL: 3, INVALID_CITATION_MODEL: 2}[body["model"]]
+        report = {
+            "assessment": "hypotheses",
+            "summary": "Database timeout observed",
+            "hypotheses": [{
+                "explanation": "The connection pool may be saturated",
+                "confidence": "low",
+                "line_numbers": [citation],
+            }],
+            "next_steps": ["Check connection pool metrics"],
+        }
     function = {"name": body["tools"][0]["function"]["name"], "arguments": json.dumps(report)}
     return httpx.Response(200, json={
         "id": "test", "provider": "OpenAI", "object": "chat.completion", "created": 1720000000,
@@ -81,7 +93,7 @@ def run_stack(database_url, workspace, credentials, ready, stop):
     os.environ.update(
         DATABASE_URL=database_url, LOG_SOURCE_ROOT=str(workspace), LOG_SOURCES="{}",
         GIT_SOURCE_ROOT=str(workspace / "repositories"), GIT_SOURCES='{"payments":"billing"}',
-        GIT_LOOKBACK_HOURS="24",
+        GIT_LOOKBACK_HOURS="24", GIT_ANALYSIS_ENABLED="true",
         JWT_SECRET_KEY=secrets.token_hex(32), OPENROUTER_API_KEY="test-only",
         REDIS_URL="memory://", CELERY_BROKER_URL="memory://",
         CELERY_BROKER_READ_URL="memory://", CELERY_BROKER_WRITE_URL="memory://",

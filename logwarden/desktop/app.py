@@ -315,6 +315,11 @@ class Desktop:
         mode = tk.StringVar(value="local")
         ttk.Radiobutton(self.content, text="Локальный разбор ошибок", variable=mode, value="local").pack(anchor="w")
         ttk.Radiobutton(self.content, text="ИИ-отчёт через OpenRouter", variable=mode, value="openrouter").pack(anchor="w")
+        ttk.Label(
+            self.content, style="Muted.TLabel", wraplength=700,
+            text="OpenRouter получает фрагменты логов. Если на сервере включён анализ Git, "
+                 "отдельным запросом передаются резюме сбоя, SHA, время и заголовки коммитов.",
+        ).pack(anchor="w")
         model = self.entry("Модель OpenRouter")
 
         def update_model(*_):
@@ -379,12 +384,12 @@ class Desktop:
             text.insert("end", run.error_message + "\n")
         result = run.result
         if result is not None:
+            confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
             if result.report:
                 report = result.report
                 title = "Недостаточно данных" if report.assessment == "insufficient_evidence" else "ИИ-отчёт"
                 text.insert("end", title + "\n", "heading")
                 text.insert("end", report.summary + "\n")
-                confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
                 for hypothesis in report.hypotheses:
                     text.insert("end", hypothesis.explanation + "\n", "heading")
                     text.insert("end", f"Уверенность: {confidence[hypothesis.confidence]}   ")
@@ -394,6 +399,21 @@ class Desktop:
                     text.insert("end", "\n")
                 text.insert("end", "Что проверить дальше\n", "heading")
                 for step in report.next_steps:
+                    text.insert("end", f"• {step}\n")
+            if result.git_analysis:
+                analysis = result.git_analysis
+                titles = {"completed": "Анализ Git", "skipped": "Анализ Git пропущен", "failed": "Ошибка анализа Git"}
+                text.insert("end", titles[analysis.status] + "\n", "heading")
+                text.insert("end", analysis.summary + "\n")
+                commits = {item.reference: item for item in result.git.commits} if result.git else {}
+                for finding in analysis.findings:
+                    text.insert("end", finding.explanation + "\n", "heading")
+                    text.insert("end", f"Уверенность: {confidence[finding.confidence]}\n")
+                    for ref in finding.evidence_ids:
+                        commit = commits.get(ref)
+                        if commit:
+                            text.insert("end", f"{commit.commit_sha[:12]}  {commit.summary}\n")
+                for step in analysis.next_steps:
                     text.insert("end", f"• {step}\n")
             text.insert("end", f"Ошибки в снимке: {len(result.errors)}\n", "heading")
             text.insert("end", f"Проверено строк: {result.analyzed_lines}\n")

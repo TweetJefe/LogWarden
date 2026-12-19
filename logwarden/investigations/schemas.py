@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logwarden.evidence.schemas import GitSnapshot
+from logwarden.investigations.agents.contracts import AgentResult
 from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
 from logwarden.reports.schemas import ReportResponse
 
@@ -56,6 +57,7 @@ class InvestigationErrorLine(BaseModel):
 
 class InvestigationResult(BaseModel):
     git: GitSnapshot | None = None
+    git_analysis: AgentResult | None = None
     report: ReportResponse | None = None
     analyzed_lines: int
     errors: list[InvestigationErrorLine]

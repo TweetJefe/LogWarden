@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from logwarden.evidence.items import EvidenceSet
+from logwarden.evidence.items import CommitSha, EvidenceSet
 from logwarden.reports.schemas import ReportText
 
 
@@ -54,6 +54,18 @@ class Finding(Contract):
     explanation: ReportText
     confidence: Literal["low", "medium", "high"]
     evidence_ids: tuple[Annotated[str, Field(min_length=1, max_length=132)], ...] = Field(min_length=1, max_length=20)
+
+
+class GitHypothesis(Contract):
+    explanation: ReportText
+    confidence: Literal["low", "medium"]
+    commit_shas: tuple[CommitSha, ...] = Field(min_length=1, max_length=20)
+
+
+class GitAnalysisDraft(Contract):
+    summary: ReportText
+    hypotheses: tuple[GitHypothesis, ...] = Field(max_length=3)
+    next_steps: tuple[ReportText, ...] = Field(min_length=1, max_length=3)
 
 
 class AgentResult(Contract):

@@ -101,6 +101,7 @@ services:
       OPENROUTER_API_KEY:
       GIT_SOURCE_ROOT: /repositories
       GIT_SOURCES:
+      GIT_ANALYSIS_ENABLED: ${GIT_ANALYSIS_ENABLED:-false}
       GIT_LOOKBACK_HOURS: ${GIT_LOOKBACK_HOURS:-24}
     volumes:
       - *log-volume

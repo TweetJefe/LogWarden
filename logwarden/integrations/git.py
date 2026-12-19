@@ -10,6 +10,8 @@ from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.schemas import GitSnapshot
 
 MAX_COMMITS = 20
+MAX_SUBJECT_CHARS = 240
+OMITTED_SUBJECT = "[subject omitted]"
 GIT_TIMEOUT_SECONDS = 5
 
 
@@ -75,7 +77,7 @@ class GitClient:
         sha, timestamp, subject = record.decode("utf-8", errors="replace").split("\t", 2)
         title = " ".join("".join(c if c.isprintable() else " " for c in subject).split())
         if not title or SENSITIVE.search(title):
-            title = "[subject omitted]"
+            title = OMITTED_SUBJECT
         return GitEvidence(
-            commit_sha=sha, committed_at=datetime.fromtimestamp(int(timestamp), UTC), summary=title[:240],
+            commit_sha=sha, committed_at=datetime.fromtimestamp(int(timestamp), UTC), summary=title[:MAX_SUBJECT_CHARS],
         )

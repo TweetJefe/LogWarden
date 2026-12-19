@@ -31,4 +31,5 @@ def process_next_investigation() -> None:
         runner.run(process_one(
             sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key,
             git_client=GitClient(settings) if settings.git_sources else None,
+            git_analysis_enabled=settings.git_analysis_enabled,
         ))

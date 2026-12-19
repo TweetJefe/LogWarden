@@ -100,7 +100,8 @@ def service_form(ui, back, saved, service=None):
             warnings.append("Позиция чтения будет сброшена. При включении мониторинг начнётся с конца файла.")
         if data.is_monitoring_enabled and data.auto_investigation and data.auto_openrouter_model:
             warnings.append(f"Фрагменты логов будут отправляться в OpenRouter ({data.auto_openrouter_model}). "
-                            "Запросы могут быть платными.")
+                            "Если на сервере включён анализ Git, отдельным запросом передаются резюме сбоя, "
+                            "SHA, время и заголовки коммитов. Запросы могут быть платными.")
         if warnings and not confirm(ui, "Сохранить настройки?", " ".join(warnings)):
             return
         ui.request(work, saved)

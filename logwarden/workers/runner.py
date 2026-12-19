@@ -15,9 +15,11 @@ from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.investigations.agents.contracts import Analyst
+from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.log_analyst import analyze_logs
 from logwarden.investigations.exceptions import ReportGenerationError
-from logwarden.investigations.workflow import generate_report
+from logwarden.investigations.workflow import run_investigation
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
@@ -76,14 +78,14 @@ async def claim_next(session: AsyncSession) -> ClaimedRun | None:
 
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
-    git_client: GitClient | None = None,
+    git_client: GitClient | None = None, git_analysis_enabled: bool = False,
 ) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
         if claim is None:
             return
         investigation_id, lease_until = claim.investigation_id, claim.lease_until
-        result = None
+        analysis = None
         error = None
         try:
             evidence = EvidenceService(EvidenceRepository(session), source)
@@ -92,14 +94,17 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
-            result = analysis.model_dump(mode="json")
             if claim.provider.casefold() == "openrouter":
                 analyze = partial(analyze_logs, model_name=claim.model_name, api_key=openrouter_api_key)
-                report = await generate_report(
-                    snapshot, analyze, incident_id=claim.incident_id,
+                git_analyzer = None
+                if git_analysis_enabled and analysis.git is not None:
+                    git_analyzer = partial(analyze_git, model_name=claim.model_name, api_key=openrouter_api_key)
+                state = await run_investigation(
+                    snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                     git_evidence=analysis.git.commits if analysis.git else (),
                 )
-                result["report"] = report.model_dump()
+                analysis.report = state.require_report()
+                analysis.git_analysis = next((item for item in state.results if item.agent == Analyst.GIT), None)
         except (EvidenceConflictError, ReportGenerationError) as exc:
             error = str(exc)
         except Exception:
@@ -113,7 +118,8 @@ async def process_one(
                 .where(Investigation.id == investigation_id, Investigation.lease_until == lease_until)
                 .values(
                     status=Status.FAILED if error else Status.COMPLETED, finished_at=func.now(),
-                    lease_until=None, error_message=error, result=result,
+                    lease_until=None, error_message=error,
+                    result=analysis.model_dump(mode="json") if analysis is not None else None,
                 )
                 .returning(Investigation.incident_id)
             )

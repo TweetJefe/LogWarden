@@ -75,7 +75,7 @@ def trigger(stack, client, name, model):
 @pytest.fixture(scope="module")
 def completed(stack):
     build_history(stack.workspace / "repositories" / "billing", [
-        (datetime(2026, 1, 1, 9, tzinfo=UTC), "local-only-pool-change"),
+        (datetime(2026, 1, 1, 9, tzinfo=UTC), "adjust pool size"),
         (datetime(2026, 1, 1, 11, tzinfo=UTC), "later change"),
     ])
     client = DesktopApi(stack.url)
@@ -117,18 +117,31 @@ def test_from_log_to_report_and_inbox(stack, completed):
         only_run, = client.runs(incident.id, 0)
         assert only_run.id == run.id and only_run.triggered_at == group.first_seen_at
 
-        request, = requests_for(stack, run.model_name)
-        payload = json.dumps(request)
-        prompt, = [message["content"] for message in request["messages"] if message["role"] == "user"]
-        selected, = json.loads(prompt)
+        requests = requests_for(stack, run.model_name)
+        assert len(requests) == 2
+        prompts = [
+            json.loads(message["content"]) for request in requests
+            for message in request["messages"] if message["role"] == "user"
+        ]
+        lines, = [prompt for prompt in prompts if isinstance(prompt, list)]
+        changes, = [prompt for prompt in prompts if isinstance(prompt, dict)]
+        selected, = lines
         assert selected["line_number"] == 3 and selected["message"] == "database timeout"
         assert selected["status_code"] == 500
         git = client.detail(run.id).result.git
         assert git.status == "available" and git.window_end == run.triggered_at
         commit, = git.commits
-        assert commit.summary == "local-only-pool-change"
+        assert commit.summary == "adjust pool size"
         assert commit.committed_at == datetime(2026, 1, 1, 9, tzinfo=UTC)
-        assert commit.commit_sha not in payload and commit.summary not in payload
+        assert commit.commit_sha not in json.dumps(lines) and commit.summary not in json.dumps(lines)
+        assert changes["log_summary"] == "Database timeout observed"
+        entry, = changes["commits"]
+        assert entry["sha"] == commit.commit_sha and entry["subject"] == commit.summary
+        assert "database timeout" not in json.dumps(changes)
+        analysis = client.detail(run.id).result.git_analysis
+        assert analysis.agent == "git" and analysis.investigation_id == run.id and analysis.status == "completed"
+        assert analysis.findings[0].evidence_ids == (commit.reference,)
+        payload = json.dumps(requests)
         for excluded in ("synthetic-filter-marker", "local-trace-only", "historical failure", "second burst"):
             assert excluded not in payload
         evidence = client.evidence(run.id)
@@ -210,6 +223,9 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
         click("Открыть")
         report, = controls(tk.Text)
         assert run.result.report.summary in report.get("1.0", "end")
+        assert run.result.git_analysis.summary in report.get("1.0", "end")
+        assert run.result.git.commits[0].commit_sha[:12] in report.get("1.0", "end")
+        assert "Compare the deployed revision" in report.get("1.0", "end")
         assert report.tag_ranges("line-3")
         assert ui.api.unread_count() == before - 1
         assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))

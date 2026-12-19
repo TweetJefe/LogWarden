@@ -4,9 +4,9 @@ from langgraph.graph import END, START, StateGraph
 
 from logwarden.evidence.items import GitEvidence, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
-from logwarden.investigations.agents.contracts import Analyst, InvestigationContext
+from logwarden.investigations.agents.contracts import AgentStatus, Analyst, InvestigationContext
+from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
-from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import prepare_evidence
 from logwarden.investigations.state import InvestigationState
 from logwarden.reports.schemas import Hypothesis, ReportResponse
@@ -33,6 +33,7 @@ def finalize(state: InvestigationState) -> dict[str, ReportResponse]:
 async def run_investigation(
     snapshot: EvidenceResponse, analyze: LogAnalyzer, *, incident_id: UUID | None = None,
     git_evidence: tuple[GitEvidence, ...] = (),
+    git_analyzer: GitAnalyzer | None = None,
 ) -> InvestigationState:
     initial = InvestigationState(
         context=InvestigationContext(
@@ -52,7 +53,22 @@ async def run_investigation(
     graph.add_node("log_analyst", analyze_evidence)
     graph.add_node("finalize", finalize)
     graph.add_edge(START, "log_analyst")
-    graph.add_edge("log_analyst", "finalize")
+    if git_analyzer is not None:
+        git_analyst = GitAnalystAgent(git_analyzer)
+
+        async def analyze_commits(state: InvestigationState):
+            logs = next(item for item in state.results if item.agent == Analyst.LOG)
+            result = await git_analyst.run(
+                state.for_agent(Analyst.GIT),
+                log_summary=logs.summary if logs.status == AgentStatus.COMPLETED else None,
+            )
+            return {"results": (result,)}
+
+        graph.add_node("git_analyst", analyze_commits)
+        graph.add_edge("log_analyst", "git_analyst")
+        graph.add_edge("git_analyst", "finalize")
+    else:
+        graph.add_edge("log_analyst", "finalize")
     graph.add_edge("finalize", END)
     result = await graph.compile().ainvoke(initial)
     return InvestigationState.model_validate(result)
@@ -63,6 +79,4 @@ async def generate_report(
     git_evidence: tuple[GitEvidence, ...] = (),
 ) -> ReportResponse:
     state = await run_investigation(snapshot, analyze, incident_id=incident_id, git_evidence=git_evidence)
-    if state.report is None:
-        raise ReportGenerationError("Investigation finished without a report")
-    return state.report
+    return state.require_report()

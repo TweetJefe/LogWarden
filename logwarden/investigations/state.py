@@ -5,6 +5,7 @@ from typing_extensions import TypedDict
 
 from logwarden.evidence.items import EvidenceSet, LogEvidence
 from logwarden.investigations.agents.contracts import AgentInput, AgentResult, Analyst, InvestigationContext
+from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.reports.schemas import ReportResponse
 
 
@@ -32,6 +33,11 @@ class InvestigationState(BaseModel):
     evidence: EvidenceSet
     results: Annotated[tuple[AgentResult, ...], merge_results] = ()
     report: ReportResponse | None = None
+
+    def require_report(self) -> ReportResponse:
+        if self.report is None:
+            raise ReportGenerationError("Investigation finished without a report")
+        return self.report
 
     def for_agent(self, agent: Analyst) -> AgentInput:
         return AgentInput(
