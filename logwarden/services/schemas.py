@@ -64,6 +64,16 @@ class ServiceResponse(BaseModel):
     updated_at: datetime
 
 
+class MonitoringStatus(BaseModel):
+    service_id: UUID
+    is_monitoring_enabled: bool
+    byte_offset: int = 0
+    entries_read: int = 0
+    invalid_lines: int = 0
+    last_checked_at: datetime | None = None
+    last_error: str | None = None
+
+
 class ServiceFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

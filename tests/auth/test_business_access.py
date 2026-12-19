@@ -13,6 +13,7 @@ from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
+from logwarden.monitoring.models import LogCursor
 from logwarden.services.models import Service
 from logwarden.users.enums import UserRole
 from logwarden.users.models import User
@@ -28,6 +29,7 @@ SERVICE = {"name": "billing", "environment": "staging", "log_path": "billing/app
 ROUTES = [
     ("GET", "/services", Permission.SERVICE_READ, None, 200),
     ("GET", "/services/{service_id}", Permission.SERVICE_READ, None, 200),
+    ("GET", "/services/{service_id}/monitoring", Permission.SERVICE_READ, None, 200),
     ("POST", "/services", Permission.SERVICE_MANAGE, SERVICE, 201),
     ("PATCH", "/services/{service_id}", Permission.SERVICE_MANAGE, {"is_monitoring_enabled": True}, 200),
     ("DELETE", "/services/{service_id}", Permission.SERVICE_MANAGE, None, 204),
@@ -75,7 +77,7 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, Incident, Investigation, Evidence):
+        for model in (Service, LogCursor, Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
         session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))

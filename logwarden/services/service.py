@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from logwarden.services.exceptions import InvalidLogPathError, ServiceConflictError, ServiceNotFoundError
 from logwarden.services.models import Service
 from logwarden.services.repository import ServiceRepository
-from logwarden.services.schemas import ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
+from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
 
 
 class ServiceRegistry:
@@ -55,6 +55,19 @@ class ServiceRegistry:
         async with self.repository.session.begin():
             return ServiceResponse.model_validate(await self._get(service_id))
 
+    async def monitoring_status(self, service_id: UUID) -> MonitoringStatus:
+        async with self.repository.session.begin():
+            service = await self._get(service_id)
+            cursor = await self.repository.get_cursor(service_id)
+            status = MonitoringStatus(service_id=service_id, is_monitoring_enabled=service.is_monitoring_enabled)
+            if cursor is not None:
+                status.byte_offset = cursor.byte_offset
+                status.entries_read = cursor.entries_read
+                status.invalid_lines = cursor.invalid_lines
+                status.last_checked_at = cursor.last_checked_at
+                status.last_error = cursor.last_error
+            return status
+
     async def list_services(self, filters: ServiceFilters) -> list[ServiceResponse]:
         async with self.repository.session.begin():
             services = await self.repository.list_services(filters)
@@ -69,6 +82,8 @@ class ServiceRegistry:
             changes = {key: value for key, value in changes.items() if getattr(service, key) != value}
             if {"name", "environment"} & changes.keys() and await self.repository.has_incidents(service_id):
                 raise ServiceConflictError("Cannot change the name or environment of a service with incidents")
+            if {"name", "environment", "log_path", "is_monitoring_enabled"} & changes.keys():
+                await self.repository.reset_cursor(service_id)
             for key, value in changes.items():
                 setattr(service, key, value)
             if changes:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
 from logwarden.auth.permissions import Permission
 from logwarden.services.dependencies import ServiceRegistryDependency
-from logwarden.services.schemas import ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
+from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
 
 router = APIRouter(prefix="/services", tags=["services"], responses=AUTHORIZATION_RESPONSES)
 
@@ -35,6 +35,15 @@ async def list_services(
 )
 async def get_service(service_id: UUID, registry: ServiceRegistryDependency) -> ServiceResponse:
     return await registry.get(service_id)
+
+
+@router.get(
+    "/{service_id}/monitoring",
+    dependencies=[Depends(require_permission(Permission.SERVICE_READ))],
+    responses={404: {"description": "Service not found"}},
+)
+async def get_monitoring_status(service_id: UUID, registry: ServiceRegistryDependency) -> MonitoringStatus:
+    return await registry.monitoring_status(service_id)
 
 
 @router.patch(

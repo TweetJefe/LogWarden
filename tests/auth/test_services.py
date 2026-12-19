@@ -14,6 +14,8 @@ from logwarden.incidents.models import Incident
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
+from logwarden.monitoring.models import LogCursor
+from logwarden.monitoring.watcher import poll_logs
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
 from logwarden.workers.runner import process_one
@@ -39,7 +41,7 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, Incident, Investigation, Evidence):
+        for model in (Service, LogCursor, Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
 
     sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
@@ -170,3 +172,71 @@ async def test_unbound_incident_uses_legacy_mapping_or_unique_registration(api, 
     await create(api, SERVICES, STAGING)
     url = await investigation(api, incident) + "/evidence"
     assert (await api.put(url)).status_code == 409
+
+
+async def test_monitoring_lifecycle(api, session, tmp_path):
+    sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
+    prod = await create(api, SERVICES, {**PRODUCTION, "is_monitoring_enabled": True})
+    stage = await create(api, SERVICES, STAGING)
+    url = f"{SERVICES}/{prod['id']}"
+    status = url + "/monitoring"
+    stage_status = f"{SERVICES}/{stage['id']}/monitoring"
+    path = tmp_path / "production.jsonl"
+    data = b'{"timestamp":"2026-01-01T10:00:00Z","level":"ERROR","service_name":"payments","message":"x"}\n'
+    path.write_bytes(data)
+    await poll_logs(sessions, tmp_path)
+    initial = (await api.get(status)).json()
+    assert initial["byte_offset"] == len(data) and initial["entries_read"] == 0
+    assert initial["last_checked_at"] and initial["last_error"] is None
+    assert (await api.get(stage_status)).json()["last_checked_at"] is None
+    with path.open("ab") as log:
+        log.write(b"bad\n" + data * 2)
+    await poll_logs(sessions, tmp_path)
+    await poll_logs(sessions, tmp_path)
+    updated = (await api.get(status)).json()
+    assert updated["entries_read"] == 2 and updated["invalid_lines"] == 1
+    assert updated["byte_offset"] == path.stat().st_size
+    assert (await api.patch(url, json={"description": "changed"})).status_code == 200
+    assert (await api.get(status)).json() == updated
+    assert (await api.patch(url, json={"log_path": "next.jsonl"})).status_code == 200
+    assert (await api.get(status)).json()["last_checked_at"] is None
+    await poll_logs(sessions, tmp_path)
+    assert (await api.get(status)).json()["last_error"]
+    (tmp_path / "next.jsonl").write_bytes(data)
+    await poll_logs(sessions, tmp_path)
+    recovered = (await api.get(status)).json()
+    assert recovered["last_error"] is None and recovered["entries_read"] == 1
+    assert (await api.patch(url, json={"is_monitoring_enabled": False})).status_code == 200
+    await poll_logs(sessions, tmp_path)
+    assert (await api.get(status)).json()["last_checked_at"] is None
+    assert (await api.patch(url, json={"is_monitoring_enabled": True})).status_code == 200
+    await poll_logs(sessions, tmp_path)
+    assert (await api.get(status)).json()["entries_read"] == 0
+    assert (await api.delete(url)).status_code == 204
+    assert (await api.get(status)).status_code == 404
+    async with session.begin():
+        assert await session.get(LogCursor, prod["id"]) is None
+
+
+async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions, tmp_path):
+    async with auth_sessions.begin() as session:
+        connection = await session.connection()
+        for model in (Service, LogCursor):
+            await connection.run_sync(model.__table__.create)
+        prod = Service(**PRODUCTION, is_monitoring_enabled=True)
+        stage = Service(**STAGING, is_monitoring_enabled=True)
+        session.add_all([prod, stage])
+    path = tmp_path / "production.jsonl"
+    path.touch()
+    await poll_logs(auth_sessions, tmp_path)
+    path.write_bytes(b"bad record\n")
+    (tmp_path / "staging.jsonl").write_bytes(b"invalid\n")
+    async with auth_sessions.begin() as session:
+        await session.get(Service, prod.id, with_for_update=True)
+        await poll_logs(auth_sessions, tmp_path)
+        assert (await session.get(LogCursor, prod.id)).byte_offset == 0
+        recovered = await session.get(LogCursor, stage.id)
+        assert recovered.last_error is None and recovered.invalid_lines == 1
+    await poll_logs(auth_sessions, tmp_path)
+    async with auth_sessions.begin() as session:
+        assert (await session.get(LogCursor, prod.id)).invalid_lines == 1

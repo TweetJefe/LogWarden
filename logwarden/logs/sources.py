@@ -1,5 +1,7 @@
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from logwarden.logs.exceptions import LogSourceError
 from logwarden.logs.parser import ParsedLogEntry, parse_jsonl
@@ -20,7 +22,8 @@ class FileLogSource:
             raise LogSourceError("Cannot access the log source directory") from exc
         self.max_bytes = max_bytes
 
-    def read(self, relative_path: str | Path) -> Iterator[ParsedLogEntry]:
+    @contextmanager
+    def open_log(self, relative_path: str | Path) -> Iterator[BinaryIO]:
         path = Path(relative_path)
         if path.anchor:
             raise LogSourceError("Log path must be relative")
@@ -32,9 +35,13 @@ class FileLogSource:
             if not resolved.is_file():
                 raise LogSourceError("Log path must refer to an existing regular file")
             with resolved.open("rb") as stream:
-                content = stream.read(self.max_bytes + 1)
+                yield stream
         except (OSError, RuntimeError, ValueError) as exc:
             raise LogSourceError("Cannot read the log file") from exc
+
+    def read(self, relative_path: str | Path) -> Iterator[ParsedLogEntry]:
+        with self.open_log(relative_path) as stream:
+            content = stream.read(self.max_bytes + 1)
 
         if len(content) > self.max_bytes:
             raise LogSourceError("Log file exceeds the configured size limit")

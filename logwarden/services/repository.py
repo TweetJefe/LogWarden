@@ -1,9 +1,10 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.incidents.models import Incident
+from logwarden.monitoring.models import LogCursor
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceFilters
 
@@ -22,6 +23,12 @@ class ServiceRepository:
             .with_for_update(read=True).execution_options(populate_existing=True)
         )
         return list(await self.session.scalars(statement))
+
+    async def get_cursor(self, service_id: UUID) -> LogCursor | None:
+        return await self.session.get(LogCursor, service_id)
+
+    async def reset_cursor(self, service_id: UUID) -> None:
+        await self.session.execute(delete(LogCursor).where(LogCursor.service_id == service_id))
 
     async def has_incidents(self, service_id: UUID) -> bool:
         statement = select(Incident.id).where(Incident.service_id == service_id).limit(1)
