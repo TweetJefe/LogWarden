@@ -2,7 +2,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 
-from logwarden.evidence.items import LogEvidence
+from logwarden.evidence.items import GitEvidence, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.investigations.agents.contracts import Analyst, InvestigationContext
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
@@ -32,13 +32,14 @@ def finalize(state: InvestigationState) -> dict[str, ReportResponse]:
 
 async def run_investigation(
     snapshot: EvidenceResponse, analyze: LogAnalyzer, *, incident_id: UUID | None = None,
+    git_evidence: tuple[GitEvidence, ...] = (),
 ) -> InvestigationState:
     initial = InvestigationState(
         context=InvestigationContext(
             investigation_id=snapshot.investigation_id, incident_id=incident_id,
             service_name=snapshot.service_name, window_start=snapshot.window_start, window_end=snapshot.window_end,
         ),
-        evidence=prepare_evidence(snapshot),
+        evidence=(*prepare_evidence(snapshot), *git_evidence),
     )
 
     log_analyst = LogAnalystAgent(analyze)
@@ -59,8 +60,9 @@ async def run_investigation(
 
 async def generate_report(
     snapshot: EvidenceResponse, analyze: LogAnalyzer, *, incident_id: UUID | None = None,
+    git_evidence: tuple[GitEvidence, ...] = (),
 ) -> ReportResponse:
-    state = await run_investigation(snapshot, analyze, incident_id=incident_id)
+    state = await run_investigation(snapshot, analyze, incident_id=incident_id, git_evidence=git_evidence)
     if state.report is None:
         raise ReportGenerationError("Investigation finished without a report")
     return state.report

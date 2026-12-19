@@ -80,6 +80,8 @@ def run_stack(database_url, workspace, credentials, ready, stop):
     os.chdir(workspace)
     os.environ.update(
         DATABASE_URL=database_url, LOG_SOURCE_ROOT=str(workspace), LOG_SOURCES="{}",
+        GIT_SOURCE_ROOT=str(workspace / "repositories"), GIT_SOURCES='{"payments":"billing"}',
+        GIT_LOOKBACK_HOURS="24",
         JWT_SECRET_KEY=secrets.token_hex(32), OPENROUTER_API_KEY="test-only",
         REDIS_URL="memory://", CELERY_BROKER_URL="memory://",
         CELERY_BROKER_READ_URL="memory://", CELERY_BROKER_WRITE_URL="memory://",

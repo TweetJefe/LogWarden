@@ -20,6 +20,9 @@ RUN groupadd --system logwarden && useradd --system --gid logwarden --create-hom
 USER logwarden
 
 FROM runtime AS worker
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+USER logwarden
 COPY --from=worker-builder /app/.venv /app/.venv
 COPY logwarden/ ./logwarden/
 CMD ["celery", "-A", "logwarden.workers.celery_app:app", "worker", "--concurrency=2", "-l", "INFO"]

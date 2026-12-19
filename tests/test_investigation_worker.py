@@ -14,6 +14,7 @@ from logwarden.core.config import Settings
 from logwarden.db.base import Base
 from logwarden.incidents.models import Incident
 from logwarden.incidents.repository import IncidentRepository
+from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.exceptions import InvestigationConflictError
 from logwarden.investigations.models import Investigation
@@ -36,7 +37,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
     engine = create_async_engine(url)
     settings = Settings(
         _env_file=None, database_url=url, log_source_root=tmp_path,
-        log_sources={"payments": "app.jsonl"},
+        log_sources={"payments": "app.jsonl"}, git_source_root=tmp_path, git_sources={"payments": "missing"},
     )
     source = LogSourceClient(settings)
     try:
@@ -83,11 +84,12 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                     for level in ("INFO", "ERROR", "CRITICAL")
                 ]
                 path.write_text("\n".join(records), encoding="utf-8")
-                await process_one(sessions, source)
+                await process_one(sessions, source, git_client=GitClient(settings))
                 session.expire_all()
                 detail = await service.get_by_id(started.id)
                 assert detail.status == "completed" and detail.finished_at >= detail.started_at
                 assert detail.result.analyzed_lines == 3
+                assert detail.result.git.status == "unavailable" and not detail.result.git.commits
                 assert [(e.line_number, e.level) for e in detail.result.errors] == [(2, "ERROR"), (3, "CRITICAL")]
                 assert (await service.start(started.id)).status == "completed"
                 path.unlink()

@@ -1,7 +1,7 @@
 import json
-import re
 from datetime import datetime
 
+from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import MAX_MESSAGE_CHARS, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.investigations.state import PromptLine
@@ -10,16 +10,6 @@ from logwarden.logs.schemas import LogEntry
 MAX_LINES = 20
 MAX_PAYLOAD_BYTES = 8192
 PRIORITY = {"CRITICAL": 0, "ERROR": 1, "WARNING": 2, "INFO": 3, "DEBUG": 4}
-
-
-SENSITIVE = re.compile(
-    r"authorization|proxy-authorization|cookie|bearer\s+|basic\s+[A-Za-z0-9+/=]+|"
-    r"pass(?:word|wd|phrase)|\bpwd\b|(?:api|access|private|secret|signing)[_ -]?key|"
-    r"token|secret|credential|session[_ -]?id|\b(?:key|pin)\s*[:=]|-----BEGIN .*?PRIVATE KEY-----|"
-    r"\b[a-z][a-z0-9+.-]{0,20}://[^\s/]+@|\bsk-[\w-]{8,}|\bgh[pousr]_[\w]+|github_pat_|"
-    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+",
-    re.IGNORECASE,
-)
 
 
 def encode_lines(lines: list[PromptLine]) -> str:

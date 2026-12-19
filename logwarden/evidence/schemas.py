@@ -1,7 +1,20 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
+
+from logwarden.evidence.items import GitEvidence
+
+
+class GitSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: Literal["available", "unavailable"]
+    window_start: AwareDatetime
+    window_end: AwareDatetime
+    commits: tuple[GitEvidence, ...] = ()
+    truncated: bool = False
 
 
 class EvidenceLine(BaseModel):

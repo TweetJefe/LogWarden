@@ -30,6 +30,7 @@ class LogEvidence(EvidenceItem):
 
 class GitEvidence(EvidenceItem):
     source: Literal["git"] = "git"
+    committed_at: AwareDatetime | None = None
     commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     summary: str = Field(min_length=1, max_length=1200)
 

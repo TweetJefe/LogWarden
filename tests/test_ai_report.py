@@ -7,6 +7,7 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
 from logwarden.investigations.agents import log_analyst
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst
@@ -178,3 +179,18 @@ def test_routine_messages_do_not_displace_repeated_failures():
     evidence = snapshot([("DEBUG", f"step {n}") for n in range(25)] + [("ERROR", "timeout")] * 3)
     selected = prepare_lines(evidence)
     assert [row["line_number"] for row in selected[-3:]] == [26, 27, 28]
+
+
+def test_graph_keeps_commits_separate_from_log_analysis():
+    evidence = snapshot([("ERROR", "database timeout")])
+    commit = GitEvidence(commit_sha="b" * 40, summary="Change pool size", committed_at=evidence.window_start)
+
+    async def analyze(lines):
+        assert lines == prepare_lines(evidence)
+        return draft(1)
+
+    state = asyncio.run(run_investigation(evidence, analyze, git_evidence=(commit,)))
+    assert state.for_agent(Analyst.GIT).evidence == (commit,)
+    assert state.report.analyzed_line_numbers == [1]
+    assert state.results[0].findings[0].evidence_ids == ("log:1",)
+    assert InvestigationState.model_validate_json(state.model_dump_json()) == state

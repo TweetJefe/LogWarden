@@ -99,8 +99,15 @@ services:
       <<: *log-environment
       REDIS_URL: redis://redis:6379/0
       OPENROUTER_API_KEY:
+      GIT_SOURCE_ROOT: /repositories
+      GIT_SOURCES:
+      GIT_LOOKBACK_HOURS: ${GIT_LOOKBACK_HOURS:-24}
     volumes:
       - *log-volume
+      - type: bind
+        source: ${GIT_SOURCE_ROOT:-./data/git-sources}
+        target: /repositories
+        read_only: true
     healthcheck:
       <<: *celery-health
       test: ["CMD-SHELL", "celery -A logwarden.workers.celery_app:app inspect ping -d celery@$$HOSTNAME -t 5"]

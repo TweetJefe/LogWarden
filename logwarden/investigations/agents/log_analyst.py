@@ -4,12 +4,13 @@ from dataclasses import dataclass
 
 from pydantic import SecretStr
 
+from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import LogEvidence
 from logwarden.investigations.agents.contracts import AgentInput, AgentResult, AgentStatus, Analyst, Finding
 from logwarden.investigations.agents.prompts import LOG_ANALYST_V2
 from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError
-from logwarden.investigations.report_input import MAX_LINES, MAX_PAYLOAD_BYTES, SENSITIVE, encode_lines, prompt_line
+from logwarden.investigations.report_input import MAX_LINES, MAX_PAYLOAD_BYTES, encode_lines, prompt_line
 from logwarden.investigations.state import PromptLine
 from logwarden.reports.schemas import ReportDraft
 

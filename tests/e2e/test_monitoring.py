@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -8,6 +9,7 @@ from logwarden.detection.schemas import RuleCreate
 from logwarden.notifications.enums import NotificationKind
 from logwarden.services.schemas import ServiceCreate
 from tests.e2e.runtime import INVALID_CITATION_MODEL, REPORT_MODEL
+from tests.git_history import build_history
 
 
 def wait_for(description, check, timeout=25):
@@ -72,6 +74,10 @@ def trigger(stack, client, name, model):
 
 @pytest.fixture(scope="module")
 def completed(stack):
+    build_history(stack.workspace / "repositories" / "billing", [
+        (datetime(2026, 1, 1, 9, tzinfo=UTC), "local-only-pool-change"),
+        (datetime(2026, 1, 1, 11, tzinfo=UTC), "later change"),
+    ])
     client = DesktopApi(stack.url)
     client.check()
     client.login(**stack.credentials)
@@ -117,6 +123,12 @@ def test_from_log_to_report_and_inbox(stack, completed):
         selected, = json.loads(prompt)
         assert selected["line_number"] == 3 and selected["message"] == "database timeout"
         assert selected["status_code"] == 500
+        git = client.detail(run.id).result.git
+        assert git.status == "available" and git.window_end == run.triggered_at
+        commit, = git.commits
+        assert commit.summary == "local-only-pool-change"
+        assert commit.committed_at == datetime(2026, 1, 1, 9, tzinfo=UTC)
+        assert commit.commit_sha not in payload and commit.summary not in payload
         for excluded in ("synthetic-filter-marker", "local-trace-only", "historical failure", "second burst"):
             assert excluded not in payload
         evidence = client.evidence(run.id)
@@ -141,7 +153,7 @@ def test_invalid_citation_produces_failure_notification(stack):
         request, = requests_for(stack, run.model_name)
         assert "synthetic-filter-marker" not in json.dumps(request)
         assert run.status == "failed" and "outside the supplied evidence" in run.error_message
-        assert run.result.report is None
+        assert run.result.report is None and run.result.git is None
         assert client.evidence(run.id).matched_count == 2
         failed, opened = [n for n in client.notifications(0) if n.incident_id == incident.id]
         assert opened.kind == NotificationKind.INCIDENT_CREATED

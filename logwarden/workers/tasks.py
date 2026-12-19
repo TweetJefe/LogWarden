@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from logwarden.core.config import Settings
+from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.monitoring.watcher import poll_logs
 from logwarden.workers.celery_app import app
@@ -27,4 +28,7 @@ def monitor_service_logs() -> None:
 def process_next_investigation() -> None:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with asyncio.Runner(loop_factory=loop_factory) as runner:
-        runner.run(process_one(sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key))
+        runner.run(process_one(
+            sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key,
+            git_client=GitClient(settings) if settings.git_sources else None,
+        ))

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from functools import partial
@@ -12,6 +13,7 @@ from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
+from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.agents.log_analyst import analyze_logs
 from logwarden.investigations.exceptions import ReportGenerationError
@@ -74,6 +76,7 @@ async def claim_next(session: AsyncSession) -> ClaimedRun | None:
 
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
+    git_client: GitClient | None = None,
 ) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
@@ -85,10 +88,17 @@ async def process_one(
         try:
             evidence = EvidenceService(EvidenceRepository(session), source)
             snapshot = await evidence.capture(investigation_id, occurred_at=None)
-            result = analyze_snapshot(snapshot).model_dump()
+            analysis = analyze_snapshot(snapshot)
+            if git_client is not None:
+                occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
+                analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
+            result = analysis.model_dump(mode="json")
             if claim.provider.casefold() == "openrouter":
                 analyze = partial(analyze_logs, model_name=claim.model_name, api_key=openrouter_api_key)
-                report = await generate_report(snapshot, analyze, incident_id=claim.incident_id)
+                report = await generate_report(
+                    snapshot, analyze, incident_id=claim.incident_id,
+                    git_evidence=analysis.git.commits if analysis.git else (),
+                )
                 result["report"] = report.model_dump()
         except (EvidenceConflictError, ReportGenerationError) as exc:
             error = str(exc)
