@@ -5,9 +5,10 @@ from logwarden.api.router import api_router
 from logwarden.auth.exception_handlers import (
     invalid_credentials_handler,
     invalid_token_handler,
+    permission_denied_handler,
     validation_error_handler,
 )
-from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError
+from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError, PermissionDeniedError
 from logwarden.evidence.exception_handlers import evidence_conflict_handler, evidence_not_found_handler
 from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoundError
 from logwarden.incidents.exception_handlers import (
@@ -28,6 +29,7 @@ app = FastAPI()
 
 app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)
 app.add_exception_handler(InvalidTokenError, invalid_token_handler)
+app.add_exception_handler(PermissionDeniedError, permission_denied_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 
 app.add_exception_handler(EvidenceNotFoundError, evidence_not_found_handler)

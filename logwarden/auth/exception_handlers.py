@@ -3,7 +3,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError
+from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError, PermissionDeniedError
 from logwarden.auth.router import AUTH_HEADERS, login, refresh
 
 
@@ -34,6 +34,17 @@ async def invalid_token_handler(
         status_code=status.HTTP_401_UNAUTHORIZED,
         content={"detail": "Invalid or missing access token"},
         headers={**AUTH_HEADERS, "WWW-Authenticate": "Bearer"},
+    )
+
+
+async def permission_denied_handler(
+    request: Request,
+    exc: PermissionDeniedError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_403_FORBIDDEN,
+        content={"detail": "Insufficient permissions"},
+        headers=AUTH_HEADERS,
     )
 
 
