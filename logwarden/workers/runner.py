@@ -43,6 +43,7 @@ class ClaimedRun(NamedTuple):
     lease_until: datetime
     provider: str
     model_name: str
+    incident_id: UUID
 
 
 async def claim_next(session: AsyncSession) -> ClaimedRun | None:
@@ -67,7 +68,7 @@ async def claim_next(session: AsyncSession) -> ClaimedRun | None:
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
         run.lease_until = now + LEASE_DURATION
-        return ClaimedRun(run.id, run.lease_until, run.model_provider, run.model_name)
+        return ClaimedRun(run.id, run.lease_until, run.model_provider, run.model_name, run.incident_id)
 
 
 async def process_one(
@@ -86,7 +87,7 @@ async def process_one(
             result = analyze_snapshot(snapshot).model_dump()
             if claim.provider.casefold() == "openrouter":
                 analyze = partial(analyze_logs, model_name=claim.model_name, api_key=openrouter_api_key)
-                report = await generate_report(snapshot, analyze)
+                report = await generate_report(snapshot, analyze, incident_id=claim.incident_id)
                 result["report"] = report.model_dump()
         except (EvidenceConflictError, ReportGenerationError) as exc:
             error = str(exc)

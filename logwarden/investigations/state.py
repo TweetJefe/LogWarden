@@ -1,6 +1,11 @@
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, model_validator
 from typing_extensions import TypedDict
 
-from logwarden.reports.schemas import ReportDraft, ReportResponse
+from logwarden.evidence.items import EvidenceSet, LogEvidence
+from logwarden.investigations.agents.contracts import AgentInput, AgentResult, Analyst, InvestigationContext
+from logwarden.reports.schemas import ReportResponse
 
 
 class PromptLine(TypedDict):
@@ -10,7 +15,40 @@ class PromptLine(TypedDict):
     message: str
 
 
-class InvestigationState(TypedDict, total=False):
-    lines: list[PromptLine]
-    draft: ReportDraft
-    report: ReportResponse
+def merge_results(left: tuple[AgentResult, ...], right: tuple[AgentResult, ...]) -> tuple[AgentResult, ...]:
+    results: dict[Analyst, AgentResult] = {}
+    for item in (*left, *right):
+        if item.agent in results and results[item.agent] != item:
+            raise ValueError(f"Conflicting results for {item.agent}")
+        results[item.agent] = item
+    return tuple(results[key] for key in sorted(results))
+
+
+class InvestigationState(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    context: InvestigationContext
+    evidence: EvidenceSet
+    results: Annotated[tuple[AgentResult, ...], merge_results] = ()
+    report: ReportResponse | None = None
+
+    def for_agent(self, agent: Analyst) -> AgentInput:
+        return AgentInput(
+            context=self.context, agent=agent,
+            evidence=tuple(item for item in self.evidence if item.source == agent),
+        )
+
+    @model_validator(mode="after")
+    def validate_results(self) -> Self:
+        if len({result.agent for result in self.results}) != len(self.results):
+            raise ValueError("Duplicate analyst result")
+        for result in self.results:
+            result.validate_for(self.for_agent(result.agent))
+        if self.report is not None:
+            available = {item.line_number for item in self.evidence if isinstance(item, LogEvidence)}
+            analyzed = set(self.report.analyzed_line_numbers)
+            if not analyzed <= available or any(
+                not analyzed.issuperset(hypothesis.line_numbers) for hypothesis in self.report.hypotheses
+            ):
+                raise ValueError("Report refers to a line outside the analyzed evidence")
+        return self

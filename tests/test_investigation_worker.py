@@ -71,7 +71,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
 
                 # Simulate a worker disappearing immediately after it claimed this run.
                 claim = await claim_next(session)
-                assert claim[0] == first_id
+                assert claim.investigation_id == first_id and claim.incident_id == incident_id
                 assert await claim_next(session) is None
                 async with session.begin():
                     first.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)

@@ -5,14 +5,17 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from pydantic import SecretStr
 
 from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
 from logwarden.integrations.openrouter import openrouter_model
 from logwarden.investigations.agents import log_analyst
+from logwarden.investigations.agents.contracts import AgentStatus, Analyst
 from logwarden.investigations.agents.log_analyst import ReportGenerationError
 from logwarden.investigations.report_input import MAX_PAYLOAD_BYTES, encode_lines, prepare_lines
-from logwarden.investigations.workflow import generate_report
+from logwarden.investigations.state import InvestigationState
+from logwarden.investigations.workflow import generate_report, run_investigation
 from logwarden.reports.schemas import ReportDraft
 
 
@@ -97,3 +100,51 @@ def test_openrouter_request_and_graph_report(monkeypatch):
 
     report = asyncio.run(run())
     assert report.hypotheses[0].line_numbers == report.analyzed_line_numbers == [2]
+
+
+def test_graph_keeps_only_selected_evidence_and_preserves_report_contract():
+    evidence = snapshot([("INFO", "password=filtered-value"), ("ERROR", "database timeout")])
+    incident_id = uuid4()
+
+    async def analyze(lines):
+        assert lines == prepare_lines(evidence)
+        return draft()
+
+    state = asyncio.run(run_investigation(evidence, analyze, incident_id=incident_id))
+    assert state.context.investigation_id == evidence.investigation_id
+    assert state.context.incident_id == incident_id
+    assert state.context.service_name == evidence.service_name
+    assert (state.context.window_start, state.context.window_end) == (evidence.window_start, evidence.window_end)
+    item, = state.evidence
+    result, = state.results
+    assert item.reference == "log:2"
+    assert result.agent == Analyst.LOG and result.status == AgentStatus.COMPLETED
+    assert result.findings[0].evidence_ids == (item.reference,)
+    assert state.report.model_dump() == {**draft().model_dump(), "analyzed_line_numbers": [2]}
+    serialized = state.model_dump_json()
+    assert InvestigationState.model_validate_json(serialized) == state
+    for excluded in ("filtered-value", "must-stay-local", "app.jsonl", "raw_line"):
+        assert excluded not in serialized
+
+
+def test_filtered_input_records_a_skipped_analyst():
+    async def unexpected(lines):
+        pytest.fail("Empty input must not trigger analysis")
+
+    state = asyncio.run(run_investigation(snapshot([("ERROR", "password=filtered-value")]), unexpected))
+    result, = state.results
+    assert result.status == AgentStatus.SKIPPED and result.findings == ()
+    assert state.report.assessment == "insufficient_evidence" and not state.report.analyzed_line_numbers
+
+
+@pytest.mark.parametrize("analyzed,cited", [([1, 2], 2), ([2], 1)])
+def test_restored_graph_rejects_report_with_unavailable_lines(analyzed, cited):
+    async def analyze(lines):
+        return draft()
+
+    state = asyncio.run(run_investigation(snapshot([("INFO", "password=filtered"), ("ERROR", "timeout")]), analyze))
+    data = state.model_dump()
+    data["report"]["analyzed_line_numbers"] = analyzed
+    data["report"]["hypotheses"][0]["line_numbers"] = [cited]
+    with pytest.raises(ValidationError, match="outside the analyzed evidence"):
+        InvestigationState.model_validate(data)

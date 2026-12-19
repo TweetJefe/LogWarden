@@ -1,0 +1,62 @@
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
+
+from logwarden.logs.enums import LogLevel
+
+MAX_MESSAGE_CHARS = 600
+
+
+class EvidenceItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class LogEvidence(EvidenceItem):
+    source: Literal["log"] = "log"
+    line_number: int = Field(strict=True, gt=0)
+    timestamp: AwareDatetime
+    level: LogLevel
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+
+    @staticmethod
+    def reference_for(line_number: int) -> str:
+        return f"log:{line_number}"
+
+    @property
+    def reference(self) -> str:
+        return self.reference_for(self.line_number)
+
+
+class GitEvidence(EvidenceItem):
+    source: Literal["git"] = "git"
+    commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    summary: str = Field(min_length=1, max_length=1200)
+
+    @property
+    def reference(self) -> str:
+        return f"git:{self.commit_sha}"
+
+
+class ApiEvidence(EvidenceItem):
+    source: Literal["api"] = "api"
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9._:-]{1,128}$")
+    timestamp: AwareDatetime
+    method: str = Field(pattern=r"^[A-Z]{1,16}$")
+    route: str = Field(pattern=r"^/[^?#\s]*$", max_length=512)
+    status_code: int = Field(strict=True, ge=100, le=599)
+
+    @property
+    def reference(self) -> str:
+        return f"api:{self.request_id}"
+
+
+Evidence = Annotated[LogEvidence | GitEvidence | ApiEvidence, Field(discriminator="source")]
+
+
+def unique_references(items: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
+    if len({item.reference for item in items}) != len(items):
+        raise ValueError("Duplicate evidence reference")
+    return items
+
+
+EvidenceSet = Annotated[tuple[Evidence, ...], AfterValidator(unique_references)]
