@@ -39,7 +39,7 @@ def table(parent, columns, rows, open_row):
         tree.insert("", "end", iid=str(index), values=row)
 
     def open_selected(event=None):
-        if tree.selection():
+        if open_row is not None and tree.selection():
             open_row(int(tree.selection()[0]))
 
     tree.bind("<Double-1>", open_selected)

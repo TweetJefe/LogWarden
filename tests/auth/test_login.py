@@ -107,8 +107,10 @@ async def test_invalid_login_request_does_not_echo_input(client: AsyncClient, da
     assert response.headers["pragma"] == "no-cache"
 
 
-async def test_other_routes_keep_validation_details(client: AsyncClient):
-    response = await client.get("/api/v1/incidents/not-a-uuid")
+async def test_other_routes_keep_validation_details(client: AsyncClient, pair):
+    response = await client.get(
+        "/api/v1/incidents/not-a-uuid", headers={"Authorization": f"Bearer {pair['access_token']}"},
+    )
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["path", "incident_id"]

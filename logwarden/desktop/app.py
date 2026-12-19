@@ -6,7 +6,8 @@ from tkinter import ttk
 
 from pydantic import ValidationError
 
-from logwarden.desktop.api import PAGE_SIZE, ApiError, DesktopApi
+from logwarden.auth.permissions import Permission
+from logwarden.desktop.api import PAGE_SIZE, ApiError, DesktopApi, SessionExpired
 from logwarden.desktop.widgets import INK, PAPER, set_theme, table, text_panel
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
@@ -43,7 +44,7 @@ class Desktop:
         header.pack(fill="x")
         tk.Label(header, text="LogWarden", fg="white", bg=INK,
                  font=(self.family, 15, "bold")).pack(side="left")
-        self.server = ttk.Button(header, text="Подключение", command=self.connection)
+        self.server = ttk.Button(header, text="Вход", command=self.logout, state="disabled")
         self.server.pack(side="right")
         self.content = ttk.Frame(root, padding=(24, 16))
         self.content.pack(fill="both", expand=True)
@@ -87,6 +88,10 @@ class Desktop:
             self.busy = False
             try:
                 value = future.result()
+            except SessionExpired as exc:
+                self.connection()
+                self.notice.set(str(exc))
+                return
             except ApiError as exc:
                 self.notice.set(str(exc))
                 return
@@ -111,35 +116,80 @@ class Desktop:
             button.pack(side="left", padx=(0, 6))
         return button
 
-    def connection(self):
-        self.screen("Подключение к серверу", self.incidents if self.api else None)
-        ttk.Label(self.content, text="Адрес API").pack(anchor="w", pady=(10, 4))
+    def logout(self):
+        if self.api is None:
+            return
+        api = self.api
+        self.screen("Выход из LogWarden")
+        self.server.configure(state="disabled")
+
+        def disconnect():
+            try:
+                api.logout()
+            except ApiError:
+                return "Локальный выход выполнен. Сервер не подтвердил завершение сессии."
+            return ""
+
+        self.request(disconnect, self.connection)
+
+    def connection(self, message=""):
+        self.api = None
+        self.server.configure(text="Вход", state="disabled")
+        self.screen("Вход в LogWarden")
+        self.notice.set(message)
+        ttk.Label(self.content, text="Адрес сервера").pack(anchor="w", pady=(8, 3))
         field = ttk.Entry(self.content, textvariable=self.address, width=58)
         field.pack(anchor="w", ipady=3)
-        field.focus_set()
+        username = self.entry("Имя пользователя")
+        password = self.entry("Пароль")
+        password.configure(show="•")
+        username.focus_set()
 
         def connect(event=None):
+            if self.busy:
+                return
+            name, secret = username.get().strip(), password.get()
+            if not name or not secret:
+                self.notice.set("Введите имя пользователя и пароль.")
+                return
             try:
                 candidate = DesktopApi(self.address.get())
             except ApiError as exc:
                 self.notice.set(str(exc))
                 return
+            password.delete(0, "end")
 
-            def connected(_):
+            def authenticate():
+                candidate.check()
+                return candidate.login(name, secret)
+
+            def connected(profile):
                 self.api = candidate
-                self.server.configure(text=candidate.address)
+                self.show_profile(profile)
                 self.incident_offset = 0
                 self.incidents()
 
-            self.request(candidate.check, connected)
+            self.request(authenticate, connected)
 
-        field.bind("<Return>", connect)
-        self.button("Подключиться", connect, primary=True)
+        field.bind("<Return>", lambda _: username.focus_set())
+        username.bind("<Return>", lambda _: password.focus_set())
+        password.bind("<Return>", connect)
+        self.button("Войти", connect, primary=True)
+
+    def show_profile(self, profile):
+        self.server.configure(text=f"{profile.username} · {profile.role.value} · Выйти", state="normal")
+
+    def refresh_view(self, redraw):
+        def refreshed(profile):
+            self.show_profile(profile)
+            redraw()
+
+        self.request(self.api.refresh_profile, refreshed)
 
     def pager(self, items, offset, navigate, open_selected):
         bar = ttk.Frame(self.content)
         bar.pack(fill="x")
-        if items:
+        if items and open_selected:
             self.button("Открыть", open_selected, bar, primary=True)
         if offset:
             self.button("Предыдущие", lambda: navigate(max(0, offset - PAGE_SIZE)), bar)
@@ -156,8 +206,9 @@ class Desktop:
         self.screen("Инциденты")
         bar = ttk.Frame(self.content)
         bar.pack(fill="x")
-        self.button("Новый инцидент", self.new_incident, bar, primary=True)
-        self.button("Обновить", self.incidents, bar)
+        if self.api.allows(Permission.INCIDENT_CREATE):
+            self.button("Новый инцидент", self.new_incident, bar, primary=True)
+        self.button("Обновить", partial(self.refresh_view, self.incidents), bar)
 
         def loaded(items):
             if not items:
@@ -199,17 +250,19 @@ class Desktop:
         back = partial(self.incident, incident, offset)
         bar = ttk.Frame(self.content)
         bar.pack(fill="x", pady=(8, 0))
-        self.button("Новое расследование", lambda: self.new_run(incident, back), bar, primary=True)
-        self.button("Обновить", back, bar)
+        if self.api.allows(Permission.INVESTIGATION_CREATE):
+            self.button("Новое расследование", lambda: self.new_run(incident, back), bar, primary=True)
+        self.button("Обновить", partial(self.refresh_view, back), bar)
 
         def loaded(items):
             if not items:
                 ttk.Label(self.content, text="На этой странице пока нет расследований.").pack(anchor="w", pady=8)
             rows = [(local_time(r.created_at), run_status(r), r.model_provider, r.model_name)
                     for r in items[:PAGE_SIZE]]
+            can_open = self.api.allows(Permission.INVESTIGATION_READ)
             action = table(self.content, [("Создано", 145), ("Статус", 160), ("Провайдер", 120), ("Модель", 250)],
-                           rows, lambda n: self.run(items[n].id, back))
-            self.pager(items, offset, partial(self.incident, incident), action)
+                           rows, (lambda n: self.run(items[n].id, back)) if can_open else None)
+            self.pager(items, offset, partial(self.incident, incident), action if can_open else None)
 
         self.request(partial(self.api.runs, incident.id, offset), loaded)
 

@@ -1,0 +1,125 @@
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
+from logwarden.db.dependencies import get_session
+from logwarden.evidence.models import Evidence
+from logwarden.incidents.models import Incident
+from logwarden.investigations.models import Investigation
+from logwarden.main import app
+from logwarden.users.enums import UserRole
+from logwarden.users.models import User
+
+pytestmark = pytest.mark.anyio
+INCIDENT_ID, RUN_ID, DELETE_INCIDENT_ID, DELETE_RUN_ID = [uuid4() for _ in range(4)]
+INCIDENT = {"service_name": "payments", "description": "Timeout", "error_code": 500}
+MODEL = {"model_provider": "local", "model_name": "log-errors"}
+ROUTES = [
+    ("GET", "/incidents", Permission.INCIDENT_READ, None, 200),
+    ("GET", "/incidents/{incident_id}", Permission.INCIDENT_READ, None, 200),
+    ("POST", "/incidents", Permission.INCIDENT_CREATE, INCIDENT, 201),
+    ("PATCH", "/incidents/{incident_id}", Permission.INCIDENT_UPDATE, {"description": "Changed"}, 200),
+    ("GET", "/investigations", Permission.INVESTIGATION_LIST, None, 200),
+    ("GET", "/investigations/{investigation_id}", Permission.INVESTIGATION_READ, None, 200),
+    ("POST", "/investigations", Permission.INVESTIGATION_CREATE, {**MODEL, "incident_id": str(INCIDENT_ID)}, 201),
+    ("PATCH", "/investigations/{investigation_id}", Permission.INVESTIGATION_UPDATE, MODEL, 200),
+    ("PUT", "/investigations/{investigation_id}/evidence", Permission.EVIDENCE_CAPTURE, None, 200),
+    ("GET", "/investigations/{investigation_id}/evidence", Permission.EVIDENCE_READ, None, 200),
+    ("POST", "/investigations/{investigation_id}/start", Permission.INVESTIGATION_START, None, 202),
+    ("DELETE", "/investigations/{investigation_id}", Permission.INVESTIGATION_DELETE, None, 204),
+    ("DELETE", "/incidents/{incident_id}", Permission.INCIDENT_DELETE, None, 204),
+]
+
+
+def route_url(method, path):
+    return "/api/v1" + path.format(
+        incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
+        investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
+    )
+
+
+@pytest.fixture
+async def business_data(user, session: AsyncSession, monkeypatch):
+    async with session.begin():
+        connection = await session.connection()
+        for model in (Incident, Investigation, Evidence):
+            await connection.run_sync(model.__table__.create)
+        session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])
+        await session.flush()
+        session.add_all([
+            Investigation(id=value, incident_id=INCIDENT_ID, **MODEL) for value in (RUN_ID, DELETE_RUN_ID)
+        ])
+        await session.flush()
+        now = datetime.now(UTC)
+        session.add(Evidence(
+            investigation_id=RUN_ID, service_name="payments", source_path="app.jsonl",
+            window_start=now - timedelta(minutes=5), window_end=now, matched_count=0, lines=[],
+        ))
+
+    async def request_session():
+        async with AsyncSession(
+            bind=session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False,
+        ) as scoped:
+            yield scoped
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, request_session)
+
+
+async def test_openapi_covers_every_business_operation(client: AsyncClient):
+    paths = (await client.get("/openapi.json")).json()["paths"]
+    routes = {
+        (method.upper(), path): operation
+        for path, methods in paths.items()
+        if path.startswith("/api/v1/") and not path.startswith("/api/v1/auth/")
+        for method, operation in methods.items()
+    }
+    assert set(routes) == {(method, "/api/v1" + path) for method, path, *_ in ROUTES}
+    for operation in routes.values():
+        assert operation["security"] == [{"BearerAuth": []}]
+        assert {"401", "403"} <= operation["responses"].keys()
+
+
+@pytest.mark.parametrize("value", [None, "Bearer invalid.token"])
+async def test_anonymous_access_rejected(client: AsyncClient, value):
+    headers = {"Authorization": value} if value else {}
+    for method, path, _, body, _ in ROUTES:
+        response = await client.request(method, route_url(method, path), json=body, headers=headers)
+        assert response.status_code == 401, (method, path)
+        assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize("role", list(UserRole))
+async def test_business_permissions(
+    client: AsyncClient, pair, user, business_data, session: AsyncSession, role,
+):
+    headers = {"Authorization": f"Bearer {pair['access_token']}"}
+    async with session.begin():
+        await session.execute(update(User).where(User.id == user.id).values(role=role))
+
+    for method, path, permission, body, success in ROUTES:
+        response = await client.request(method, route_url(method, path), json=body, headers=headers)
+        expected = success if permission in ROLE_PERMISSIONS[role] else 403
+        assert response.status_code == expected, (role, method, path, response.status_code)
+        if expected == 403:
+            assert response.json() == {"detail": "Insufficient permissions"}
+            assert response.headers["cache-control"] == "no-store"
+            assert "www-authenticate" not in response.headers
+
+
+async def test_business_access_changes_with_role_and_logout(
+    client: AsyncClient, pair, user, business_data, session: AsyncSession,
+):
+    headers = {"Authorization": f"Bearer {pair['access_token']}"}
+    url = route_url("GET", "/investigations/{investigation_id}/evidence")
+    for role, expected in [(UserRole.ENGINEER, 200), (UserRole.VIEWER, 403), (UserRole.ADMIN, 200)]:
+        async with session.begin():
+            await session.execute(update(User).where(User.id == user.id).values(role=role))
+        assert (await client.get(url, headers=headers)).status_code == expected
+
+    assert (await client.post("/api/v1/auth/logout", headers=headers)).status_code == 204
+    assert (await client.get(url, headers=headers)).status_code == 401

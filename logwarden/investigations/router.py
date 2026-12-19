@@ -1,8 +1,10 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Depends, Query, Response
 
+from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
+from logwarden.auth.permissions import Permission
 from logwarden.investigations.dependencies import InvestigationServiceDependency
 from logwarden.investigations.schemas import (
     InvestigationCreate,
@@ -11,17 +13,23 @@ from logwarden.investigations.schemas import (
     InvestigationUpdate,
 )
 
-router = APIRouter(prefix="/investigations", tags=["investigations"])
+router = APIRouter(prefix="/investigations", tags=["investigations"], responses=AUTHORIZATION_RESPONSES)
 
 
-@router.post("", response_model=InvestigationResponse, status_code=201)
+@router.post(
+    "", response_model=InvestigationResponse, status_code=201,
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_CREATE))],
+)
 async def create_investigation(
     data: InvestigationCreate, service: InvestigationServiceDependency,
 ) -> InvestigationResponse:
     return await service.create(data)
 
 
-@router.get("", response_model=list[InvestigationResponse])
+@router.get(
+    "", response_model=list[InvestigationResponse],
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_LIST))],
+)
 async def get_investigations(
     service: InvestigationServiceDependency,
     limit: int = Query(default=20, ge=1, le=100),
@@ -34,6 +42,7 @@ async def get_investigations(
 @router.post(
     "/{investigation_id}/start", response_model=InvestigationResponse, status_code=202,
     responses={200: {"model": InvestigationResponse, "description": "Investigation already finished"}},
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_START))],
 )
 async def start_investigation(
     investigation_id: UUID, service: InvestigationServiceDependency, response: Response,
@@ -44,14 +53,20 @@ async def start_investigation(
     return investigation
 
 
-@router.get("/{investigation_id}", response_model=InvestigationDetail)
+@router.get(
+    "/{investigation_id}", response_model=InvestigationDetail,
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_READ))],
+)
 async def get_investigation(
     investigation_id: UUID, service: InvestigationServiceDependency,
 ) -> InvestigationDetail:
     return await service.get_by_id(investigation_id)
 
 
-@router.patch("/{investigation_id}", response_model=InvestigationResponse)
+@router.patch(
+    "/{investigation_id}", response_model=InvestigationResponse,
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_UPDATE))],
+)
 async def update_investigation(
     investigation_id: UUID, data: InvestigationUpdate,
     service: InvestigationServiceDependency,
@@ -59,7 +74,10 @@ async def update_investigation(
     return await service.update(investigation_id, data)
 
 
-@router.delete("/{investigation_id}", status_code=204, response_class=Response)
+@router.delete(
+    "/{investigation_id}", status_code=204, response_class=Response,
+    dependencies=[Depends(require_permission(Permission.INVESTIGATION_DELETE))],
+)
 async def delete_investigation(
     investigation_id: UUID, service: InvestigationServiceDependency,
 ) -> Response:

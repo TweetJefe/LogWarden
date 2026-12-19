@@ -1,9 +1,12 @@
 import time
 import tkinter as tk
+from tkinter import ttk
 from uuid import uuid4
 
+import httpx
 import pytest
 
+from logwarden.desktop.api import DesktopApi
 from logwarden.desktop.app import Desktop
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.investigations.schemas import InvestigationDetail
@@ -69,5 +72,70 @@ def test_report_reference_opens_matching_snapshot_line(monkeypatch):
         text = next(w for w in widgets(ui.content) if isinstance(w, tk.Text))
         start, end = text.tag_ranges("highlight")
         assert text.get(start, end).strip() == "17    original timeout"
+    finally:
+        ui.close()
+
+
+def test_login_role_change_and_logout(monkeypatch):
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    root.withdraw()
+    ui = Desktop(root)
+    date = "2026-01-03T08:15:00Z"
+    profile = {
+        "id": str(uuid4()), "username": "alex", "role": "viewer", "is_active": True,
+        "created_at": date, "updated_at": date, "last_login_at": date,
+    }
+    calls = []
+
+    def serve(request):
+        path = request.url.path
+        calls.append(path)
+        if path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if path == "/api/v1/auth/login":
+            return httpx.Response(200, json={"access_token": "a", "refresh_token": "b", "expires_in": 900})
+        assert request.headers["authorization"] == "Bearer a"
+        if path == "/api/v1/auth/me":
+            return httpx.Response(200, json=profile)
+        if path == "/api/v1/auth/logout":
+            return httpx.Response(204)
+        assert path == "/api/v1/incidents"
+        return httpx.Response(200, json=[])
+
+    def buttons():
+        return {b.cget("text"): b for b in widgets(ui.content) if isinstance(b, ttk.Button)}
+
+    def wait():
+        deadline = time.monotonic() + 4
+        while ui.busy and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        assert not ui.busy
+
+    api = DesktopApi("https://remote.test", transport=httpx.MockTransport(serve))
+    monkeypatch.setattr("logwarden.desktop.app.DesktopApi", lambda _: api)
+    try:
+        _, username, password = [w for w in widgets(ui.content) if isinstance(w, ttk.Entry)]
+        assert password.cget("show")
+        username.insert(0, "alex")
+        password.insert(0, "sample")
+        buttons()["Войти"].invoke()
+        assert password.get() == ""
+        wait()
+        assert "viewer" in ui.server.cget("text")
+        assert "Новый инцидент" not in buttons()
+        profile["role"] = "engineer"
+        buttons()["Обновить"].invoke()
+        wait()
+        assert "engineer" in ui.server.cget("text")
+        assert "Новый инцидент" in buttons()
+        ui.server.invoke()
+        wait()
+        assert calls[-1] == "/api/v1/auth/logout"
+        assert ui.api is None
+        assert "Войти" in buttons()
     finally:
         ui.close()
