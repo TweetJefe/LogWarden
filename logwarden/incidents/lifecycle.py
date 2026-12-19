@@ -6,6 +6,8 @@ from logwarden.incidents.enums import IncidentStatus
 from logwarden.incidents.exceptions import IncidentConflictError
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.incidents.repository import IncidentRepository
+from logwarden.notifications.enums import NotificationKind
+from logwarden.notifications.models import Notification
 from logwarden.services.models import Service
 
 TRANSITIONS = {
@@ -15,10 +17,12 @@ TRANSITIONS = {
 }
 
 
-def transition(incident: Incident, target: IncidentStatus, actor_id: UUID | None) -> IncidentStatusChange | None:
+def transition(
+    repository: IncidentRepository, incident: Incident, target: IncidentStatus, actor_id: UUID | None,
+) -> bool:
     previous = incident.status
     if previous == target:
-        return None
+        return False
     if target not in TRANSITIONS[previous]:
         raise IncidentConflictError(incident.id, f"Cannot change status from {previous} to {target}")
 
@@ -32,9 +36,16 @@ def transition(incident: Incident, target: IncidentStatus, actor_id: UUID | None
         incident.acknowledged_at = now
     else:
         incident.resolved_at = now
-    return IncidentStatusChange(
+    kind = {
+        IncidentStatus.OPEN: NotificationKind.INCIDENT_REOPENED,
+        IncidentStatus.ACKNOWLEDGED: NotificationKind.INCIDENT_ACKNOWLEDGED,
+        IncidentStatus.RESOLVED: NotificationKind.INCIDENT_RESOLVED,
+    }[target]
+    repository.session.add(Notification(incident_id=incident.id, kind=kind))
+    repository.session.add(IncidentStatusChange(
         incident_id=incident.id, from_status=previous, to_status=target, actor_id=actor_id, changed_at=now,
-    )
+    ))
+    return True
 
 
 async def record_detections(
@@ -70,7 +81,10 @@ async def record_detections(
         incident.last_seen_at = last
         incident.occurrence_count = count
         if incident.status == IncidentStatus.RESOLVED:
-            change = transition(incident, IncidentStatus.OPEN, actor_id=None)
-            if change is not None:
-                repository.session.add(change)
+            transition(repository, incident, IncidentStatus.OPEN, actor_id=None)
+    if created:
+        await repository.session.flush()
+        repository.session.add_all(
+            Notification(incident_id=item.id, kind=NotificationKind.INCIDENT_CREATED) for item in created
+        )
     return created

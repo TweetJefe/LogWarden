@@ -8,6 +8,8 @@ from logwarden.incidents.lifecycle import transition
 from logwarden.incidents.models import Incident
 from logwarden.incidents.repository import IncidentRepository
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse, IncidentStatusChangeResponse, IncidentUpdate
+from logwarden.notifications.enums import NotificationKind
+from logwarden.notifications.models import Notification
 from logwarden.services.exceptions import ServiceConflictError, ServiceNotFoundError
 from logwarden.services.repository import ServiceRepository
 
@@ -40,6 +42,7 @@ class IncidentService:
                 description=incident.description,
                 error_code=incident.error_code,
             ))
+            self.repository.session.add(Notification(incident_id=created.id, kind=NotificationKind.INCIDENT_CREATED))
             return IncidentResponse.model_validate(created, from_attributes=True)
 
     async def _get(self, incident_id: UUID, *, lock: bool = False) -> Incident:
@@ -82,9 +85,7 @@ class IncidentService:
     ) -> IncidentResponse:
         async with self.repository.session.begin():
             incident = await self._get(incident_id, lock=True)
-            change = transition(incident, target, actor_id)
-            if change is not None:
-                self.repository.session.add(change)
+            if transition(self.repository, incident, target, actor_id):
                 await self.repository.session.flush()
                 await self.repository.session.refresh(incident)
             return IncidentResponse.model_validate(incident, from_attributes=True)

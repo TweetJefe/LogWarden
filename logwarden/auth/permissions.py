@@ -6,6 +6,7 @@ from logwarden.users.enums import UserRole
 
 
 class Permission(StrEnum):
+    NOTIFICATION_READ = "notification:read"
     INCIDENT_READ = "incident:read"
     INCIDENT_CREATE = "incident:create"
     INCIDENT_UPDATE = "incident:update"
@@ -32,6 +33,7 @@ class Permission(StrEnum):
 
 
 _VIEWER = frozenset({
+    Permission.NOTIFICATION_READ,
     Permission.INCIDENT_READ,
     Permission.INVESTIGATION_LIST,
 })

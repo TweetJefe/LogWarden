@@ -7,8 +7,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.detection.models import Detection, DetectionRule
 from logwarden.incidents.models import Incident, IncidentStatusChange
+from logwarden.investigations.models import Investigation
 from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
+from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.services.models import Service
 
 pytestmark = pytest.mark.anyio
@@ -20,7 +22,8 @@ RULE = {"name": "HTTP 500", "status_code": 500, "threshold": 2, "window_seconds"
 async def api(client, admin_headers, session, monkeypatch, tmp_path):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+                      Investigation, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
     monkeypatch.setattr("logwarden.services.dependencies.settings.log_source_root", tmp_path)
     client.headers.update(admin_headers)

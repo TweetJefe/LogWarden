@@ -4,7 +4,6 @@ from tkinter import ttk
 from uuid import uuid4
 
 import httpx
-import pytest
 
 from logwarden.desktop.api import DesktopApi
 from logwarden.desktop.app import Desktop
@@ -18,12 +17,8 @@ def widgets(parent):
         yield from widgets(child)
 
 
-def test_report_reference_opens_matching_snapshot_line(monkeypatch):
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable: {exc}")
-    root.withdraw()
+def test_report_reference_opens_matching_snapshot_line(monkeypatch, desktop_root):
+    root = desktop_root
     ui = Desktop(root)
     run_id = uuid4()
     date = "2026-01-03T08:15:00Z"
@@ -76,12 +71,8 @@ def test_report_reference_opens_matching_snapshot_line(monkeypatch):
         ui.close()
 
 
-def test_login_role_change_and_logout(monkeypatch):
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable: {exc}")
-    root.withdraw()
+def test_login_role_change_and_logout(monkeypatch, desktop_root):
+    root = desktop_root
     ui = Desktop(root)
     date = "2026-01-03T08:15:00Z"
     profile = {
@@ -98,6 +89,8 @@ def test_login_role_change_and_logout(monkeypatch):
         if path == "/api/v1/auth/login":
             return httpx.Response(200, json={"access_token": "a", "refresh_token": "b", "expires_in": 900})
         assert request.headers["authorization"] == "Bearer a"
+        if path == "/api/v1/notifications/unread-count":
+            return httpx.Response(200, json={"count": 0})
         if path == "/api/v1/auth/me":
             return httpx.Response(200, json=profile)
         if path == "/api/v1/auth/logout":

@@ -20,6 +20,8 @@ from logwarden.investigations.models import Investigation
 from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
 from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
+from logwarden.notifications.enums import NotificationKind
+from logwarden.notifications.models import Notification
 
 logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
@@ -94,11 +96,15 @@ async def process_one(
 
         # A recovered task owns a different lease. A late worker cannot overwrite its result.
         async with session.begin():
-            await session.execute(
+            incident_id = await session.scalar(
                 update(Investigation)
                 .where(Investigation.id == investigation_id, Investigation.lease_until == lease_until)
                 .values(
                     status=Status.FAILED if error else Status.COMPLETED, finished_at=func.now(),
                     lease_until=None, error_message=error, result=result,
                 )
+                .returning(Investigation.incident_id)
             )
+            if incident_id is not None:
+                kind = NotificationKind.INVESTIGATION_FAILED if error else NotificationKind.INVESTIGATION_COMPLETED
+                session.add(Notification(kind=kind, incident_id=incident_id, investigation_id=investigation_id))

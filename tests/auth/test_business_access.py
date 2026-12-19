@@ -15,6 +15,7 @@ from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
 from logwarden.monitoring.models import LogCursor
+from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.services.models import Service
 from logwarden.users.enums import UserRole
 from logwarden.users.models import User
@@ -31,6 +32,9 @@ RULE_ID = uuid4()
 RULES = "/services/{service_id}/detection-rules"
 RULE = {"name": "Timeouts", "status_code": 504, "threshold": 3, "window_seconds": 60}
 ROUTES = [
+    ("GET", "/notifications", Permission.NOTIFICATION_READ, None, 200),
+    ("GET", "/notifications/unread-count", Permission.NOTIFICATION_READ, None, 200),
+    ("PUT", "/notifications/read", Permission.NOTIFICATION_READ, {"ids": [str(uuid4())]}, 204),
     ("GET", RULES, Permission.SERVICE_READ, None, 200),
     ("GET", RULES + "/{rule_id}", Permission.SERVICE_READ, None, 200),
     ("GET", "/services/{service_id}/detections", Permission.SERVICE_READ, None, 200),
@@ -91,7 +95,8 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange, Investigation, Evidence):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+                      Investigation, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
         session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))

@@ -1,9 +1,11 @@
 import json
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr, ValidationError
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.db.database import settings
@@ -18,12 +20,14 @@ from logwarden.main import app
 from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.watcher import poll_logs
+from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.reports.schemas import ReportDraft
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
 from logwarden.workers.runner import process_one
 
 pytestmark = pytest.mark.anyio
+NOTICES = "/api/v1/notifications"
 SERVICES = "/api/v1/services"
 INCIDENTS = "/api/v1/incidents"
 RUNS = "/api/v1/investigations"
@@ -44,7 +48,8 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange, Investigation, Evidence):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+                      Investigation, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
 
     sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
@@ -224,7 +229,8 @@ async def test_monitoring_lifecycle(api, session, tmp_path):
 async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions, tmp_path):
     async with auth_sessions.begin() as session:
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+                      Investigation, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
         prod = Service(**PRODUCTION, is_monitoring_enabled=True)
         stage = Service(**STAGING, is_monitoring_enabled=True)
@@ -362,6 +368,13 @@ async def test_automatic_investigation_keeps_original_trigger_on_reopen(api, wor
     detail = (await api.get(url)).json()
     assert detail["status"] == "completed" and detail["result"]["report"] is None
     assert detail["result"]["errors"] == [{"line_number": 2, "level": "ERROR", "message": "timeout at 0"}]
+    notices = (await api.get(NOTICES)).json()
+    assert [item["kind"] for item in notices] == [
+        "investigation.completed", "incident.reopened", "incident.resolved", "incident.created",
+    ]
+    assert notices[0]["investigation_id"] == run["id"]
+    assert all(item["incident_id"] == incident["id"] for item in notices)
+    assert "timeout at 0" not in json.dumps(notices)
     path.unlink()
     evidence = (await api.get(url + "/evidence")).json()
     assert evidence["matched_count"] == 1 and evidence["lines"][0]["line_number"] == 2
@@ -394,6 +407,10 @@ async def test_automatic_investigation_after_rotation(api, worker_sessions, tmp_
     await process_one(worker_sessions, LogSourceClient(settings))
     run, = (await api.get(RUNS)).json()
     assert run["status"] == "failed" and "changed" in run["error_message"]
+    await process_one(worker_sessions, LogSourceClient(settings))
+    failed, created = (await api.get(NOTICES)).json()
+    assert failed["kind"] == "investigation.failed" and failed["investigation_id"] == run["id"]
+    assert created["kind"] == "incident.created" and run["error_message"] not in json.dumps(failed)
     assert (await api.get(f"{RUNS}/{run['id']}/evidence")).status_code == 404
 
 
@@ -449,5 +466,64 @@ async def test_queue_failure_rolls_back_incident_and_cursor(api, worker_sessions
             with pytest.raises(RuntimeError, match="interrupted"):
                 await watcher.poll_service(session, tmp_path, UUID(prod["id"]))
     assert (await api.get(INCIDENTS)).json() == (await api.get(RUNS)).json() == []
+    assert (await api.get(NOTICES)).json() == []
     await poll_logs(worker_sessions, tmp_path)
     assert len((await api.get(INCIDENTS)).json()) == len((await api.get(RUNS)).json()) == 1
+
+
+async def test_personal_notification_inbox(api, admin_headers):
+    credentials = {"username": "recipient", "password": "ExamplePassword123!"}
+    await create(api, "/api/v1/users", credentials)
+    login = await api.post("/api/v1/auth/login", json=credentials)
+    viewer = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    count = NOTICES + "/unread-count"
+    mark = NOTICES + "/read"
+    assert (await api.get(count)).json() == {"count": 0}
+    incident = await create(api, INCIDENTS, {**INCIDENT, "service_name": "payments"})
+    url = f"{INCIDENTS}/{incident['id']}"
+    for _ in range(2):
+        assert (await api.patch(url + "/status", json={"status": "acknowledged"})).status_code == 200
+    response = await api.get(NOTICES, headers=viewer)
+    assert response.headers["cache-control"] == "no-store"
+    accepted, created = response.json()
+    assert accepted["kind"] == "incident.acknowledged" and created["kind"] == "incident.created"
+    assert created["service_name"] == "payments" and created["error_code"] == 500
+    assert created["investigation_id"] is None and created["read_at"] is None
+    assert set(created) == {
+        "id", "kind", "created_at", "read_at", "incident_id", "investigation_id", "service_name", "error_code",
+    }
+    assert (await api.get(NOTICES, params={"limit": 1, "offset": 1})).json() == [created]
+    ids = {"ids": [created["id"], created["id"], str(uuid4())]}
+    assert (await api.put(mark, json=ids, headers=viewer)).status_code == 204
+    read_at = (await api.get(NOTICES, headers=viewer)).json()[1]["read_at"]
+    assert read_at
+    assert (await api.put(mark, json=ids, headers=viewer)).status_code == 204
+    assert (await api.get(NOTICES, headers=viewer)).json()[1]["read_at"] == read_at
+    unread = await api.get(NOTICES, headers=viewer, params={"unread_only": True})
+    assert unread.json() == [accepted]
+    assert (await api.get(count, headers=viewer)).json() == {"count": 1}
+    assert (await api.get(count, headers=admin_headers)).json() == {"count": 2}
+    assert (await api.put(mark, json={"ids": [accepted["id"], created["id"]]})).status_code == 204
+    assert (await api.get(count)).json() == {"count": 0}
+    assert (await api.delete(url)).status_code == 204
+    assert (await api.get(NOTICES, headers=viewer)).json() == []
+    assert (await api.get(count, headers=viewer)).json() == {"count": 0}
+
+
+async def test_notification_input_limits(api):
+    for params in ({"limit": 101}, {"offset": -1}, {"user_id": str(uuid4())}):
+        assert (await api.get(NOTICES, params=params)).status_code == 422
+    for data in ({"ids": []}, {"ids": [str(uuid4())] * 101}, {"ids": [str(uuid4())], "user_id": str(uuid4())}):
+        assert (await api.put(NOTICES + "/read", json=data)).status_code == 422
+
+
+async def test_notifications_before_signup_are_hidden(api, user, session):
+    await create(api, INCIDENTS, {**INCIDENT, "service_name": "payments"})
+    event, = (await api.get(NOTICES)).json()
+    async with session.begin():
+        await session.execute(update(Notification).values(created_at=user.created_at - timedelta(seconds=1)))
+    assert (await api.get(NOTICES)).json() == []
+    assert (await api.get(NOTICES + "/unread-count")).json() == {"count": 0}
+    assert (await api.put(NOTICES + "/read", json={"ids": [event["id"]]})).status_code == 204
+    async with session.begin():
+        assert await session.get(NotificationRead, (UUID(event["id"]), user.id)) is None

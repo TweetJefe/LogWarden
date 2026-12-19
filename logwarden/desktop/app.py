@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from logwarden.auth.permissions import Permission
 from logwarden.desktop.api import PAGE_SIZE, AccessDenied, ApiError, DesktopApi, SessionExpired
 from logwarden.desktop.management import Management
+from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
@@ -44,6 +45,7 @@ class Desktop:
                  font=(self.family, 15, "bold")).pack(side="left")
         self.server = ttk.Button(header, text="Вход", command=self.logout, state="disabled")
         self.server.pack(side="right")
+        self.notifications = NotificationCenter(self, header)
         self.content = ttk.Frame(root, padding=(24, 16))
         ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=660,
                   style="Muted.TLabel").pack(side="bottom", fill="x")
@@ -52,6 +54,7 @@ class Desktop:
         self.connection()
 
     def close(self):
+        self.notifications.stop()
         self.page += 1
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
@@ -143,6 +146,7 @@ class Desktop:
         if self.api is None:
             return
         api = self.api
+        self.notifications.stop()
         self.screen("Выход из LogWarden")
         self.server.configure(state="disabled")
 
@@ -156,6 +160,7 @@ class Desktop:
         self.request(disconnect, self.connection)
 
     def connection(self, message=""):
+        self.notifications.stop()
         self.api = None
         self.server.configure(text="Вход", state="disabled")
         self.screen("Вход в LogWarden")
@@ -194,6 +199,7 @@ class Desktop:
 
             def connected(profile):
                 self.api = candidate
+                self.notifications.start()
                 self.show_profile(profile)
                 self.incident_offset = 0
                 self.incidents()
@@ -269,8 +275,8 @@ class Desktop:
 
         self.button("Создать инцидент", save, primary=True)
 
-    def incident(self, incident, offset=0):
-        self.screen(incident.service_name, self.incidents)
+    def incident(self, incident, offset=0, *, parent=None):
+        self.screen(incident.service_name, parent or self.incidents)
         label = f"HTTP {incident.error_code}" if incident.error_code is not None else "Без HTTP-кода"
         ttk.Label(self.content, text=f"{label}   ·   {local_time(incident.created_at)}",
                   style="Muted.TLabel").pack(anchor="w")
@@ -280,7 +286,7 @@ class Desktop:
         description.configure(state="disabled")
         description.pack(fill="x", pady=(4, 10))
         ttk.Label(self.content, text="Расследования", style="Heading.TLabel").pack(anchor="w")
-        back = partial(self.incident, incident, offset)
+        back = partial(self.incident, incident, offset, parent=parent)
         bar = ttk.Frame(self.content)
         bar.pack(fill="x", pady=(8, 0))
         if self.api.allows(Permission.INVESTIGATION_CREATE):
@@ -295,7 +301,7 @@ class Desktop:
             can_open = self.api.allows(Permission.INVESTIGATION_READ)
             action = table(self.content, [("Создано", 145), ("Статус", 160), ("Провайдер", 120), ("Модель", 250)],
                            rows, (lambda n: self.run(items[n].id, back)) if can_open else None)
-            self.pager(items, offset, partial(self.incident, incident), action if can_open else None)
+            self.pager(items, offset, partial(self.incident, incident, parent=parent), action if can_open else None)
 
         self.request(partial(self.api.runs, incident.id, offset), loaded)
 

@@ -156,12 +156,8 @@ def descendants(parent):
 
 
 @pytest.fixture
-def window(client, monkeypatch):
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(str(exc))
-    root.withdraw()
+def window(client, monkeypatch, desktop_root):
+    root = desktop_root
     errors = []
     root.report_callback_exception = lambda _, error, tb: errors.append(error)
     ui = Desktop(root)
@@ -239,3 +235,78 @@ def test_viewer_navigation_and_current_session(window, client):
     click("Завершить выбранную")
     assert ui.api is None
     assert "Войти" in {button.cget("text") for button in controls()}
+
+
+@pytest.mark.parametrize("role", ["viewer", "engineer"])
+def test_notification_center_respects_role_and_read_state(window, client, role):
+    ui, controls, click = window
+    api, _, owner = client
+    owner["role"] = role
+    incident_id, run_id = str(uuid4()), str(uuid4())
+    events = [
+        {"id": str(uuid4()), "kind": kind, "incident_id": incident_id, "investigation_id": target,
+         "service_name": "payments", "error_code": 500, "created_at": NOW, "read_at": None}
+        for kind, target in [("investigation.completed", run_id), ("incident.created", None)]
+    ]
+    paths = []
+
+    def serve(request):
+        path = request.url.path.removeprefix("/prefix/api/v1/")
+        paths.append(path)
+        assert request.headers["authorization"] == "Bearer a"
+        unread = [row for row in events if row["read_at"] is None]
+        if path == "auth/me":
+            return httpx.Response(200, json=owner)
+        if path == "notifications/unread-count":
+            return httpx.Response(200, json={"count": len(unread)})
+        if path == "notifications":
+            assert request.url.params["limit"] == str(PAGE_SIZE + 1)
+            return httpx.Response(200, json=unread if request.url.params["unread_only"] == "true" else events)
+        if path == "notifications/read":
+            assert request.method == "PUT"
+            for row in events:
+                if row["id"] in json.loads(request.content)["ids"]:
+                    row["read_at"] = NOW
+            return httpx.Response(204)
+        if path == f"incidents/{incident_id}":
+            return httpx.Response(200, json={
+                "id": incident_id, "service_name": "payments", "error_code": 500,
+                "description": "Timeout", "created_at": NOW, "updated_at": NOW,
+            })
+        if path == "investigations":
+            return httpx.Response(200, json=[])
+        if path == f"investigations/{run_id}":
+            return httpx.Response(200, json={
+                "id": run_id, "incident_id": incident_id, "status": "completed", "created_at": NOW,
+                "queued_at": NOW, "started_at": NOW, "finished_at": NOW, "model_provider": "local",
+                "model_name": "log-errors", "error_message": None, "result": {"analyzed_lines": 1, "errors": []},
+            })
+        pytest.fail(f"Unexpected request {path}")
+
+    def wait_count(label):
+        deadline = time.monotonic() + 3
+        while ui.notifications.button.cget("text") != label and time.monotonic() < deadline:
+            ui.root.update()
+            time.sleep(0.01)
+        assert ui.notifications.button.cget("text") == label
+
+    api.transport = httpx.MockTransport(serve)
+    ui.notifications.start()
+    wait_count("Уведомления · 2")
+    ui.notifications.button.invoke()
+    click()
+    click("Только непрочитанные")
+    assert len(controls(ttk.Treeview)[0].get_children()) == 2
+    click("Открыть")
+    assert (f"investigations/{run_id}" in paths) == (role == "engineer")
+    assert (f"incidents/{incident_id}" in paths) == (role == "viewer")
+    wait_count("Уведомления · 1")
+    click("‹  Назад")
+    assert len(controls(ttk.Treeview)[0].get_children()) == 1
+    click("Прочитать страницу")
+    wait_count("Уведомления")
+    assert not controls(ttk.Treeview)
+    click("Показать все")
+    assert len(controls(ttk.Treeview)[0].get_children()) == 2
+    ui.connection()
+    assert ui.notifications.timer is None and not ui.notifications.button.winfo_manager()

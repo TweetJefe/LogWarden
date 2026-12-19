@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import os
 import sys
 from collections.abc import AsyncIterator
@@ -44,3 +45,16 @@ async def session() -> AsyncIterator[AsyncSession]:
                 yield session
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+def desktop_root():
+    import tkinter as tk
+
+    gc.collect()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    root.withdraw()
+    return root

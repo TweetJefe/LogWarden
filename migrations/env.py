@@ -11,6 +11,7 @@ from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 from logwarden.logs.models import LogArtifact
 from logwarden.monitoring.models import LogCursor
+from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.services.models import Service
 from logwarden.users.models import User
 

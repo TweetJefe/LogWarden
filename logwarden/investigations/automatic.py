@@ -14,7 +14,6 @@ async def queue_automatic_investigations(
     if not service.auto_investigation or not incidents:
         return
 
-    await session.flush()
     model = service.auto_openrouter_model
     queued_at = datetime.now(UTC)
     session.add_all(

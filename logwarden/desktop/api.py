@@ -11,6 +11,7 @@ from logwarden.auth.schemas import PasswordChange, SessionResponse, TokenRespons
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
+from logwarden.notifications.schemas import MarkRead, NotificationResponse, UnreadCount
 from logwarden.users.enums import UserRole
 from logwarden.users.schemas import UserCreate, UserResponse, UserUpdate
 
@@ -163,6 +164,20 @@ class DesktopApi:
                     self._authorized("POST", "auth/logout", None)
             finally:
                 self._clear()
+
+    def notifications(self, offset: int, unread_only: bool = False) -> list[NotificationResponse]:
+        params = {"offset": offset, "limit": PAGE_SIZE + 1, "unread_only": unread_only}
+        return self.request("GET", "notifications", list[NotificationResponse], params=params)
+
+    def unread_count(self) -> int:
+        return self.request("GET", "notifications/unread-count", UnreadCount).count
+
+    def mark_read(self, ids: list[UUID]) -> None:
+        body = MarkRead(ids=ids).model_dump(mode="json")
+        self.request("PUT", "notifications/read", None, json=body)
+
+    def incident(self, incident_id: UUID) -> IncidentResponse:
+        return self.request("GET", f"incidents/{incident_id}", IncidentResponse)
 
     def incidents(self, offset: int):
         return self.request("GET", "incidents", list[IncidentResponse],
