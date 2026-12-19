@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import RowMapping, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.detection.models import Detection, DetectionRule
@@ -27,11 +27,37 @@ class RuleRepository:
         )
         return list(await self.session.scalars(statement))
 
-    async def history(self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None) -> list[Detection]:
+    async def history(
+        self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None, group_id: UUID | None,
+    ) -> list[Detection]:
         statement = select(Detection).where(Detection.service_id == service_id)
         if rule_id is not None:
             statement = statement.where(Detection.rule_id == rule_id)
+        if group_id is not None:
+            statement = statement.where(Detection.group_id == group_id)
         return list(await self.session.scalars(statement.order_by(Detection.id.desc()).limit(limit).offset(offset)))
+
+    async def groups(
+        self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None,
+    ) -> list[RowMapping]:
+        statement = select(
+            Detection,
+            func.min(Detection.triggered_at).over(partition_by=Detection.group_id).label("first_seen_at"),
+            func.count().over(partition_by=Detection.group_id).label("occurrence_count"),
+            func.row_number().over(
+                partition_by=Detection.group_id, order_by=(Detection.triggered_at.desc(), Detection.id.desc()),
+            ).label("position"),
+        ).where(Detection.service_id == service_id)
+        if rule_id is not None:
+            statement = statement.where(Detection.rule_id == rule_id)
+        ranked = statement.subquery()
+        page = (
+            select(ranked, ranked.c.triggered_at.label("last_seen_at"))
+            .where(ranked.c.position == 1)
+            .order_by(ranked.c.triggered_at.desc(), ranked.c.id.desc())
+            .limit(limit).offset(offset)
+        )
+        return list((await self.session.execute(page)).mappings())
 
     async def save(self, rule: DetectionRule) -> None:
         self.session.add(rule)

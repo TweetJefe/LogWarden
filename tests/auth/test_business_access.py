@@ -34,6 +34,7 @@ ROUTES = [
     ("GET", RULES, Permission.SERVICE_READ, None, 200),
     ("GET", RULES + "/{rule_id}", Permission.SERVICE_READ, None, 200),
     ("GET", "/services/{service_id}/detections", Permission.SERVICE_READ, None, 200),
+    ("GET", "/services/{service_id}/detection-groups", Permission.SERVICE_READ, None, 200),
     ("POST", RULES, Permission.SERVICE_MANAGE, RULE, 201),
     ("PATCH", RULES + "/{rule_id}", Permission.SERVICE_MANAGE, {"is_enabled": False}, 200),
     ("DELETE", RULES + "/{rule_id}", Permission.SERVICE_MANAGE, None, 204),

@@ -7,7 +7,13 @@ from sqlalchemy.exc import IntegrityError
 from logwarden.detection.exceptions import MissingRuleFilterError, RuleNotFoundError
 from logwarden.detection.models import DetectionRule
 from logwarden.detection.repository import RuleRepository
-from logwarden.detection.schemas import DetectionResponse, RuleCreate, RuleResponse, RuleUpdate
+from logwarden.detection.schemas import (
+    DetectionGroupResponse,
+    DetectionResponse,
+    RuleCreate,
+    RuleResponse,
+    RuleUpdate,
+)
 from logwarden.services.exceptions import ServiceConflictError, ServiceNotFoundError
 from logwarden.services.repository import ServiceRepository
 
@@ -58,8 +64,11 @@ class RuleService:
             changes = {key: value for key, value in changes.items() if getattr(rule, key) != value}
             if changes.get("level", rule.level) is None and changes.get("status_code", rule.status_code) is None:
                 raise MissingRuleFilterError()
-            if changes.keys() - {"name"}:
+            if changes.keys() - {"name", "dedup_window_seconds"}:
                 rule.matched_at = []
+            if changes.keys() - {"name"}:
+                rule.last_group_id = None
+                rule.last_triggered_at = None
             if changes:
                 for key, value in changes.items():
                     setattr(rule, key, value)
@@ -72,8 +81,15 @@ class RuleService:
             await self.repository.delete(await self._get(service_id, rule_id))
 
     async def history(
-        self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None,
+        self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None, group_id: UUID | None,
     ) -> list[DetectionResponse]:
         async with self._transaction(service_id):
-            events = await self.repository.history(service_id, limit, offset, rule_id)
+            events = await self.repository.history(service_id, limit, offset, rule_id, group_id)
             return [DetectionResponse.model_validate(event) for event in events]
+
+    async def groups(
+        self, service_id: UUID, limit: int, offset: int, rule_id: UUID | None,
+    ) -> list[DetectionGroupResponse]:
+        async with self._transaction(service_id):
+            groups = await self.repository.groups(service_id, limit, offset, rule_id)
+            return [DetectionGroupResponse.model_validate(group) for group in groups]

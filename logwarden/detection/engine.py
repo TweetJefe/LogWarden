@@ -1,7 +1,7 @@
 from bisect import insort
 from collections import deque
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,18 @@ from logwarden.detection.repository import RuleRepository
 from logwarden.logs.schemas import LogEntry
 
 MAX_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def assign_group(rule: DetectionRule, triggered_at: datetime) -> UUID:
+    previous = rule.last_triggered_at
+    if previous is not None and rule.last_group_id is not None:
+        gap = triggered_at - previous.astimezone(UTC)
+        if timedelta(0) <= gap < timedelta(seconds=rule.dedup_window_seconds):
+            rule.last_triggered_at = triggered_at
+            return rule.last_group_id
+    rule.last_group_id = uuid4()
+    rule.last_triggered_at = triggered_at
+    return rule.last_group_id
 
 
 def evaluate(rule: DetectionRule, entries: list[LogEntry], now: datetime) -> list[Detection]:
@@ -53,6 +65,8 @@ def evaluate(rule: DetectionRule, entries: list[LogEntry], now: datetime) -> lis
             detections.append(Detection(
                 service_id=rule.service_id,
                 rule_id=rule.id,
+                group_id=assign_group(rule, end),
+                dedup_window_seconds=rule.dedup_window_seconds,
                 rule_name=rule.name,
                 level=rule.level,
                 status_code=rule.status_code,

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -54,7 +55,8 @@ async def test_rules_are_scoped_and_validated(api):
     created = await api.post(rules, json=RULE)
     assert created.status_code == 201
     rule = created.json()
-    assert "matched_at" not in rule
+    assert rule["dedup_window_seconds"] == 300
+    assert not {"matched_at", "last_group_id", "last_triggered_at"} & rule.keys()
     assert (await api.post(rules, json=RULE)).status_code == 409
     assert (await api.post(other, json=RULE)).status_code == 201
     assert (await api.get(other + "/" + rule["id"])).status_code == 404
@@ -62,6 +64,8 @@ async def test_rules_are_scoped_and_validated(api):
     url = rules + "/" + rule["id"]
     for change in [
         {}, {"level": "FATAL"}, {"threshold": 0}, {"window_seconds": 86401}, {"status_code": 300},
+        {"dedup_window_seconds": -1}, {"dedup_window_seconds": 86401},
+        {"dedup_window_seconds": None}, {"dedup_window_seconds": True},
         {"threshold": True}, {"name": None}, {"is_enabled": "false"}, {"status_code": None}, {"bad": 1},
     ]:
         assert (await api.patch(url, json=change)).status_code == 422
@@ -162,6 +166,110 @@ async def test_detection_and_cursor_rollback_together(api, sessions, tmp_path, m
             with pytest.raises(RuntimeError, match="interrupted"):
                 await watcher.poll_service(session, tmp_path, UUID(service.split("/")[-1]))
     assert (await api.get(service + "/monitoring")).json()["byte_offset"] == 0
+    assert (await api.get(service + "/detection-groups")).json() == []
+    async with sessions() as check:
+        rule_id = (await api.get(service + "/detection-rules")).json()[0]["id"]
+        stored = await check.get(DetectionRule, UUID(rule_id))
+        assert stored.last_group_id is None and stored.last_triggered_at is None
     assert (await api.get(service + "/detections")).json() == []
     await watcher.poll_logs(sessions, tmp_path)
     assert len((await api.get(service + "/detections")).json()) == 1
+
+
+async def test_groups_across_polls_preserve_history_and_support_pagination(api, sessions, tmp_path):
+    service = await register(api)
+    rules = service + "/detection-rules"
+    groups = service + "/detection-groups"
+    history = service + "/detections"
+    payload = {**RULE, "threshold": 1, "window_seconds": 2, "dedup_window_seconds": 10}
+    rule = (await api.post(rules, json=payload)).json()
+    url = rules + "/" + rule["id"]
+    path = tmp_path / "production.jsonl"
+    path.touch()
+    await watcher.poll_logs(sessions, tmp_path)
+    append(path, 0)
+    await watcher.poll_logs(sessions, tmp_path)
+    original, = (await api.get(groups)).json()
+    assert original["occurrence_count"] == 1
+    assert (await api.patch(url, json={"name": "Renamed"})).status_code == 200
+    for second in (5, 14, 24):
+        append(path, second)
+    await watcher.poll_logs(sessions, tmp_path)
+    await watcher.poll_logs(sessions, tmp_path)
+
+    latest, earlier = (await api.get(groups)).json()
+    assert latest["group_id"] != earlier["group_id"] == original["group_id"]
+    assert latest["occurrence_count"] == 1
+    assert earlier["occurrence_count"] == 3
+    assert earlier["rule_name"] == "Renamed" and earlier["dedup_window_seconds"] == 10
+    duration = datetime.fromisoformat(earlier["last_seen_at"]) - datetime.fromisoformat(earlier["first_seen_at"])
+    assert duration == timedelta(seconds=14)
+    assert (await api.get(groups, params={"limit": 1, "offset": 1})).json() == [earlier]
+    assert (await api.get(groups, params={"rule_id": str(uuid4())})).json() == []
+    assert (await api.get(groups, params={"limit": 0})).status_code == 422
+    assert (await api.get(f"{SERVICES}/{uuid4()}/detection-groups")).status_code == 404
+    assert len((await api.get(history)).json()) == 4
+    params = {"group_id": original["group_id"]}
+    members = (await api.get(history, params=params)).json()
+    assert [member["rule_name"] for member in members] == ["Renamed", "Renamed", RULE["name"]]
+    assert (await api.get(history, params={**params, "rule_id": str(uuid4())})).json() == []
+
+    assert (await api.delete(url)).status_code == 204
+    saved = (await api.get(groups)).json()
+    assert saved == [{**item, "rule_id": None} for item in (latest, earlier)]
+    assert len((await api.get(history, params=params)).json()) == 3
+
+
+async def test_groups_never_merge_rules_or_environments(api, sessions, tmp_path):
+    prod, stage = await register(api), await register(api, "staging")
+    payload = {**RULE, "threshold": 1, "window_seconds": 1}
+    for service in (prod, stage):
+        assert (await api.post(service + "/detection-rules", json=payload)).status_code == 201
+    level_rule = {"name": "Errors", "threshold": 1, "level": "ERROR", "window_seconds": 1}
+    assert (await api.post(prod + "/detection-rules", json=level_rule)).status_code == 201
+    paths = [tmp_path / "production.jsonl", tmp_path / "staging.jsonl"]
+    for path in paths:
+        path.touch()
+    await watcher.poll_logs(sessions, tmp_path)
+    for path in paths:
+        append(path, 0)
+        append(path, 5)
+    await watcher.poll_logs(sessions, tmp_path)
+    first, second = (await api.get(prod + "/detection-groups")).json()
+    third, = (await api.get(stage + "/detection-groups")).json()
+    assert len({group["group_id"] for group in (first, second, third)}) == 3
+    assert all(group["occurrence_count"] == 2 for group in (first, second, third))
+    filtered = await api.get(prod + "/detection-groups", params={"rule_id": second["rule_id"]})
+    assert filtered.json() == [second]
+    assert (await api.get(stage + "/detections", params={"group_id": first["group_id"]})).json() == []
+
+
+async def test_dedup_changes_keep_threshold_progress_and_reset_group(api, sessions, tmp_path):
+    service = await register(api)
+    rules = service + "/detection-rules"
+    groups = service + "/detection-groups"
+    rule = (await api.post(rules, json={**RULE, "window_seconds": 2})).json()
+    url = rules + "/" + rule["id"]
+    path = tmp_path / "production.jsonl"
+    path.touch()
+    await watcher.poll_logs(sessions, tmp_path)
+    for second in (0, 1, 5):
+        append(path, second)
+    await watcher.poll_logs(sessions, tmp_path)
+    old, = (await api.get(groups)).json()
+    assert (await api.patch(url, json={"dedup_window_seconds": 20})).status_code == 200
+    append(path, 6)
+    await watcher.poll_logs(sessions, tmp_path)
+    changed, unchanged = (await api.get(groups)).json()
+    assert unchanged == old and changed["dedup_window_seconds"] == 20
+    assert (await api.patch(url, json={"threshold": 1})).status_code == 200
+    append(path, 9)
+    await watcher.poll_logs(sessions, tmp_path)
+    for enabled in (False, True):
+        assert (await api.patch(service, json={"is_monitoring_enabled": enabled})).status_code == 200
+    await watcher.poll_logs(sessions, tmp_path)
+    append(path, 12)
+    await watcher.poll_logs(sessions, tmp_path)
+    result = (await api.get(groups)).json()
+    assert len(result) == 4
+    assert all(item["occurrence_count"] == 1 for item in result)

@@ -31,7 +31,9 @@ class ServiceRepository:
     async def reset_cursor(self, service_id: UUID) -> None:
         await self.session.execute(delete(LogCursor).where(LogCursor.service_id == service_id))
         await self.session.execute(
-            update(DetectionRule).where(DetectionRule.service_id == service_id).values(matched_at=[]),
+            update(DetectionRule)
+            .where(DetectionRule.service_id == service_id)
+            .values(matched_at=[], last_group_id=None, last_triggered_at=None),
         )
 
     async def has_incidents(self, service_id: UUID) -> bool:

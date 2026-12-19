@@ -16,7 +16,8 @@ NOW = START + timedelta(days=1)
 def rule(**overrides):
     data = {
         "id": uuid4(), "service_id": uuid4(), "name": "Server errors", "status_code": 500,
-        "threshold": 2, "window_seconds": 60, "is_enabled": True, "matched_at": [],
+        "threshold": 2, "window_seconds": 60, "dedup_window_seconds": 300,
+        "is_enabled": True, "matched_at": [],
     }
     return DetectionRule(**{**data, **overrides})
 
@@ -80,3 +81,26 @@ def test_late_match_across_clock_change(month, day):
     event, = evaluate(current, [record], last)
     assert event.triggered_at == last
     assert current.matched_at == [first, late, last]
+
+
+def test_dedup_window_rolls_forward_per_crossing_and_excludes_boundary():
+    current = rule(threshold=1, window_seconds=1, dedup_window_seconds=300)
+    first, second = evaluate(current, [entry(0), entry(299)], NOW)
+    third, fourth = evaluate(current, [entry(598), entry(898)], NOW)
+    assert first.group_id == second.group_id == third.group_id
+    assert fourth.group_id != third.group_id
+    assert current.last_group_id == fourth.group_id
+    assert current.last_triggered_at == fourth.triggered_at
+
+
+def test_zero_dedup_window_keeps_separate_crossings():
+    current = rule(threshold=1, window_seconds=2, dedup_window_seconds=0)
+    first, second = evaluate(current, [entry(0), entry(1), entry(3)], NOW)
+    assert first.group_id != second.group_id
+    assert first.dedup_window_seconds == second.dedup_window_seconds == 0
+
+
+def test_matching_lines_without_another_crossing_do_not_extend_group():
+    current = rule(threshold=1, window_seconds=5, dedup_window_seconds=10)
+    first, second = evaluate(current, [entry(0), entry(4), entry(8), entry(13)], NOW)
+    assert first.group_id != second.group_id

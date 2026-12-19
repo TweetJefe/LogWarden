@@ -10,6 +10,7 @@ RuleName = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-
 ErrorStatus = Annotated[int, Field(strict=True, ge=400, le=599)]
 Threshold = Annotated[int, Field(strict=True, ge=1, le=10000)]
 Window = Annotated[int, Field(strict=True, ge=1, le=86400)]
+DedupWindow = Annotated[int, Field(strict=True, ge=0, le=86400)]
 
 
 class RuleCreate(BaseModel):
@@ -20,6 +21,7 @@ class RuleCreate(BaseModel):
     status_code: ErrorStatus | None = None
     threshold: Threshold
     window_seconds: Window
+    dedup_window_seconds: DedupWindow = 300
     is_enabled: StrictBool = True
 
     @model_validator(mode="after")
@@ -37,6 +39,7 @@ class RuleUpdate(BaseModel):
     status_code: ErrorStatus | None = None
     threshold: Threshold | None = None
     window_seconds: Window | None = None
+    dedup_window_seconds: DedupWindow | None = None
     is_enabled: StrictBool | None = None
 
     @model_validator(mode="after")
@@ -56,10 +59,11 @@ class RuleResponse(RuleCreate):
     updated_at: datetime
 
 
-class DetectionResponse(BaseModel):
+class DetectionSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: UUID
+    group_id: UUID
+    dedup_window_seconds: int
     service_id: UUID
     rule_id: UUID | None
     rule_name: str
@@ -67,5 +71,15 @@ class DetectionResponse(BaseModel):
     status_code: int | None
     threshold: int
     window_seconds: int
+
+
+class DetectionResponse(DetectionSummary):
+    id: UUID
     triggered_at: datetime
     created_at: datetime
+
+
+class DetectionGroupResponse(DetectionSummary):
+    first_seen_at: datetime
+    last_seen_at: datetime
+    occurrence_count: int
