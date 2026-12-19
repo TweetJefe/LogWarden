@@ -5,12 +5,14 @@ from uuid import UUID
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
+from logwarden.audit.schemas import AuditEventResponse, AuditFilters
 from logwarden.auth.permissions import ROLE_PERMISSIONS, Permission
-from logwarden.auth.schemas import TokenResponse
+from logwarden.auth.schemas import PasswordChange, SessionResponse, TokenResponse
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
-from logwarden.users.schemas import UserResponse
+from logwarden.users.enums import UserRole
+from logwarden.users.schemas import UserCreate, UserResponse, UserUpdate
 
 API_PREFIX = "/api/v1"
 PAGE_SIZE = 25
@@ -21,6 +23,10 @@ class ApiError(Exception):
 
 
 class SessionExpired(ApiError):
+    pass
+
+
+class AccessDenied(ApiError):
     pass
 
 
@@ -50,7 +56,12 @@ class DesktopApi:
     @staticmethod
     def _parse(response, schema):
         if response.status_code == 403:
-            raise ApiError("Недостаточно прав для этого действия.")
+            raise AccessDenied("Недостаточно прав для этого действия.")
+        if response.status_code == 429:
+            wait = response.headers.get("Retry-After", "")
+            if wait.isdecimal() and len(wait) <= 5:
+                raise ApiError(f"Слишком много попыток. Повторите через {wait} с.")
+            raise ApiError("Слишком много попыток. Попробуйте позже.")
         if not response.is_success:
             detail = response.reason_phrase
             try:
@@ -59,7 +70,15 @@ class DesktopApi:
                     detail = payload["detail"][:400]
             except ValueError:
                 pass
-            raise ApiError(f"HTTP {response.status_code} · {detail}")
+            messages = {
+                "Username is already in use": "Это имя пользователя уже занято.",
+                "At least one active administrator is required": "Нужен хотя бы один активный администратор.",
+                "User not found": "Пользователь не найден.",
+                "Active session not found": "Сессия уже завершена. Обновите список.",
+                "Invalid password change request": "Проверьте текущий и новый пароли.",
+                "Invalid user request": "Проверьте данные пользователя.",
+            }
+            raise ApiError(messages.get(detail, f"HTTP {response.status_code} · {detail}"))
         if schema is None:
             return None
         try:
@@ -85,11 +104,6 @@ class DesktopApi:
             response = self._send("POST", "auth/login", json={"username": username, "password": password})
             if response.status_code == 401:
                 raise ApiError("Неверное имя пользователя или пароль.")
-            if response.status_code == 429:
-                wait = response.headers.get("Retry-After", "")
-                if wait.isdecimal() and len(wait) <= 5:
-                    raise ApiError(f"Слишком много попыток входа. Повторите через {wait} с.")
-                raise ApiError("Слишком много попыток входа. Попробуйте позже.")
             if response.status_code == 422:
                 raise ApiError("Проверьте формат имени пользователя и пароля.")
             self._tokens = self._parse(response, TokenResponse)
@@ -120,6 +134,13 @@ class DesktopApi:
             response = self._send(method, path, headers=headers, **kwargs)
             if response.status_code != 401:
                 return self._parse(response, schema)
+            if method == "PATCH" and path.endswith("/password"):
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = None
+                if isinstance(detail, dict) and detail.get("detail") == "Invalid username or password":
+                    raise ApiError("Неверный текущий пароль.")
             if attempt:
                 break
             refresh = self._tokens.refresh_token
@@ -165,3 +186,76 @@ class DesktopApi:
 
     def evidence(self, run_id: UUID):
         return self.request("GET", f"investigations/{run_id}/evidence", EvidenceResponse)
+
+    def users(self, offset: int, search: str = "", role: UserRole | None = None, is_active: bool | None = None):
+        params = {"offset": offset, "limit": PAGE_SIZE + 1}
+        if search:
+            params["search"] = search
+        if role is not None:
+            params["role"] = role.value
+        if is_active is not None:
+            params["is_active"] = is_active
+        return self.request("GET", "users", list[UserResponse], params=params)
+
+    def user(self, user_id: UUID) -> UserResponse:
+        return self.request("GET", f"users/{user_id}", UserResponse)
+
+    def create_user(self, data: UserCreate) -> UserResponse:
+        body = {"username": data.username, "password": data.password.get_secret_value()}
+        return self.request("POST", "users", UserResponse, json=body)
+
+    def _update_user(self, user_id: UUID, suffix: str, data: dict) -> UserResponse:
+        with self._lock:
+            user = self._authorized("PATCH", f"users/{user_id}{suffix}", UserResponse, json=data)
+            if self.profile.id == user.id:
+                if user.is_active:
+                    self.profile = user
+                else:
+                    self._clear()
+            return user
+
+    def rename_user(self, user_id: UUID, data: UserUpdate) -> UserResponse:
+        return self._update_user(user_id, "", data.model_dump())
+
+    def change_role(self, user_id: UUID, role: UserRole) -> UserResponse:
+        return self._update_user(user_id, "/role", {"role": role.value})
+
+    def change_status(self, user_id: UUID, is_active: bool) -> UserResponse:
+        return self._update_user(user_id, "/status", {"is_active": is_active})
+
+    def change_password(self, data: PasswordChange, user_id: UUID | None = None) -> None:
+        path = "auth/me/password" if user_id is None else f"users/{user_id}/password"
+        body = {
+            "current_password": data.current_password.get_secret_value(),
+            "new_password": data.new_password.get_secret_value(),
+        }
+        with self._lock:
+            self._authorized("PATCH", path, None, json=body)
+            if user_id is None:
+                self._clear()
+
+    @staticmethod
+    def _session_path(user_id: UUID | None) -> str:
+        return "auth/me/sessions" if user_id is None else f"users/{user_id}/sessions"
+
+    def sessions(self, offset: int, user_id: UUID | None = None) -> list[SessionResponse]:
+        return self.request(
+            "GET", self._session_path(user_id), list[SessionResponse],
+            params={"offset": offset, "limit": PAGE_SIZE + 1},
+        )
+
+    def revoke_session(self, session: SessionResponse, user_id: UUID | None = None) -> None:
+        with self._lock:
+            self._authorized("DELETE", f"{self._session_path(user_id)}/{session.id}", None)
+            if session.is_current:
+                self._clear()
+
+    def revoke_all_sessions(self, user_id: UUID | None = None) -> None:
+        with self._lock:
+            self._authorized("DELETE", self._session_path(user_id), None)
+            if user_id is None or user_id == self.profile.id:
+                self._clear()
+
+    def audit_events(self, filters: AuditFilters) -> list[AuditEventResponse]:
+        params = filters.model_dump(mode="json", exclude_none=True)
+        return self.request("GET", "audit-logs", list[AuditEventResponse], params=params)

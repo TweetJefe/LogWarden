@@ -7,8 +7,9 @@ from tkinter import ttk
 from pydantic import ValidationError
 
 from logwarden.auth.permissions import Permission
-from logwarden.desktop.api import PAGE_SIZE, ApiError, DesktopApi, SessionExpired
-from logwarden.desktop.widgets import INK, PAPER, set_theme, table, text_panel
+from logwarden.desktop.api import PAGE_SIZE, AccessDenied, ApiError, DesktopApi, SessionExpired
+from logwarden.desktop.management import Management
+from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
 
@@ -18,10 +19,6 @@ def run_status(run):
         return "В очереди"
     return {"pending": "Готово к запуску", "running": "Идёт расследование",
             "completed": "Завершено", "failed": "Ошибка", "cancelled": "Отменено"}[run.status]
-
-
-def local_time(value):
-    return value.astimezone().strftime("%d.%m.%Y %H:%M")
 
 
 class Desktop:
@@ -38,6 +35,7 @@ class Desktop:
         self.timer = None
         self.api = None
         self.incident_offset = 0
+        self.management = Management(self)
         self.address = tk.StringVar(value=os.environ.get("LOGWARDEN_API_URL", "http://127.0.0.1:8000"))
         self.notice = tk.StringVar()
         header = tk.Frame(root, bg=INK, padx=22, pady=10)
@@ -47,9 +45,9 @@ class Desktop:
         self.server = ttk.Button(header, text="Вход", command=self.logout, state="disabled")
         self.server.pack(side="right")
         self.content = ttk.Frame(root, padding=(24, 16))
+        ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=660,
+                  style="Muted.TLabel").pack(side="bottom", fill="x")
         self.content.pack(fill="both", expand=True)
-        ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=680,
-                  style="Muted.TLabel").pack(fill="x")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.connection()
 
@@ -58,7 +56,24 @@ class Desktop:
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
-    def screen(self, title, back=None):
+    def navigation(self, section, back):
+        bar = ttk.Frame(self.content)
+        bar.pack(fill="x", pady=(0, 12))
+        pages = [("Инциденты", self.incidents)]
+        if self.api.allows(Permission.USER_READ):
+            pages.append(("Команда", self.management.team))
+        if self.api.allows(Permission.AUDIT_READ):
+            pages.append(("Журнал действий", self.management.audit))
+        pages.append(("Мой профиль", self.management.profile))
+        for label, open_page in pages:
+            style = "Selected.Nav.TButton" if label == section else "Nav.TButton"
+            ttk.Button(bar, text=label, style=style, command=partial(self.refresh_view, open_page)).pack(
+                side="left", padx=(0, 4),
+            )
+        if back:
+            ttk.Button(bar, text="‹  Назад", command=lambda: None if self.busy else back()).pack(side="right")
+
+    def screen(self, title, back=None, *, section="Инциденты"):
         self.page += 1
         self.busy = False
         if self.timer is not None:
@@ -67,7 +82,9 @@ class Desktop:
         for widget in self.content.winfo_children():
             widget.destroy()
         self.notice.set("")
-        if back:
+        if getattr(self.api, "profile", None) is not None:
+            self.navigation(section, back)
+        elif back:
             ttk.Button(self.content, text="‹  Назад", command=back).pack(anchor="w", pady=(0, 7))
         ttk.Label(self.content, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 10))
 
@@ -91,6 +108,12 @@ class Desktop:
             except SessionExpired as exc:
                 self.connection()
                 self.notice.set(str(exc))
+                return
+            except AccessDenied as exc:
+                if work == self.api.refresh_profile:
+                    self.connection(str(exc))
+                else:
+                    self.refresh_view(self.incidents)
                 return
             except ApiError as exc:
                 self.notice.set(str(exc))
@@ -154,6 +177,12 @@ class Desktop:
                 return
             try:
                 candidate = DesktopApi(self.address.get())
+            except AccessDenied as exc:
+                if work == self.api.refresh_profile:
+                    self.connection(str(exc))
+                else:
+                    self.refresh_view(self.incidents)
+                return
             except ApiError as exc:
                 self.notice.set(str(exc))
                 return
@@ -177,7 +206,8 @@ class Desktop:
         self.button("Войти", connect, primary=True)
 
     def show_profile(self, profile):
-        self.server.configure(text=f"{profile.username} · {profile.role.value} · Выйти", state="normal")
+        name = profile.username if len(profile.username) <= 28 else profile.username[:27] + "…"
+        self.server.configure(text=f"{name} · {profile.role.value} · Выйти", state="normal")
 
     def refresh_view(self, redraw):
         def refreshed(profile):
@@ -186,11 +216,11 @@ class Desktop:
 
         self.request(self.api.refresh_profile, refreshed)
 
-    def pager(self, items, offset, navigate, open_selected):
+    def pager(self, items, offset, navigate, open_selected, label="Открыть"):
         bar = ttk.Frame(self.content)
         bar.pack(fill="x")
         if items and open_selected:
-            self.button("Открыть", open_selected, bar, primary=True)
+            self.button(label, open_selected, bar, primary=True)
         if offset:
             self.button("Предыдущие", lambda: navigate(max(0, offset - PAGE_SIZE)), bar)
         if len(items) > PAGE_SIZE:

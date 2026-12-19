@@ -1,0 +1,241 @@
+import json
+import time
+import tkinter as tk
+from datetime import datetime
+from tkinter import ttk
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+
+from logwarden.audit.enums import AuditAction
+from logwarden.audit.schemas import AuditFilters
+from logwarden.auth.permissions import Permission
+from logwarden.auth.schemas import PasswordChange
+from logwarden.desktop.api import PAGE_SIZE, ApiError, DesktopApi, SessionExpired
+from logwarden.desktop.app import Desktop
+from logwarden.desktop.audit_view import date_bound
+from logwarden.users.enums import UserRole
+from logwarden.users.schemas import UserCreate, UserUpdate
+
+NOW = "2026-01-02T03:04:05Z"
+PASSWORD = "ExamplePassword123!"
+NEXT = "NewExamplePassword123!"
+OWNER = {
+    "id": str(uuid4()), "username": "alex", "role": "admin", "is_active": True,
+    "created_at": NOW, "updated_at": NOW, "last_login_at": NOW,
+}
+MEMBER = {**OWNER, "id": str(uuid4()), "username": "member", "role": "viewer"}
+SESSION = {
+    "id": str(uuid4()), "created_at": NOW, "refreshed_at": None,
+    "expires_at": "2027-01-02T03:04:05Z", "is_current": True,
+}
+EVENT = {
+    "id": str(uuid4()), "actor_id": OWNER["id"], "target_user_id": MEMBER["id"],
+    "created_at": NOW, "action": "user.role_changed", "details": {"previous_role": "viewer", "role": "engineer"},
+}
+
+
+@pytest.fixture
+def client():
+    calls = []
+    owner, member = OWNER.copy(), MEMBER.copy()
+
+    def serve(request):
+        assert request.url.path.startswith("/prefix/api/v1/")
+        path = request.url.path.removeprefix("/prefix/api/v1/")
+        body = json.loads(request.content) if request.content else {}
+        calls.append((request.method, path, body, dict(request.url.params)))
+        if path == "auth/login":
+            return httpx.Response(200, json={"access_token": "a", "refresh_token": "b", "expires_in": 600})
+        assert request.headers["authorization"] == "Bearer a"
+        if path == "auth/me":
+            return httpx.Response(200, json=owner)
+        if path == "incidents":
+            return httpx.Response(200, json=[])
+        if path == "users":
+            return httpx.Response(200, json=[member]) if request.method == "GET" else httpx.Response(201, json=member)
+        if path == "audit-logs":
+            return httpx.Response(200, json=[EVENT])
+        if path.endswith("/password"):
+            if body["current_password"] != PASSWORD:
+                return httpx.Response(401, json={"detail": "Invalid username or password"})
+            return httpx.Response(204)
+        if "/sessions" in path:
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            return httpx.Response(200, json=[{**SESSION, "is_current": path.startswith("auth/me")}])
+        if path.startswith("users/"):
+            row = owner if owner["id"] in path else member
+            row.update(body)
+            return httpx.Response(200, json=row)
+        pytest.fail(f"Unexpected request {path}")
+
+    api = DesktopApi("https://server.test/prefix", transport=httpx.MockTransport(serve))
+    api.login("alex", PASSWORD)
+    return api, calls, owner
+
+
+def test_team_api_contract(client):
+    api, calls, _ = client
+    assert api.users(25, "ME", UserRole.VIEWER, False)[0].username == "member"
+    assert calls[-1][3] == {
+        "offset": "25", "limit": str(PAGE_SIZE + 1), "search": "ME", "role": "viewer", "is_active": "false",
+    }
+    member = api.create_user(UserCreate(username="member", password=PASSWORD))
+    assert calls[-1][:3] == ("POST", "users", {"username": "member", "password": PASSWORD})
+    assert api.user(member.id) == member
+    assert api.rename_user(member.id, UserUpdate(username="changed")).username == "changed"
+    assert calls[-1][:3] == ("PATCH", f"users/{member.id}", {"username": "changed"})
+    assert api.change_role(member.id, UserRole.ENGINEER).role == UserRole.ENGINEER
+    assert calls[-1][:3] == ("PATCH", f"users/{member.id}/role", {"role": "engineer"})
+    assert not api.change_status(member.id, False).is_active
+    assert calls[-1][:3] == ("PATCH", f"users/{member.id}/status", {"is_active": False})
+    assert api.profile.is_active
+    api.change_role(api.profile.id, UserRole.VIEWER)
+    assert not api.allows(Permission.USER_READ)
+    api.change_status(api.profile.id, False)
+    assert api.profile is None
+
+
+def test_incorrect_password_does_not_refresh_or_discard_session(client):
+    api, calls, _ = client
+    data = PasswordChange(current_password="wrong", new_password=NEXT)
+    member = UUID(MEMBER["id"])
+    for target in (None, member):
+        with pytest.raises(ApiError, match="Неверный текущий пароль"):
+            api.change_password(data, target)
+    assert not any(path == "auth/refresh" for _, path, *_ in calls)
+    assert api.profile is not None
+    data = PasswordChange(current_password=PASSWORD, new_password=NEXT)
+    api.change_password(data, member)
+    assert calls[-1][:3] == (
+        "PATCH", f"users/{member}/password", {"current_password": PASSWORD, "new_password": NEXT},
+    )
+    assert api.profile is not None
+    api.change_password(data)
+    assert calls[-1][1] == "auth/me/password"
+    assert api.profile is None
+    with pytest.raises(SessionExpired):
+        api.refresh_profile()
+
+
+@pytest.mark.parametrize("all_sessions", [True, False])
+def test_session_ownership_and_local_logout(client, all_sessions):
+    api, calls, _ = client
+    for target in (UUID(MEMBER["id"]), None):
+        session = api.sessions(0, target)[0]
+        path = f"users/{target}/sessions" if target else "auth/me/sessions"
+        assert calls[-1][1] == path
+        if all_sessions:
+            api.revoke_all_sessions(target)
+        else:
+            api.revoke_session(session, target)
+            path += f"/{session.id}"
+        assert calls[-1][:2] == ("DELETE", path)
+        assert (api.profile is None) == (target is None)
+
+
+def test_audit_filters_and_inclusive_local_day(client):
+    api, calls, _ = client
+    start = date_bound("31.12.2026")
+    end = date_bound("31.12.2026", end=True)
+    assert end == datetime(2027, 1, 1).astimezone()
+    filters = AuditFilters(
+        actor_id=OWNER["id"], target_user_id=MEMBER["id"], action=AuditAction.ROLE_CHANGED,
+        created_from=start, created_to=end, offset=25, limit=26,
+    )
+    assert api.audit_events(filters)[0].details.role == UserRole.ENGINEER
+    assert calls[-1][3] == {key: str(value) for key, value in filters.model_dump(mode="json").items()}
+
+
+def descendants(parent):
+    for child in parent.winfo_children():
+        yield child
+        yield from descendants(child)
+
+
+@pytest.fixture
+def window(client, monkeypatch):
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(str(exc))
+    root.withdraw()
+    errors = []
+    root.report_callback_exception = lambda _, error, tb: errors.append(error)
+    ui = Desktop(root)
+    ui.api = client[0]
+    ui.show_profile(ui.api.profile)
+    monkeypatch.setattr("logwarden.desktop.management.messagebox.askyesno", lambda *a, **kw: True)
+
+    def controls(kind=ttk.Button):
+        return [w for w in descendants(ui.content) if isinstance(w, kind)]
+
+    def click(name=None):
+        if name:
+            buttons = {w.cget("text"): w for w in controls()}
+            assert name in buttons, list(buttons)
+            buttons[name].invoke()
+        deadline = time.monotonic() + 5
+        while ui.busy and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        assert not errors, errors
+        assert not ui.busy
+
+    try:
+        ui.incidents()
+        click()
+        yield ui, controls, click
+    finally:
+        ui.close()
+
+
+def test_team_actions_and_filtered_history(window, client):
+    ui, controls, click = window
+    _, calls, _ = client
+    click("Команда")
+    click("Добавить участника")
+    name, password, repeat = controls(ttk.Entry)
+    assert password.cget("show") and repeat.cget("show")
+    name.insert(0, "member")
+    password.insert(0, PASSWORD)
+    click("Создать участника")
+    assert "не совпадают" in ui.notice.get()
+    repeat.insert(0, PASSWORD)
+    click("Создать участника")
+    controls(ttk.Combobox)[0].set("Инженер")
+    click("Изменить роль")
+    assert calls[-1][2] == {"role": "engineer"}
+    click("Заблокировать")
+    click("Разблокировать")
+    click("История")
+    assert calls[-1][3]["target_user_id"] == MEMBER["id"]
+    click("Открыть")
+    assert "Наблюдатель → Инженер" in controls(tk.Text)[0].get("1.0", "end")
+    click("‹  Назад")
+    click("‹  Назад")
+    click("Сбросить пароль")
+    for field, value in zip(controls(ttk.Entry), (PASSWORD, NEXT, NEXT), strict=True):
+        assert field.cget("show")
+        field.insert(0, value)
+    click("Сбросить пароль")
+    assert calls[-1][1] == f"users/{MEMBER['id']}/password"
+    assert ui.api.profile is not None
+
+
+def test_viewer_navigation_and_current_session(window, client):
+    ui, controls, click = window
+    _, _, owner = client
+    owner["role"] = "viewer"
+    click("Команда")
+    links = {button.cget("text") for button in controls()}
+    assert {"Команда", "Журнал действий"}.isdisjoint(links)
+    click("Мой профиль")
+    click("Мои сессии")
+    tree = controls(ttk.Treeview)[0]
+    assert tree.item("0", "values")[0] == "Текущая"
+    click("Завершить выбранную")
+    assert ui.api is None
+    assert "Войти" in {button.cget("text") for button in controls()}

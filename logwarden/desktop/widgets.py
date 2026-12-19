@@ -1,10 +1,26 @@
 import tkinter as tk
 from tkinter import font, ttk
 
+from logwarden.users.enums import UserRole
+
+ROLES = {
+    "Администратор": UserRole.ADMIN,
+    "Инженер": UserRole.ENGINEER,
+    "Наблюдатель": UserRole.VIEWER,
+}
+
 INK = "#172d32"
 TEAL = "#006c60"
 PAPER = "#f4f7f6"
 MUTED = "#496461"
+
+
+def role_name(role):
+    return next(name for name, value in ROLES.items() if value == role)
+
+
+def local_time(value):
+    return value.astimezone().strftime("%d.%m.%Y %H:%M") if value else "—"
 
 
 def set_theme(root):
@@ -15,6 +31,9 @@ def set_theme(root):
     style.configure("TButton", padding=(12, 7))
     style.configure("Primary.TButton", background=TEAL, foreground="white", borderwidth=0)
     style.map("Primary.TButton", background=[("active", "#00564d"), ("pressed", "#00473f")])
+    style.configure("Nav.TButton", relief="flat", borderwidth=0, padding=(12, 6), foreground=MUTED)
+    style.configure("Selected.Nav.TButton", background="#d6ede7", foreground=TEAL)
+    style.configure("Danger.TButton", foreground="#a72e28")
     style.configure("Title.TLabel", font=(family, 22, "bold"))
     style.configure("Heading.TLabel", font=(family, 13, "bold"))
     style.configure("Muted.TLabel", foreground=MUTED)
@@ -27,7 +46,7 @@ def set_theme(root):
 def table(parent, columns, rows, open_row):
     frame = ttk.Frame(parent)
     frame.pack(fill="both", expand=True, pady=(12, 6))
-    tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", selectmode="browse")
+    tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", selectmode="browse", height=3)
     for name, width in columns:
         tree.heading(name, text=name)
         tree.column(name, width=width, minwidth=60, anchor="w")
