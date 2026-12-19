@@ -14,7 +14,7 @@ from logwarden.investigations.agents.contracts import (
     Finding,
     InvestigationContext,
 )
-from logwarden.investigations.agents.log_analyst import ReportGenerationError
+from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import prepare_evidence, prompt_line
 from logwarden.investigations.state import InvestigationState, PromptLine
 from logwarden.reports.schemas import Hypothesis, ReportDraft, ReportResponse

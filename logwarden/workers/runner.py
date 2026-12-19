@@ -13,7 +13,8 @@ from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.log_source import LogSourceClient
-from logwarden.investigations.agents.log_analyst import ReportGenerationError, analyze_logs
+from logwarden.investigations.agents.log_analyst import analyze_logs
+from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.workflow import generate_report
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
 from logwarden.investigations.models import Investigation

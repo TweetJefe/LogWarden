@@ -5,14 +5,12 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from pydantic import ValidationError
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
-from logwarden.integrations.openrouter import openrouter_model
 from logwarden.investigations.agents import log_analyst
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst
-from logwarden.investigations.agents.log_analyst import ReportGenerationError
+from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_PAYLOAD_BYTES, encode_lines, prepare_lines
 from logwarden.investigations.state import InvestigationState
 from logwarden.investigations.workflow import generate_report, run_investigation
@@ -73,7 +71,7 @@ def test_rejects_reference_to_excluded_line():
 def test_openrouter_request_and_graph_report(monkeypatch):
     evidence = snapshot([("ERROR", "Authorization: Bearer my-hidden-value"), ("ERROR", "database timeout")])
 
-    def respond(request):
+    async def respond(self, request):
         assert request.url.host == "openrouter.ai"
         body = json.loads(request.content)
         assert body["model"] == "openai/gpt-4o-mini"
@@ -88,17 +86,11 @@ def test_openrouter_request_and_graph_report(monkeypatch):
                 "function": {"name": tool, "arguments": draft().model_dump_json()}}]}}],
         })
 
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
-            monkeypatch.setattr(log_analyst, "openrouter_model",
-                                lambda name, key, client: openrouter_model(name, key, http))
+    async def analyze(lines):
+        return await log_analyst.analyze_logs(lines, "openai/gpt-4o-mini", SecretStr("test-key"))
 
-            async def analyze(lines):
-                return await log_analyst.analyze_logs(lines, "openai/gpt-4o-mini", SecretStr("test-key"))
-
-            return await generate_report(evidence, analyze)
-
-    report = asyncio.run(run())
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    report = asyncio.run(generate_report(evidence, analyze))
     assert report.hypotheses[0].line_numbers == report.analyzed_line_numbers == [2]
 
 
