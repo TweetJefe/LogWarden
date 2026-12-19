@@ -1,10 +1,12 @@
 from fastapi import APIRouter, Response, status
 
+from logwarden.auth.current_user import CurrentUserDependency
 from logwarden.auth.login_dependencies import AuthServiceDependency
 from logwarden.auth.schemas import LoginRequest, TokenResponse
+from logwarden.users.schemas import UserResponse
 
 
-LOGIN_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+AUTH_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 router = APIRouter(
     prefix="/auth",
@@ -26,6 +28,16 @@ async def login(
     service: AuthServiceDependency,
     response: Response,
 ) -> TokenResponse:
-    response.headers.update(LOGIN_HEADERS)
+    response.headers.update(AUTH_HEADERS)
 
     return await service.login(data)
+
+
+@router.get(
+    "/me",
+    response_model=UserResponse,
+    responses={401: {"description": "Missing or invalid access token"}},
+)
+async def me(current_user: CurrentUserDependency, response: Response) -> UserResponse:
+    response.headers.update(AUTH_HEADERS)
+    return current_user

@@ -3,8 +3,8 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from logwarden.auth.exceptions import InvalidCredentialsError
-from logwarden.auth.router import LOGIN_HEADERS, login
+from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError
+from logwarden.auth.router import AUTH_HEADERS, login
 
 
 async def invalid_credentials_handler(
@@ -16,7 +16,18 @@ async def invalid_credentials_handler(
         content={
             "detail": "Invalid username or password",
         },
-        headers={**LOGIN_HEADERS, "WWW-Authenticate": "Bearer"},
+        headers={**AUTH_HEADERS, "WWW-Authenticate": "Bearer"},
+    )
+
+
+async def invalid_token_handler(
+    request: Request,
+    exc: InvalidTokenError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        content={"detail": "Invalid or missing access token"},
+        headers={**AUTH_HEADERS, "WWW-Authenticate": "Bearer"},
     )
 
 
@@ -24,11 +35,10 @@ async def validation_error_handler(
     request: Request,
     exc: RequestValidationError,
 ) -> Response:
-    # FastAPI validation details can contain the submitted password.
     if request.scope.get("endpoint") is login:
         return JSONResponse(
             status_code=422,
             content={"detail": "Invalid login request"},
-            headers=LOGIN_HEADERS,
+            headers=AUTH_HEADERS,
         )
     return await request_validation_exception_handler(request, exc)
