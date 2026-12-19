@@ -4,7 +4,13 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from typing_extensions import TypedDict
 
 from logwarden.evidence.items import EvidenceSet, LogEvidence
-from logwarden.investigations.agents.contracts import AgentInput, AgentResult, Analyst, InvestigationContext
+from logwarden.investigations.agents.contracts import (
+    AgentInput,
+    AgentResult,
+    Analyst,
+    InvestigationContext,
+    RootCauseAnalysis,
+)
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.reports.schemas import ReportResponse
 
@@ -33,6 +39,7 @@ class InvestigationState(BaseModel):
     evidence: EvidenceSet
     results: Annotated[tuple[AgentResult, ...], merge_results] = ()
     report: ReportResponse | None = None
+    root_cause_analysis: RootCauseAnalysis | None = None
 
     def require_report(self) -> ReportResponse:
         if self.report is None:
@@ -51,6 +58,8 @@ class InvestigationState(BaseModel):
             raise ValueError("Duplicate analyst result")
         for result in self.results:
             result.validate_for(self.for_agent(result.agent))
+        if self.root_cause_analysis is not None:
+            self.root_cause_analysis.validate_for(self.context, self.results)
         if self.report is not None:
             available = {item.line_number for item in self.evidence if isinstance(item, LogEvidence)}
             analyzed = set(self.report.analyzed_line_numbers)

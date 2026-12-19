@@ -33,4 +33,5 @@ def process_next_investigation() -> None:
             git_client=GitClient(settings) if settings.git_sources else None,
             git_analysis_enabled=settings.git_analysis_enabled,
             api_analysis_enabled=settings.api_analysis_enabled,
+            root_cause_analysis_enabled=settings.root_cause_analysis_enabled,
         ))

@@ -100,3 +100,48 @@ class AgentResult(Contract):
         available = {item.reference for item in data.evidence}
         if any(not available.issuperset(finding.evidence_ids) for finding in self.findings):
             raise ValueError("Finding refers to evidence outside the analyst input")
+
+
+class RootCauseHypothesis(Contract):
+    explanation: ReportText
+    confidence: Literal["low", "medium"]
+    finding_ids: tuple[Annotated[str, Field(min_length=1, max_length=16)], ...] = Field(min_length=2, max_length=9)
+
+
+class RootCauseDraft(Contract):
+    summary: ReportText
+    hypotheses: tuple[RootCauseHypothesis, ...] = Field(max_length=3)
+    next_steps: tuple[ReportText, ...] = Field(min_length=1, max_length=3)
+
+
+class RootCauseFinding(Contract):
+    explanation: ReportText
+    confidence: Literal["low", "medium"]
+    evidence_ids: tuple[Annotated[str, Field(min_length=1, max_length=132)], ...] = Field(min_length=2, max_length=180)
+
+
+class RootCauseAnalysis(Contract):
+    investigation_id: UUID
+    status: AgentStatus
+    summary: ReportText
+    findings: tuple[RootCauseFinding, ...] = Field(default=(), max_length=3)
+    next_steps: tuple[ReportText, ...] = Field(default=(), max_length=3)
+
+    @model_validator(mode="after")
+    def check_status(self) -> Self:
+        if self.status != AgentStatus.COMPLETED and self.findings:
+            raise ValueError("Only completed analyses can contain findings")
+        return self
+
+    def validate_for(self, context: InvestigationContext, results: tuple[AgentResult, ...]) -> None:
+        if self.investigation_id != context.investigation_id:
+            raise ValueError("Root cause analysis belongs to another investigation")
+        sources = {
+            ref: result.agent for result in results if result.status == AgentStatus.COMPLETED
+            for finding in result.findings for ref in finding.evidence_ids
+        }
+        for finding in self.findings:
+            if not sources.keys() >= set(finding.evidence_ids):
+                raise ValueError("Root cause analysis refers to evidence outside analyst findings")
+            if len({sources[ref] for ref in finding.evidence_ids}) < 2:
+                raise ValueError("A root cause hypothesis requires findings from multiple analysts")

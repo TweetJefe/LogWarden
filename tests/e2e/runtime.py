@@ -29,7 +29,17 @@ async def openrouter_response(transport, request):
     pending.replace(pending.with_suffix(".json"))
 
     prompt, = [json.loads(message["content"]) for message in body["messages"] if message["role"] == "user"]
-    if isinstance(prompt, dict) and "http_errors" in prompt:
+    if isinstance(prompt, dict) and "findings" in prompt:
+        report = {
+            "summary": "Pool change and checkout failures may be related",
+            "hypotheses": [{
+                "explanation": "A smaller pool may have delayed checkout",
+                "confidence": "low",
+                "finding_ids": ["log-1", "git-1", "api-1"],
+            }],
+            "next_steps": ["Compare pool usage with the deployment timeline"],
+        }
+    elif isinstance(prompt, dict) and "http_errors" in prompt:
         report = {
             "summary": "Checkout returned HTTP 500",
             "hypotheses": [{
@@ -104,6 +114,7 @@ def run_stack(database_url, workspace, credentials, ready, stop):
         DATABASE_URL=database_url, LOG_SOURCE_ROOT=str(workspace), LOG_SOURCES="{}",
         GIT_SOURCE_ROOT=str(workspace / "repositories"), GIT_SOURCES='{"payments":"billing"}',
         GIT_LOOKBACK_HOURS="24", GIT_ANALYSIS_ENABLED="true", API_ANALYSIS_ENABLED="true",
+        ROOT_CAUSE_ANALYSIS_ENABLED="true",
         JWT_SECRET_KEY=secrets.token_hex(32), OPENROUTER_API_KEY="test-only",
         REDIS_URL="memory://", CELERY_BROKER_URL="memory://",
         CELERY_BROKER_READ_URL="memory://", CELERY_BROKER_WRITE_URL="memory://",

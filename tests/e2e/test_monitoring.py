@@ -119,7 +119,7 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert only_run.id == run.id and only_run.triggered_at == group.first_seen_at
 
         requests = requests_for(stack, run.model_name)
-        assert len(requests) == 3
+        assert len(requests) == 4
         prompts = [
             json.loads(message["content"]) for request in requests
             for message in request["messages"] if message["role"] == "user"
@@ -127,6 +127,8 @@ def test_from_log_to_report_and_inbox(stack, completed):
         lines, = [prompt for prompt in prompts if isinstance(prompt, list)]
         changes, = [prompt for prompt in prompts if isinstance(prompt, dict) and "commits" in prompt]
         http, = [prompt for prompt in prompts if isinstance(prompt, dict) and "http_errors" in prompt]
+        synthesis, = [prompt for prompt in prompts if isinstance(prompt, dict) and "findings" in prompt]
+        assert {item["id"] for item in synthesis["findings"]} == {"log-1", "git-1", "api-1"}
         group, = http["http_errors"]
         assert group["method"] == "POST" and group["route"] == "/checkout/{id}"
         assert group["status_code"] == 500 and group["count"] == 1 and group["line_numbers"] == [3]
@@ -142,6 +144,11 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert git.status == "available" and git.window_end == run.triggered_at
         commit, = git.commits
         assert commit.summary == "adjust pool size"
+        assert commit.commit_sha not in json.dumps(synthesis)
+        assert "database timeout" not in json.dumps(synthesis)
+        root_cause = client.detail(run.id).result.root_cause_analysis
+        assert root_cause.status == "completed" and root_cause.investigation_id == run.id
+        assert root_cause.findings[0].evidence_ids == ("log:3", commit.reference, "api:line-3")
         assert commit.committed_at == datetime(2026, 1, 1, 9, tzinfo=UTC)
         assert commit.commit_sha not in json.dumps(lines) and commit.summary not in json.dumps(lines)
         assert changes["log_summary"] == "Database timeout observed"
@@ -234,6 +241,11 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
         click("Открыть")
         report, = controls(tk.Text)
         assert run.result.report.summary in report.get("1.0", "end")
+        synthesis = report.get("1.0", "end").split(run.result.report.summary)[0]
+        assert run.result.root_cause_analysis.summary in synthesis
+        assert "Compare pool usage with the deployment timeline" in synthesis
+        assert run.result.git.commits[0].commit_sha[:12] in synthesis
+        assert "POST /checkout/{id}" in synthesis and "Строка 3" in synthesis
         assert run.result.git_analysis.summary in report.get("1.0", "end")
         assert run.result.git.commits[0].commit_sha[:12] in report.get("1.0", "end")
         assert "Compare the deployed revision" in report.get("1.0", "end")

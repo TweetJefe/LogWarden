@@ -384,7 +384,20 @@ class Desktop:
 
         confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
 
-        def show_analysis(source, analysis, show_reference):
+        def show_reference(ref):
+            if ref in commits:
+                commit = commits[ref]
+                text.insert("end", f"{commit.commit_sha[:12]}  {commit.summary}\n")
+            elif ref in requests:
+                row = requests[ref]
+                if row.line_number is not None:
+                    link(row.line_number)
+                text.insert("end", f"   {row.method} {row.route}   HTTP {row.status_code}\n")
+            elif ref in lines:
+                link(lines[ref])
+                text.insert("end", "\n")
+
+        def show_analysis(source, analysis):
             titles = {
                 "completed": f"Анализ {source}",
                 "skipped": f"Анализ {source} пропущен",
@@ -404,6 +417,11 @@ class Desktop:
             text.insert("end", run.error_message + "\n")
         result = run.result
         if result is not None:
+            commits = {item.reference: item for item in result.git.commits} if result.git else {}
+            requests = {row.reference: row for row in result.api_errors}
+            lines = {f"log:{n}": n for n in result.report.analyzed_line_numbers} if result.report else {}
+            if result.root_cause_analysis:
+                show_analysis("возможных причин", result.root_cause_analysis)
             if result.report:
                 report = result.report
                 title = "Недостаточно данных" if report.assessment == "insufficient_evidence" else "ИИ-отчёт"
@@ -420,14 +438,7 @@ class Desktop:
                 for step in report.next_steps:
                     text.insert("end", f"• {step}\n")
             if result.git_analysis:
-                commits = {item.reference: item for item in result.git.commits} if result.git else {}
-
-                def show_commit(ref):
-                    commit = commits.get(ref)
-                    if commit:
-                        text.insert("end", f"{commit.commit_sha[:12]}  {commit.summary}\n")
-
-                show_analysis("Git", result.git_analysis, show_commit)
+                show_analysis("Git", result.git_analysis)
             if result.api_errors:
                 text.insert("end", "HTTP-ошибки по маршрутам в снимке\n", "heading")
                 for group in group_api_errors(result.api_errors):
@@ -437,15 +448,7 @@ class Desktop:
                         link(first.line_number)
                     text.insert("end", "\n")
             if result.api_analysis:
-                requests = {row.reference: row for row in result.api_errors}
-
-                def show_request(ref):
-                    row = requests.get(ref)
-                    if row and row.line_number is not None:
-                        link(row.line_number)
-                        text.insert("end", f"   {row.method} {row.route}   HTTP {row.status_code}\n")
-
-                show_analysis("API", result.api_analysis, show_request)
+                show_analysis("API", result.api_analysis)
             text.insert("end", f"Ошибки в снимке: {len(result.errors)}\n", "heading")
             text.insert("end", f"Проверено строк: {result.analyzed_lines}\n")
             for error in result.errors:

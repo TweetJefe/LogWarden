@@ -15,6 +15,7 @@ from logwarden.investigations.agents.contracts import (
     InvestigationContext,
 )
 from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
+from logwarden.investigations.agents.investigator import InvestigatorAgent, RootCauseAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
 from logwarden.investigations.report_input import prepare_evidence
 from logwarden.investigations.state import InvestigationState
@@ -64,6 +65,7 @@ async def run_investigation(
     git_analyzer: GitAnalyzer | None = None,
     api_evidence: tuple[ApiEvidence, ...] = (),
     api_analyzer: ApiAnalyzer | None = None,
+    root_cause_analyzer: RootCauseAnalyzer | None = None,
 ) -> InvestigationState:
     initial = InvestigationState(
         context=InvestigationContext(
@@ -109,7 +111,18 @@ async def run_investigation(
 
     for branch in branches:
         graph.add_edge("log_analyst", branch)
-    graph.add_edge(branches or ["log_analyst"], "finalize")
+    sources = branches or ["log_analyst"]
+    if root_cause_analyzer is not None:
+        investigator = InvestigatorAgent(root_cause_analyzer)
+
+        async def synthesize(state: InvestigationState):
+            return {"root_cause_analysis": await investigator.run(state)}
+
+        graph.add_node("investigator", synthesize)
+        graph.add_edge(sources, "investigator")
+        graph.add_edge("investigator", "finalize")
+    else:
+        graph.add_edge(sources, "finalize")
     graph.add_edge("finalize", END)
     result = await graph.compile().ainvoke(initial)
     return InvestigationState.model_validate(result)

@@ -19,6 +19,7 @@ from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.agents.api_analyst import analyze_api
 from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
+from logwarden.investigations.agents.investigator import analyze_root_cause
 from logwarden.investigations.agents.log_analyst import analyze_logs
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.workflow import run_investigation
@@ -85,7 +86,7 @@ async def claim_next(session: AsyncSession) -> ClaimedRun | None:
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
-    api_analysis_enabled: bool = False,
+    api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
 ) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
@@ -109,12 +110,19 @@ async def process_one(
                 api_analyzer = None
                 if api_analysis_enabled:
                     api_analyzer = partial(analyze_api, model_name=claim.model_name, api_key=openrouter_api_key)
+                root_cause_analyzer = None
+                if root_cause_analysis_enabled:
+                    root_cause_analyzer = partial(
+                        analyze_root_cause, model_name=claim.model_name, api_key=openrouter_api_key,
+                    )
                 state = await run_investigation(
                     snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                     git_evidence=analysis.git.commits if analysis.git else (),
                     api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
+                    root_cause_analyzer=root_cause_analyzer,
                 )
                 analysis.report = state.require_report()
+                analysis.root_cause_analysis = state.root_cause_analysis
                 results = {item.agent: item for item in state.results}
                 analysis.git_analysis = results.get(Analyst.GIT)
                 analysis.api_analysis = results.get(Analyst.API)
