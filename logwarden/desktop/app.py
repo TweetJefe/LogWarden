@@ -36,9 +36,12 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     }
     statuses = {"completed": "готово", "failed": "ошибка", "skipped": "пропущено"}
     attempts = sum(step.http_attempts for step in metrics.steps)
-    lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {attempts}"]
+    usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
+    lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
     for step in metrics.steps:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        if step.limit_blocked:
+            parts.append("исчерпан лимит запросов")
         if step.prompt_version:
             parts.append(step.prompt_version)
         if step.http_attempts:

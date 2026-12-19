@@ -134,7 +134,7 @@ async def test_deadline_includes_retry_wait(monkeypatch):
         return httpx.Response(429, headers={"Retry-After": "5"}, json={"error": {"message": "wait"}})
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", busy)
-    monkeypatch.setattr(runtime, "AGENT_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(runtime, "AGENT_TIMEOUT_SECONDS", 2)
     with pytest.raises(ReportGenerationError, match="timed out"):
         await run()
     assert len(requests) == 1

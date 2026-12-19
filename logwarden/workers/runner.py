@@ -88,6 +88,7 @@ async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
+    max_http_attempts: int | None = None,
 ) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
@@ -116,7 +117,7 @@ async def process_one(
                     root_cause_analyzer = partial(
                         analyze_root_cause, model_name=claim.model_name, api_key=openrouter_api_key,
                     )
-                trace = AnalysisTrace()
+                trace = AnalysisTrace(max_http_attempts=max_http_attempts)
                 try:
                     state = await run_investigation(
                         snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,

@@ -34,4 +34,5 @@ def process_next_investigation() -> None:
             git_analysis_enabled=settings.git_analysis_enabled,
             api_analysis_enabled=settings.api_analysis_enabled,
             root_cause_analysis_enabled=settings.root_cause_analysis_enabled,
+            max_http_attempts=settings.openrouter_max_attempts_per_run,
         ))

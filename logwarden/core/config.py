@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://127.0.0.1:16379/0"
     openrouter_api_key: SecretStr | None = None
+    openrouter_max_attempts_per_run: int = Field(default=12, ge=1)
     database_url: str
 
     login_account_limit: int = Field(default=5, ge=1, le=100000)

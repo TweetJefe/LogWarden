@@ -21,3 +21,10 @@ class ReportNotFoundError(Exception):
 
 class ReportGenerationError(Exception):
     pass
+
+
+class AttemptLimitExceeded(ReportGenerationError):
+    def __init__(self, *, retry: bool):
+        self.retry = retry
+        message = "Исчерпан лимит HTTP-попыток к OpenRouter для этого запуска."
+        super().__init__(message + (" Повтор запроса отменён." if retry else " Запрос не отправлен."))

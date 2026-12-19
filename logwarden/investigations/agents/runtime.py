@@ -7,7 +7,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from logwarden.integrations.openrouter import openrouter_model
 from logwarden.investigations.agents.prompts import AgentSpec
-from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.investigations.exceptions import AttemptLimitExceeded, ReportGenerationError
 from logwarden.investigations.metrics import current_step
 
 AGENT_TIMEOUT_SECONDS = 60
@@ -23,6 +23,7 @@ async def run_agent[Output: BaseModel](
 ) -> Output:
     step = current_step.get()
     if step is not None:
+        step.check_budget()
         step.prompt_version = spec.name
     if api_key is None or not api_key.get_secret_value().strip():
         raise ReportGenerationError("Set OPENROUTER_API_KEY on the worker to generate an AI report")
@@ -49,6 +50,8 @@ async def run_agent[Output: BaseModel](
                 if step is not None:
                     step.record_tokens(usage.input_tokens, usage.output_tokens)
             return result.output
+    except AttemptLimitExceeded:
+        raise
     except TimeoutError:
         raise ReportGenerationError("OpenRouter analysis timed out") from None
     except ModelHTTPError as exc:

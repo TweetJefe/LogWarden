@@ -99,6 +99,7 @@ services:
       <<: *log-environment
       REDIS_URL: redis://redis:6379/0
       OPENROUTER_API_KEY:
+      OPENROUTER_MAX_ATTEMPTS_PER_RUN: ${OPENROUTER_MAX_ATTEMPTS_PER_RUN:-12}
       GIT_SOURCE_ROOT: /repositories
       GIT_SOURCES:
       API_ANALYSIS_ENABLED: ${API_ANALYSIS_ENABLED:-false}

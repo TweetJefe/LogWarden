@@ -119,7 +119,7 @@ def run_stack(database_url, workspace, credentials, ready, stop):
         DATABASE_URL=database_url, LOG_SOURCE_ROOT=str(workspace), LOG_SOURCES="{}",
         GIT_SOURCE_ROOT=str(workspace / "repositories"), GIT_SOURCES='{"payments":"billing"}',
         GIT_LOOKBACK_HOURS="24", GIT_ANALYSIS_ENABLED="true", API_ANALYSIS_ENABLED="true",
-        ROOT_CAUSE_ANALYSIS_ENABLED="true",
+        ROOT_CAUSE_ANALYSIS_ENABLED="true", OPENROUTER_MAX_ATTEMPTS_PER_RUN="4",
         JWT_SECRET_KEY=secrets.token_hex(32), OPENROUTER_API_KEY="test-only",
         REDIS_URL="memory://", CELERY_BROKER_URL="memory://",
         CELERY_BROKER_READ_URL="memory://", CELERY_BROKER_WRITE_URL="memory://",
