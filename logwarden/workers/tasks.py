@@ -37,4 +37,5 @@ def process_next_investigation() -> None:
             max_http_attempts=settings.openrouter_max_attempts_per_run,
             max_output_tokens=settings.openrouter_max_output_tokens_per_run,
             max_input_bytes=settings.openrouter_max_input_bytes_per_run,
+            run_timeout_seconds=settings.openrouter_run_timeout_seconds,
         ))

@@ -24,20 +24,32 @@ class ReportGenerationError(Exception):
 
 
 class RunLimitExceeded(ReportGenerationError):
+    def __init__(self, message: str, *, attempted: bool):
+        self.attempted = attempted
+        super().__init__(message)
+
+
+class RunDeadlineExceeded(RunLimitExceeded):
+    def __init__(self, *, attempted: bool):
+        super().__init__("Истёк общий лимит времени анализа OpenRouter.", attempted=attempted)
+
+
+class RequestLimitExceeded(RunLimitExceeded):
     message: str
 
     def __init__(self, *, retry: bool):
         self.retry = retry
-        super().__init__(self.message + (" Повтор запроса отменён." if retry else " Запрос не отправлен."))
+        action = "Повтор запроса отменён." if retry else "Запрос не отправлен."
+        super().__init__(f"{self.message} {action}", attempted=retry)
 
 
-class AttemptLimitExceeded(RunLimitExceeded):
+class AttemptLimitExceeded(RequestLimitExceeded):
     message = "Исчерпан лимит HTTP-попыток к OpenRouter для этого запуска."
 
 
-class OutputTokenLimitExceeded(RunLimitExceeded):
+class OutputTokenLimitExceeded(RequestLimitExceeded):
     message = "Недостаточно выходных токенов в лимите этого запуска."
 
 
-class InputSizeLimitExceeded(RunLimitExceeded):
+class InputSizeLimitExceeded(RequestLimitExceeded):
     message = "Запрос превышает оставшийся лимит входных данных OpenRouter для этого запуска."

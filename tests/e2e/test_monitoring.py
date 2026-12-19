@@ -125,6 +125,7 @@ def test_from_log_to_report_and_inbox(stack, completed):
             path.stat().st_size for path in stack.workspace.glob("request-*.json")
             if json.loads(path.read_text(encoding="utf-8"))["model"] == run.model_name
         ]
+        assert metrics.run_timeout_seconds == 90 and not any(step.deadline_exceeded for step in metrics.steps)
         assert metrics.max_input_bytes == 131072
         assert sorted(step.input_bytes for step in metrics.steps) == sorted([*sizes, 0])
         assert metrics.max_http_attempts == 4 and not any(step.limit_blocked for step in metrics.steps)
@@ -277,6 +278,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert "Учтено выходных токенов с резервом 60 из 4096" in content
         used = sum(step.input_bytes for step in run.result.agent_metrics.steps)
         assert f"Объём запросов {used} из 131072 байт" in content
+        assert "Общий лимит времени OpenRouter 90 с" in content
         assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
         assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)
         assert run.result.report.summary in content

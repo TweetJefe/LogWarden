@@ -22,16 +22,20 @@ async def run_agent[Output: BaseModel](
     api_key: SecretStr | None,
 ) -> Output:
     step = current_step.get()
+    remaining = None
     if step is not None:
+        remaining = step.check_deadline()
         step.check_budget()
         step.prompt_version = spec.name
     if api_key is None or not api_key.get_secret_value().strip():
         raise ReportGenerationError("Set OPENROUTER_API_KEY on the worker to generate an AI report")
 
     max_tokens = step.reserve_output(spec.max_tokens) if step is not None else spec.max_tokens
+    run_limited = remaining is not None and remaining <= AGENT_TIMEOUT_SECONDS
+    timeout = asyncio.timeout(remaining if run_limited else AGENT_TIMEOUT_SECONDS)
     try:
         async with (
-            asyncio.timeout(AGENT_TIMEOUT_SECONDS),
+            timeout,
             httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client,
         ):
             if step is not None:
@@ -50,10 +54,14 @@ async def run_agent[Output: BaseModel](
             finally:
                 if step is not None:
                     step.record_tokens(usage.input_tokens, usage.output_tokens)
+            if step is not None:
+                step.check_deadline()
             return result.output
     except RunLimitExceeded:
         raise
     except TimeoutError:
+        if run_limited and timeout.expired() and step is not None:
+            raise step.deadline_error() from None
         raise ReportGenerationError("OpenRouter analysis timed out") from None
     except ModelHTTPError as exc:
         raise ReportGenerationError(f"OpenRouter request failed (HTTP {exc.status_code})") from None

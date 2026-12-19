@@ -88,7 +88,7 @@ class InvestigatorAgent:
         except RunLimitExceeded as exc:
             return RootCauseAnalysis(
                 investigation_id=investigation_id,
-                status=AgentStatus.FAILED if exc.retry else AgentStatus.SKIPPED, summary=str(exc),
+                status=AgentStatus.FAILED if exc.attempted else AgentStatus.SKIPPED, summary=str(exc),
             )
         except Exception as exc:
             logger.warning("Root cause analysis failed for investigation %s (%s)", investigation_id, type(exc).__name__)

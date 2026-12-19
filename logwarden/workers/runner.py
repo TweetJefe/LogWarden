@@ -89,7 +89,7 @@ async def process_one(
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
-    max_input_bytes: int | None = None,
+    max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
 ) -> None:
     async with sessions() as session:
         claim = await claim_next(session)
@@ -120,7 +120,7 @@ async def process_one(
                     )
                 trace = AnalysisTrace(
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
-                    max_input_bytes=max_input_bytes,
+                    max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
                 )
                 try:
                     state = await run_investigation(

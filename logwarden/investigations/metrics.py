@@ -12,6 +12,7 @@ from logwarden.investigations.exceptions import (
     AttemptLimitExceeded,
     InputSizeLimitExceeded,
     OutputTokenLimitExceeded,
+    RunDeadlineExceeded,
 )
 
 
@@ -32,6 +33,7 @@ class StageMetrics(Contract):
     input_bytes: int | None = Field(default=None, ge=0)
     blocked_input_bytes: int | None = Field(default=None, gt=0)
     limit_blocked: bool = False
+    deadline_exceeded: bool = False
     output_limit_blocked: bool = False
     accounted_output_tokens: int = Field(default=0, ge=0)
     input_tokens: int | None = Field(default=None, ge=0)
@@ -44,6 +46,7 @@ class AnalysisMetrics(Contract):
     max_http_attempts: int | None = Field(default=None, ge=1)
     max_output_tokens: int | None = Field(default=None, ge=1)
     max_input_bytes: int | None = Field(default=None, ge=1)
+    run_timeout_seconds: int | None = Field(default=None, ge=1)
 
 
 @dataclass(slots=True)
@@ -51,6 +54,7 @@ class RunBudget:
     max_http_attempts: int | None
     max_output_tokens: int | None
     max_input_bytes: int | None = None
+    deadline_ns: int | None = None
     input_bytes: int = 0
     attempts: int = 0
     allocated: int = 0
@@ -77,6 +81,7 @@ class StepCounter:
     budget: RunBudget
     request_limit: int = 0
     accounted_output_tokens: int = 0
+    deadline_exceeded: bool = False
     output_limit_blocked: bool = False
     limit_blocked: bool = False
     status: AgentStatus = AgentStatus.FAILED
@@ -86,6 +91,18 @@ class StepCounter:
     blocked_input_bytes: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+
+    def deadline_error(self) -> RunDeadlineExceeded:
+        self.deadline_exceeded = True
+        return RunDeadlineExceeded(attempted=self.http_attempts > 0)
+
+    def check_deadline(self) -> float | None:
+        if self.budget.deadline_ns is None:
+            return None
+        remaining = self.budget.deadline_ns - perf_counter_ns()
+        if remaining <= 0:
+            raise self.deadline_error()
+        return remaining / 1_000_000_000
 
     def check_budget(self) -> None:
         if self.budget.max_http_attempts is not None and self.budget.attempts >= self.budget.max_http_attempts:
@@ -102,6 +119,7 @@ class StepCounter:
 
     async def count_attempt(self, request) -> None:
         size = len(await request.aread())
+        self.check_deadline()
         self.check_budget()
         limit = self.budget.max_input_bytes
         if limit is not None and self.budget.input_bytes + size > limit:
@@ -135,10 +153,14 @@ def _elapsed_ms(start: int) -> int:
 class AnalysisTrace:
     def __init__(
         self, *, max_http_attempts: int | None = None, max_output_tokens: int | None = None,
-        max_input_bytes: int | None = None,
+        max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
     ):
-        self._budget = RunBudget(max_http_attempts, max_output_tokens, max_input_bytes)
+        if run_timeout_seconds is not None and run_timeout_seconds < 1:
+            raise ValueError("The run timeout must be positive")
         self._start = perf_counter_ns()
+        self._run_timeout_seconds = run_timeout_seconds
+        deadline = None if run_timeout_seconds is None else self._start + run_timeout_seconds * 1_000_000_000
+        self._budget = RunBudget(max_http_attempts, max_output_tokens, max_input_bytes, deadline_ns=deadline)
         self._steps: dict[Stage, StageMetrics] = {}
 
     @contextmanager
@@ -156,6 +178,7 @@ class AnalysisTrace:
                 stage=stage, status=counter.status, duration_ms=_elapsed_ms(start),
                 prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
                 input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,
+                deadline_exceeded=counter.deadline_exceeded,
                 limit_blocked=counter.limit_blocked, output_limit_blocked=counter.output_limit_blocked,
                 accounted_output_tokens=counter.accounted_output_tokens,
                 input_tokens=counter.input_tokens, output_tokens=counter.output_tokens,
@@ -165,5 +188,6 @@ class AnalysisTrace:
         return AnalysisMetrics(
             duration_ms=_elapsed_ms(self._start), max_http_attempts=self._budget.max_http_attempts,
             max_output_tokens=self._budget.max_output_tokens, max_input_bytes=self._budget.max_input_bytes,
+            run_timeout_seconds=self._run_timeout_seconds,
             steps=tuple(self._steps[stage] for stage in Stage if stage in self._steps),
         )

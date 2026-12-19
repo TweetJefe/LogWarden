@@ -81,7 +81,7 @@ class ApiAnalystAgent:
         except RunLimitExceeded as exc:
             return AgentResult(
                 investigation_id=investigation_id, agent=data.agent,
-                status=AgentStatus.FAILED if exc.retry else AgentStatus.SKIPPED, summary=str(exc),
+                status=AgentStatus.FAILED if exc.attempted else AgentStatus.SKIPPED, summary=str(exc),
             )
         except (ReportGenerationError, TimeoutError, ValidationError):
             return AgentResult(

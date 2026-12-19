@@ -38,6 +38,8 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     attempts = sum(step.http_attempts for step in metrics.steps)
     usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
+    if metrics.run_timeout_seconds is not None:
+        lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
     if metrics.max_input_bytes is not None:
         used = sum(step.input_bytes or 0 for step in metrics.steps)
         lines.append(f"Объём запросов {used} из {metrics.max_input_bytes} байт")
@@ -46,6 +48,8 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
         lines.append(f"Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
     for step in metrics.steps:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        if step.deadline_exceeded:
+            parts.append("истёк общий лимит времени")
         if step.limit_blocked:
             parts.append("исчерпан лимит запросов")
         if step.blocked_input_bytes is not None:

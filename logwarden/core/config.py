@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     openrouter_max_attempts_per_run: int = Field(default=12, ge=1)
     openrouter_max_output_tokens_per_run: int = Field(default=21600, ge=1)
     openrouter_max_input_bytes_per_run: int = Field(default=262144, ge=1)
+    openrouter_run_timeout_seconds: int = Field(default=120, ge=1)
     database_url: str
 
     login_account_limit: int = Field(default=5, ge=1, le=100000)
