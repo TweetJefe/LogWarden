@@ -20,8 +20,9 @@ class Settings(BaseSettings):
 
     jwt_secret_key: SecretStr | None = None
 
+    jwt_refresh_token_expire_days: int = Field(default=7, gt=0, le=3650)
+
     jwt_access_token_expire_minutes: int = Field(
         default=15,
         gt=0,
     )
-

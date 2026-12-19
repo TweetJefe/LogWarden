@@ -1,4 +1,5 @@
 from logging.config import fileConfig
+from logwarden.auth.models import AuthSession
 from logwarden.core.config import Settings
 from logwarden.db.base import Base
 from logwarden.evidence.models import Evidence

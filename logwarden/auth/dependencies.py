@@ -32,10 +32,10 @@ def get_token_service() -> TokenService:
     return TokenService(
         secret_key=secret,
         expire_minutes=settings.jwt_access_token_expire_minutes,
+        refresh_days=settings.jwt_refresh_token_expire_days,
     )
 
 TokenServiceDependency = Annotated[
     TokenService,
     Depends(get_token_service),
 ]
-

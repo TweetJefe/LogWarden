@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Response, status
 
-from logwarden.auth.current_user import CurrentUserDependency
+from logwarden.auth.current_user import AccessTokenDependency, CurrentUserDependency
 from logwarden.auth.login_dependencies import AuthServiceDependency
-from logwarden.auth.schemas import LoginRequest, TokenResponse
+from logwarden.auth.schemas import LoginRequest, RefreshRequest, TokenResponse
 from logwarden.users.schemas import UserResponse
 
 
@@ -31,6 +31,33 @@ async def login(
     response.headers.update(AUTH_HEADERS)
 
     return await service.login(data)
+
+
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    responses={
+        401: {"description": "Invalid or expired refresh token"},
+        422: {"description": "Invalid refresh request"},
+    },
+)
+async def refresh(
+    data: RefreshRequest,
+    service: AuthServiceDependency,
+    response: Response,
+) -> TokenResponse:
+    response.headers.update(AUTH_HEADERS)
+    return await service.refresh(data)
+
+
+@router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={401: {"description": "Missing or invalid access token"}},
+)
+async def logout(token: AccessTokenDependency, service: AuthServiceDependency) -> Response:
+    await service.logout(token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=AUTH_HEADERS)
 
 
 @router.get(

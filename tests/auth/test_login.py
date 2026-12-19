@@ -20,10 +20,13 @@ async def test_login_success(
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["pragma"] == "no-cache"
     body = response.json()
-    assert set(body) == {"access_token", "token_type", "expires_in"}
+    assert set(body) == {"access_token", "refresh_token", "token_type", "expires_in"}
     assert body["token_type"] == "bearer"
     assert body["expires_in"] == 600
-    assert token_service.decode_access_token(body["access_token"]) == user.id
+    access = token_service.decode_access_token(body["access_token"])
+    refresh = token_service.decode_refresh_token(body["refresh_token"])
+    assert access.user_id == refresh.user_id == user.id
+    assert access.session_id == refresh.session_id
     assert not session.in_transaction()
     async with session.begin():
         assert await session.scalar(select(User.last_login_at).where(User.id == user.id)) is not None

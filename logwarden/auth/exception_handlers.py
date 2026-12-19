@@ -4,7 +4,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError
-from logwarden.auth.router import AUTH_HEADERS, login
+from logwarden.auth.router import AUTH_HEADERS, login, refresh
 
 
 async def invalid_credentials_handler(
@@ -24,6 +24,12 @@ async def invalid_token_handler(
     request: Request,
     exc: InvalidTokenError,
 ) -> JSONResponse:
+    if request.scope.get("endpoint") is refresh:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid or expired refresh token"},
+            headers=AUTH_HEADERS,
+        )
     return JSONResponse(
         status_code=status.HTTP_401_UNAUTHORIZED,
         content={"detail": "Invalid or missing access token"},
@@ -35,10 +41,12 @@ async def validation_error_handler(
     request: Request,
     exc: RequestValidationError,
 ) -> Response:
-    if request.scope.get("endpoint") is login:
+    endpoint = request.scope.get("endpoint")
+    if endpoint in (login, refresh):
+        action = "login" if endpoint is login else "refresh"
         return JSONResponse(
             status_code=422,
-            content={"detail": "Invalid login request"},
+            content={"detail": f"Invalid {action} request"},
             headers=AUTH_HEADERS,
         )
     return await request_validation_exception_handler(request, exc)

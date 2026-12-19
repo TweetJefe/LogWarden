@@ -38,3 +38,10 @@ async def user(session: AsyncSession, monkeypatch, credentials) -> UserResponse:
     monkeypatch.setitem(app.dependency_overrides, get_session, override_session)
     service = get_user_service(get_user_repository(session), get_password_service())
     return await service.create_user(UserCreate(**credentials))
+
+
+@pytest.fixture
+async def pair(client: AsyncClient, user: UserResponse, credentials) -> dict:
+    response = await client.post("/api/v1/auth/login", json=credentials)
+    assert response.status_code == 200
+    return response.json()

@@ -6,6 +6,7 @@ from logwarden.auth.dependencies import (
     PasswordServiceDependency,
     TokenServiceDependency,
 )
+from logwarden.auth.repository import AuthRepository
 from logwarden.auth.service import AuthService
 from logwarden.users.dependencies import UserRepositoryDependency
 
@@ -17,6 +18,7 @@ def get_auth_service(
 ) -> AuthService:
     return AuthService(
         user_repository=user_repository,
+        auth_repository=AuthRepository(user_repository.session),
         password_service=password_service,
         token_service=token_service,
     )

@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import jwt
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.auth.tokens import TokenService
@@ -43,9 +43,9 @@ async def test_me_after_login(client: AsyncClient, user: UserResponse, credentia
 
 
 async def test_me_reads_current_profile(
-    client: AsyncClient, user: UserResponse, session: AsyncSession, token_service: TokenService,
+    client: AsyncClient, user: UserResponse, session: AsyncSession, pair,
 ):
-    token = token_service.create_access_token(user.id)
+    token = pair["access_token"]
     async with session.begin():
         await session.execute(
             update(User).where(User.id == user.id).values(username="renamed", role=UserRole.ENGINEER)
@@ -56,15 +56,17 @@ async def test_me_reads_current_profile(
     assert response.status_code == 200
     assert response.json()["username"] == "renamed"
     assert response.json()["role"] == "engineer"
-    assert response.json()["last_login_at"] is None
+    async with session.begin():
+        last_login = await session.scalar(select(User.last_login_at).where(User.id == user.id))
+    assert UserResponse.model_validate(response.json()).last_login_at == last_login
     assert not session.in_transaction()
 
 
 @pytest.mark.parametrize("removed", [False, True], ids=["disabled", "deleted"])
 async def test_me_rejects_unavailable_account(
-    client: AsyncClient, user: UserResponse, session: AsyncSession, token_service: TokenService, removed,
+    client: AsyncClient, user: UserResponse, session: AsyncSession, pair, removed,
 ):
-    token = token_service.create_access_token(user.id)
+    token = pair["access_token"]
     statement = delete(User) if removed else update(User).values(is_active=False)
     async with session.begin():
         await session.execute(statement.where(User.id == user.id))
@@ -83,11 +85,13 @@ async def test_me_requires_bearer_token(client: AsyncClient, value):
 
 @pytest.mark.parametrize("reason", ["expired", "wrong_key", "refresh"])
 async def test_me_rejects_invalid_access_token(
-    client: AsyncClient, user: UserResponse, token_service: TokenService, reason: str,
+    client: AsyncClient, user: UserResponse, token_service: TokenService, pair, reason: str,
 ):
     now = datetime.now(UTC)
     claims = {
         "sub": str(user.id),
+        "sid": str(token_service.decode_access_token(pair["access_token"]).session_id),
+        "jti": str(token_service.decode_access_token(pair["access_token"]).jti),
         "iat": now - timedelta(minutes=2),
         "exp": now + timedelta(minutes=-1 if reason == "expired" else 10),
         "type": "refresh" if reason == "refresh" else "access",
@@ -97,8 +101,10 @@ async def test_me_rejects_invalid_access_token(
     assert_unauthorized(await client.get(ME, headers={"Authorization": f"Bearer {token}"}))
 
 
-async def test_openapi_declares_bearer_only_for_me(client: AsyncClient):
+async def test_openapi_declares_auth_schemes(client: AsyncClient):
     schema = (await client.get("/openapi.json")).json()
     assert schema["components"]["securitySchemes"]["BearerAuth"]["scheme"] == "bearer"
     assert schema["paths"][ME]["get"]["security"] == [{"BearerAuth": []}]
+    assert schema["paths"]["/api/v1/auth/logout"]["post"]["security"] == [{"BearerAuth": []}]
     assert not schema["paths"]["/api/v1/auth/login"]["post"].get("security")
+    assert not schema["paths"]["/api/v1/auth/refresh"]["post"].get("security")
