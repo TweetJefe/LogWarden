@@ -11,7 +11,7 @@ from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
 from logwarden.db.dependencies import get_session
 from logwarden.detection.models import Detection, DetectionRule
 from logwarden.evidence.models import Evidence
-from logwarden.incidents.models import Incident
+from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
 from logwarden.monitoring.models import LogCursor
@@ -60,6 +60,8 @@ ROUTES = [
     ),
     ("GET", "/incidents", Permission.INCIDENT_READ, None, 200),
     ("GET", "/incidents/{incident_id}", Permission.INCIDENT_READ, None, 200),
+    ("GET", "/incidents/{incident_id}/status-history", Permission.INCIDENT_READ, None, 200),
+    ("PATCH", "/incidents/{incident_id}/status", Permission.INCIDENT_UPDATE, {"status": "acknowledged"}, 200),
     ("POST", "/incidents", Permission.INCIDENT_CREATE, INCIDENT, 201),
     ("PATCH", "/incidents/{incident_id}", Permission.INCIDENT_UPDATE, {"description": "Changed"}, 200),
     ("GET", "/investigations", Permission.INVESTIGATION_LIST, None, 200),
@@ -89,7 +91,7 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, Investigation, Evidence):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
         session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))

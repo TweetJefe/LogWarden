@@ -79,7 +79,10 @@ def evaluate(rule: DetectionRule, entries: list[LogEntry], now: datetime) -> lis
     return detections
 
 
-async def detect(session: AsyncSession, service_id: UUID, entries: list[LogEntry], now: datetime) -> None:
+async def detect(session: AsyncSession, service_id: UUID, entries: list[LogEntry], now: datetime) -> list[Detection]:
+    events = []
     if entries:
         for rule in await RuleRepository(session).enabled(service_id):
-            session.add_all(evaluate(rule, entries, now))
+            events.extend(evaluate(rule, entries, now))
+        session.add_all(events)
+    return events

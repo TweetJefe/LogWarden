@@ -243,8 +243,10 @@ class Desktop:
         def loaded(items):
             if not items:
                 ttk.Label(self.content, text="Инцидентов на этой странице нет.").pack(anchor="w", pady=12)
-            rows = [(i.service_name, i.error_code, i.description, local_time(i.created_at))
-                    for i in items[:PAGE_SIZE]]
+            rows = [
+                (i.service_name, i.error_code if i.error_code is not None else "—", i.description, local_time(i.created_at))
+                for i in items[:PAGE_SIZE]
+            ]
             action = table(self.content, [("Сервис", 150), ("HTTP", 68), ("Описание", 350), ("Создан", 145)],
                            rows, lambda n: self.incident(items[n]))
             self.pager(items, offset, self.incidents, action)
@@ -269,7 +271,8 @@ class Desktop:
 
     def incident(self, incident, offset=0):
         self.screen(incident.service_name, self.incidents)
-        ttk.Label(self.content, text=f"HTTP {incident.error_code}   ·   {local_time(incident.created_at)}",
+        label = f"HTTP {incident.error_code}" if incident.error_code is not None else "Без HTTP-кода"
+        ttk.Label(self.content, text=f"{label}   ·   {local_time(incident.created_at)}",
                   style="Muted.TLabel").pack(anchor="w")
         description = tk.Text(self.content, height=3, wrap="word", borderwidth=0,
                               background=PAPER, foreground=INK, font=(self.family, 10))

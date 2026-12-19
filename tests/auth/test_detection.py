@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.detection.models import Detection, DetectionRule
+from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
 from logwarden.services.models import Service
@@ -19,7 +20,7 @@ RULE = {"name": "HTTP 500", "status_code": 500, "threshold": 2, "window_seconds"
 async def api(client, admin_headers, session, monkeypatch, tmp_path):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange):
             await connection.run_sync(model.__table__.create)
     monkeypatch.setattr("logwarden.services.dependencies.settings.log_source_root", tmp_path)
     client.headers.update(admin_headers)
@@ -110,6 +111,11 @@ async def test_across_polls_and_environments_with_history(api, sessions, tmp_pat
     assert (await api.delete(url)).status_code == 204
     saved, = (await api.get(history)).json()
     assert saved["rule_id"] is None and saved["rule_name"] == RULE["name"]
+    assert (await api.delete(prod)).status_code == 409
+    group, = (await api.get(prod + "/detection-groups")).json()
+    assert (await api.delete("/api/v1/incidents/" + group["incident_id"])).status_code == 204
+    saved_group, = (await api.get(prod + "/detection-groups")).json()
+    assert saved_group["incident_id"] is None
     assert (await api.delete(prod)).status_code == 204
 
 
@@ -153,19 +159,20 @@ async def test_detection_and_cursor_rollback_together(api, sessions, tmp_path, m
     await watcher.poll_logs(sessions, tmp_path)
     append(path, 0)
     append(path, 1)
-    detect = watcher.detect
+    record = watcher.record_detections
 
-    async def fail_after_detection(session, *args):
-        await detect(session, *args)
-        await session.flush()
+    async def fail_after_detection(repository, *args):
+        await record(repository, *args)
+        await repository.session.flush()
         raise RuntimeError("interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(watcher, "detect", fail_after_detection)
+        patch.setattr(watcher, "record_detections", fail_after_detection)
         async with sessions() as session:
             with pytest.raises(RuntimeError, match="interrupted"):
                 await watcher.poll_service(session, tmp_path, UUID(service.split("/")[-1]))
     assert (await api.get(service + "/monitoring")).json()["byte_offset"] == 0
+    assert (await api.get("/api/v1/incidents")).json() == []
     assert (await api.get(service + "/detection-groups")).json() == []
     async with sessions() as check:
         rule_id = (await api.get(service + "/detection-rules")).json()[0]["id"]
@@ -174,6 +181,7 @@ async def test_detection_and_cursor_rollback_together(api, sessions, tmp_path, m
     assert (await api.get(service + "/detections")).json() == []
     await watcher.poll_logs(sessions, tmp_path)
     assert len((await api.get(service + "/detections")).json()) == 1
+    assert len((await api.get("/api/v1/incidents")).json()) == 1
 
 
 async def test_groups_across_polls_preserve_history_and_support_pagination(api, sessions, tmp_path):
@@ -273,3 +281,50 @@ async def test_dedup_changes_keep_threshold_progress_and_reset_group(api, sessio
     result = (await api.get(groups)).json()
     assert len(result) == 4
     assert all(item["occurrence_count"] == 1 for item in result)
+
+
+async def test_one_incident_per_group_and_reopen_after_resolution(api, sessions, tmp_path, user):
+    base = "/api/v1/incidents"
+    service = await register(api)
+    threshold = {**RULE, "threshold": 1, "window_seconds": 1, "dedup_window_seconds": 10}
+    rule = (await api.post(service + "/detection-rules", json=threshold)).json()
+    path = tmp_path / "production.jsonl"
+    path.touch()
+    await watcher.poll_logs(sessions, tmp_path)
+    append(path, 0)
+    append(path, 3)
+    await watcher.poll_logs(sessions, tmp_path)
+    group, = (await api.get(service + "/detection-groups")).json()
+    filters = {"service_id": group["service_id"], "source": "automatic", "status": "open"}
+    item, = (await api.get(base, params=filters)).json()
+    assert item["id"] == group["incident_id"] and item["group_id"] == group["group_id"]
+    assert item["first_seen_at"] == group["first_seen_at"]
+    assert item["last_seen_at"] == group["last_seen_at"]
+    assert item["occurrence_count"] == 2 and item["error_code"] == 500
+    assert item["description"] == rule["name"]
+    assert (await api.get(base, params={"source": "manual"})).json() == []
+    assert (await api.get(base, params={"service_id": str(uuid4())})).json() == []
+    url = base + "/" + item["id"]
+    for change in [{"service_id": str(uuid4())}, {"service_name": "other"}, {"error_code": 400}]:
+        assert (await api.patch(url, json=change)).status_code == 409
+    assert (await api.patch(url, json={"description": "Investigating"})).status_code == 200
+    assert (await api.patch(url + "/status", json={"status": "acknowledged"})).status_code == 200
+    append(path, 5)
+    await watcher.poll_logs(sessions, tmp_path)
+    confirmed = (await api.get(url)).json()
+    assert confirmed["status"] == "acknowledged" and confirmed["occurrence_count"] == 3
+    assert confirmed["description"] == "Investigating"
+    assert (await api.patch(url + "/status", json={"status": "resolved"})).status_code == 200
+    await watcher.poll_logs(sessions, tmp_path)
+    assert (await api.get(url)).json()["status"] == "resolved"
+    append(path, 7)
+    append(path, 17)
+    await watcher.poll_logs(sessions, tmp_path)
+    assert len((await api.get(base, params=filters)).json()) == 2
+    reopened, = (await api.get(base, params={"group_id": group["group_id"]})).json()
+    assert reopened["id"] == item["id"] and reopened["status"] == "open"
+    assert not reopened["resolved_at"] and not reopened["acknowledged_at"]
+    assert reopened["occurrence_count"] == 4
+    changes = (await api.get(url + "/status-history")).json()
+    assert [change["actor_id"] for change in changes] == [None, str(user.id), str(user.id)]
+    assert changes[0]["from_status"] == "resolved" and changes[0]["to_status"] == "open"

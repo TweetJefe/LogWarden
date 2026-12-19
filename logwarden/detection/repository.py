@@ -1,9 +1,10 @@
 from uuid import UUID
 
-from sqlalchemy import RowMapping, func, select
+from sqlalchemy import RowMapping, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.detection.models import Detection, DetectionRule
+from logwarden.incidents.models import Incident
 
 
 class RuleRepository:
@@ -52,7 +53,10 @@ class RuleRepository:
             statement = statement.where(Detection.rule_id == rule_id)
         ranked = statement.subquery()
         page = (
-            select(ranked, ranked.c.triggered_at.label("last_seen_at"))
+            select(ranked, ranked.c.triggered_at.label("last_seen_at"), Incident.id.label("incident_id"))
+            .outerjoin(Incident, and_(
+                Incident.service_id == ranked.c.service_id, Incident.group_id == ranked.c.group_id,
+            ))
             .where(ranked.c.position == 1)
             .order_by(ranked.c.triggered_at.desc(), ranked.c.id.desc())
             .limit(limit).offset(offset)

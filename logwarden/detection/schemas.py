@@ -80,6 +80,7 @@ class DetectionResponse(DetectionSummary):
 
 
 class DetectionGroupResponse(DetectionSummary):
+    incident_id: UUID | None
     first_seen_at: datetime
     last_seen_at: datetime
     occurrence_count: int

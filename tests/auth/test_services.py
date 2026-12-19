@@ -11,7 +11,7 @@ from logwarden.db.dependencies import get_session
 from logwarden.detection.models import Detection, DetectionRule
 from logwarden.evidence.models import Evidence
 from logwarden.evidence.schemas import EvidenceResponse
-from logwarden.incidents.models import Incident
+from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
@@ -42,7 +42,7 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, Investigation, Evidence):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
 
     sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
@@ -222,7 +222,7 @@ async def test_monitoring_lifecycle(api, session, tmp_path):
 async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions, tmp_path):
     async with auth_sessions.begin() as session:
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection):
+        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange):
             await connection.run_sync(model.__table__.create)
         prod = Service(**PRODUCTION, is_monitoring_enabled=True)
         stage = Service(**STAGING, is_monitoring_enabled=True)
@@ -241,3 +241,63 @@ async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions
     await poll_logs(auth_sessions, tmp_path)
     async with auth_sessions.begin() as session:
         assert (await session.get(LogCursor, prod.id)).invalid_lines == 1
+
+
+async def test_manual_incident_lifecycle(api, user):
+    incident = await create(api, INCIDENTS, {**INCIDENT, "service_name": "payments"})
+    assert incident["source"] == "manual" and incident["group_id"] is None
+    assert incident["status"] == "open" and incident["occurrence_count"] == 1
+    assert incident["first_seen_at"] == incident["last_seen_at"] == incident["created_at"]
+    url = f"{INCIDENTS}/{incident['id']}"
+    history = url + "/status-history"
+    status = url + "/status"
+    assert (await api.get(history)).json() == []
+    assert (await api.patch(url, json={"status": "resolved"})).status_code == 422
+    for invalid in [{}, {"status": "closed"}, {"status": "open", "actor_id": str(uuid4())}]:
+        assert (await api.patch(status, json=invalid)).status_code == 422
+    missing = f"{INCIDENTS}/{uuid4()}"
+    assert (await api.get(missing + "/status-history")).status_code == 404
+    assert (await api.patch(missing + "/status", json={"status": "resolved"})).status_code == 404
+
+    acknowledged = (await api.patch(status, json={"status": "acknowledged"})).json()
+    assert acknowledged["acknowledged_at"] and not acknowledged["resolved_at"]
+    assert (await api.patch(status, json={"status": "acknowledged"})).json() == acknowledged
+    assert (await api.patch(status, json={"status": "open"})).status_code == 409
+    resolved = (await api.patch(status, json={"status": "resolved"})).json()
+    assert resolved["resolved_at"] and resolved["acknowledged_at"]
+    assert (await api.patch(status, json={"status": "acknowledged"})).status_code == 409
+    reopened = (await api.patch(status, json={"status": "open"})).json()
+    assert reopened["status"] == "open" and not reopened["resolved_at"] and not reopened["acknowledged_at"]
+    changes = (await api.get(history)).json()
+    assert [item["to_status"] for item in changes] == ["open", "resolved", "acknowledged"]
+    assert all(item["actor_id"] == str(user.id) for item in changes)
+    assert (await api.get(history, params={"limit": 1, "offset": 1})).json() == [changes[1]]
+    assert (await api.patch(status, json={"status": "resolved"})).status_code == 200
+    assert (await api.delete(url)).status_code == 204
+
+
+async def test_level_only_incident_and_evidence_use_log_time(api, tmp_path, session):
+    sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
+    prod = await create(api, SERVICES, {**PRODUCTION, "is_monitoring_enabled": True})
+    await create(api, f"{SERVICES}/{prod['id']}/detection-rules", {
+        "name": "Critical log", "level": "CRITICAL", "threshold": 1, "window_seconds": 10,
+        "dedup_window_seconds": 900,
+    })
+    path = tmp_path / "production.jsonl"
+    path.touch()
+    await poll_logs(sessions, tmp_path)
+    with path.open("a", encoding="utf-8") as log:
+        for minute in ("00", "12"):
+            log.write(json.dumps({
+                "timestamp": f"2026-01-01T10:{minute}:00Z", "service_name": "payments",
+                "level": "CRITICAL", "message": "database unavailable",
+            }) + "\n")
+    await poll_logs(sessions, tmp_path)
+    item, = (await api.get(INCIDENTS)).json()
+    assert item["description"] == "Critical log" and item["error_code"] is None
+    assert item["occurrence_count"] == 2 and item["source"] == "automatic"
+    assert (await api.get(RUNS)).json() == []
+    run = await investigation(api, item)
+    evidence = (await api.put(run + "/evidence")).json()
+    assert evidence["matched_count"] == 1 and evidence["lines"][0]["line_number"] == 2
+    assert (await api.delete(f"{INCIDENTS}/{item['id']}")).status_code == 409

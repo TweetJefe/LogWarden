@@ -8,6 +8,6 @@ class IncidentNotFoundError(Exception):
 
 
 class IncidentConflictError(Exception):
-    def __init__(self, incident_id: UUID):
+    def __init__(self, incident_id: UUID, message: str = "Incident has related investigations and cannot be deleted"):
         self.incident_id = incident_id
-        super().__init__("Incident has related investigations and cannot be deleted")
+        super().__init__(message)

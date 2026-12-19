@@ -54,7 +54,7 @@ class EvidenceService:
                 return EvidenceResponse.model_validate(existing)
 
             try:
-                center = (occurred_at or incident.created_at).astimezone(timezone.utc)
+                center = (occurred_at or incident.last_seen_at).astimezone(timezone.utc)
                 window_start = center - WINDOW_RADIUS
                 window_end = center + WINDOW_RADIUS
             except OverflowError as exc:
