@@ -7,7 +7,13 @@ from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permis
 from logwarden.auth.permissions import Permission
 from logwarden.users.dependencies import UserServiceDependency
 from logwarden.users.enums import UserRole
-from logwarden.users.schemas import UserCreate, UserResponse, UserRoleUpdate, UserUpdate
+from logwarden.users.schemas import (
+    UserCreate,
+    UserResponse,
+    UserRoleUpdate,
+    UserStatusUpdate,
+    UserUpdate,
+)
 
 router = APIRouter(prefix="/users", tags=["users"], responses=AUTHORIZATION_RESPONSES)
 
@@ -90,3 +96,22 @@ async def change_user_role(
     actor: Annotated[UserResponse, Depends(require_permission(Permission.USER_CHANGE_ROLE))],
 ) -> UserResponse:
     return await service.change_role(actor_id=actor.id, user_id=user_id, role=data.role)
+
+
+@router.patch(
+    "/{user_id}/status",
+    response_model=UserResponse,
+    description="Disabling a user revokes all active sessions. Re-enabling requires a new login.",
+    responses={
+        404: {"description": "User not found"},
+        409: {"description": "At least one active administrator is required"},
+        422: {"description": "Invalid user request"},
+    },
+)
+async def change_user_status(
+    user_id: UUID,
+    data: UserStatusUpdate,
+    service: UserServiceDependency,
+    actor: Annotated[UserResponse, Depends(require_permission(Permission.USER_CHANGE_STATUS))],
+) -> UserResponse:
+    return await service.change_status(actor_id=actor.id, user_id=user_id, is_active=data.is_active)

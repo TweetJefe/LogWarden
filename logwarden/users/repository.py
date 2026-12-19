@@ -108,8 +108,7 @@ class UserRepository:
                 target = user
         return admin_ids, target
 
-    async def update_role(self, user: User, role: UserRole) -> None:
-        user.role = role
+    async def save_changes(self, user: User) -> None:
         await self.session.flush()
         await self.session.refresh(user, attribute_names=["updated_at"])
 

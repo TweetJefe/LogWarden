@@ -4,8 +4,10 @@ from sqlalchemy.exc import IntegrityError
 
 from logwarden.auth.exceptions import PermissionDeniedError
 from logwarden.auth.passwords import PasswordService
+from logwarden.auth.repository import AuthRepository
 from logwarden.users.enums import UserRole
 from logwarden.users.exceptions import LastActiveAdminError, UsernameTakenError, UserNotFoundError
+from logwarden.users.models import User
 from logwarden.users.repository import UserRepository
 from logwarden.users.schemas import UserCreate, UserResponse, UserUpdate
 
@@ -15,9 +17,11 @@ class UserService:
     def __init__(
         self,
         repository: UserRepository,
+        auth_repository: AuthRepository,
         password_service: PasswordService,
     ):
         self.repository = repository
+        self.auth_repository = auth_repository
         self.password_service = password_service
 
     async def create_user(
@@ -109,6 +113,18 @@ class UserService:
 
             raise
 
+    async def _lock_admin_target(
+        self, *, actor_id: UUID, user_id: UUID, removes_admin: bool,
+    ) -> User:
+        admin_ids, user = await self.repository.lock_admins_and_target(user_id)
+        if actor_id not in admin_ids:
+            raise PermissionDeniedError()
+        if user is None:
+            raise UserNotFoundError("User not found")
+        if removes_admin and admin_ids == {user_id}:
+            raise LastActiveAdminError("At least one active administrator is required")
+        return user
+
     async def change_role(
         self,
         *,
@@ -117,17 +133,29 @@ class UserService:
         role: UserRole,
     ) -> UserResponse:
         async with self.repository.session.begin():
-            admin_ids, user = await self.repository.lock_admins_and_target(user_id)
-            if actor_id not in admin_ids:
-                raise PermissionDeniedError()
-
-            if user is None:
-                raise UserNotFoundError("User not found")
-
-            if role != UserRole.ADMIN and admin_ids == {user_id}:
-                raise LastActiveAdminError("At least one active administrator is required")
-
+            user = await self._lock_admin_target(
+                actor_id=actor_id, user_id=user_id, removes_admin=role != UserRole.ADMIN,
+            )
             if user.role != role:
-                await self.repository.update_role(user, role)
+                user.role = role
+                await self.repository.save_changes(user)
+
+            return UserResponse.model_validate(user)
+
+    async def change_status(
+        self,
+        *,
+        actor_id: UUID,
+        user_id: UUID,
+        is_active: bool,
+    ) -> UserResponse:
+        async with self.repository.session.begin():
+            user = await self._lock_admin_target(
+                actor_id=actor_id, user_id=user_id, removes_admin=not is_active,
+            )
+            if user.is_active != is_active:
+                user.is_active = is_active
+                await self.repository.save_changes(user)
+                await self.auth_repository.revoke_active_sessions(user_id)
 
             return UserResponse.model_validate(user)

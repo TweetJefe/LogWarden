@@ -7,6 +7,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.auth.dependencies import get_password_service
+from logwarden.auth.models import AuthSession
+from logwarden.auth.repository import AuthRepository
 from logwarden.db.dependencies import get_session
 from logwarden.main import app
 from logwarden.users.dependencies import get_user_repository, get_user_service
@@ -183,9 +185,10 @@ async def test_change_role_rejects_missing_user_and_invalid_data(client: AsyncCl
         assert response.json() == {"detail": "Invalid user request"}
 
 
-@pytest.mark.parametrize("demote_self, denied_status", [(True, 409), (False, 403)])
-async def test_concurrent_admin_demotions(
-    client: AsyncClient, auth_sessions, monkeypatch, credentials, demote_self, denied_status,
+@pytest.mark.parametrize("operations", [("role", "role"), ("status", "status"), ("role", "status")])
+@pytest.mark.parametrize("target_self, denied_status", [(True, 409), (False, 403)])
+async def test_concurrent_admin_changes(
+    client: AsyncClient, auth_sessions, monkeypatch, credentials, operations, target_self, denied_status,
 ):
     async def independent_session():
         async with auth_sessions() as session:
@@ -210,16 +213,116 @@ async def test_concurrent_admin_demotions(
 
     monkeypatch.setattr(UserRepository, "lock_admins_and_target", simultaneous_lock)
 
-    async def demote(index):
-        target_id = admins[index if demote_self else 1 - index][0]
+    async def change(index):
+        target_id = admins[index if target_self else 1 - index][0]
+        operation = operations[index]
+        body = {"role": "viewer"} if operation == "role" else {"is_active": False}
         return await client.patch(
-            f"{USERS}/{target_id}/role", headers=admins[index][1], json={"role": "viewer"},
+            f"{USERS}/{target_id}/{operation}", headers=admins[index][1], json=body,
         )
 
     async with asyncio.timeout(10):
-        results = await asyncio.gather(demote(0), demote(1))
+        results = await asyncio.gather(change(0), change(1))
 
     assert sorted(response.status_code for response in results) == [200, denied_status]
     async with auth_sessions() as session:
-        roles = await session.scalars(select(User.role).where(User.is_active.is_(True)))
-        assert sorted(roles) == [UserRole.ADMIN, UserRole.VIEWER]
+        users = (await session.scalars(select(User))).all()
+        assert len(users) == 2
+        assert sum(user.is_active and user.role == UserRole.ADMIN for user in users) == 1
+        winner = next(i for i, result in enumerate(results) if result.status_code == 200)
+        if operations[winner] == "status":
+            assert sum(not user.is_active for user in users) == 1
+        else:
+            assert sorted(user.role for user in users) == [UserRole.ADMIN, UserRole.VIEWER]
+
+
+async def test_disable_revokes_all_logins_and_enable_requires_new_login(
+    client: AsyncClient, admin_headers, session: AsyncSession,
+):
+    member = (await client.post(USERS, headers=admin_headers, json=MEMBER)).json()
+    url = f"{USERS}/{member['id']}/status"
+    pairs = [(await client.post("/api/v1/auth/login", json=MEMBER)).json() for _ in range(2)]
+
+    async def assert_rejected():
+        for pair in pairs:
+            headers = {"Authorization": f"Bearer {pair['access_token']}"}
+            assert (await client.get("/api/v1/auth/me", headers=headers)).status_code == 401
+            body = {"refresh_token": pair["refresh_token"]}
+            assert (await client.post("/api/v1/auth/refresh", json=body)).status_code == 401
+
+    disabled = await client.patch(url, headers=admin_headers, json={"is_active": False})
+    assert disabled.status_code == 200
+    assert set(disabled.json()) == PUBLIC_FIELDS
+    assert disabled.json()["is_active"] is False
+    assert disabled.json()["role"] == member["role"]
+    assert disabled.json()["username"] == member["username"]
+    async with session.begin():
+        revoked = await session.scalars(
+            select(AuthSession.revoked_at).where(AuthSession.user_id == UUID(member["id"]))
+        )
+        times = revoked.all()
+        assert len(times) == 2 and all(times)
+    await assert_rejected()
+    assert (await client.post("/api/v1/auth/login", json=MEMBER)).status_code == 401
+    repeat = await client.patch(url, headers=admin_headers, json={"is_active": False})
+    assert repeat.json() == disabled.json()
+
+    enabled = await client.patch(url, headers=admin_headers, json={"is_active": True})
+    assert enabled.status_code == 200
+    assert enabled.json()["is_active"] is True
+    await assert_rejected()
+    login = await client.post("/api/v1/auth/login", json=MEMBER)
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert (await client.patch(url, headers=admin_headers, json={"is_active": True})).status_code == 200
+    assert (await client.get("/api/v1/auth/me", headers=headers)).status_code == 200
+
+
+async def test_cannot_disable_last_active_admin(
+    client: AsyncClient, admin_headers, user, session: AsyncSession,
+):
+    async with session.begin():
+        session.add(User(
+            username="disabled", role=UserRole.ADMIN, is_active=False, password_hash="unused",
+        ))
+    response = await client.patch(
+        f"{USERS}/{user.id}/status", headers=admin_headers, json={"is_active": False},
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": "At least one active administrator is required"}
+    assert (await client.get(USERS, headers=admin_headers)).status_code == 200
+
+
+async def test_status_rejects_missing_user_and_invalid_body(client: AsyncClient, admin_headers, user):
+    missing = await client.patch(
+        f"{USERS}/{uuid4()}/status", headers=admin_headers, json={"is_active": False},
+    )
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "User not found"}
+    for body in (
+        {}, {"is_active": None}, {"is_active": 0}, {"is_active": "false"},
+        {"is_active": True, "role": "viewer"}, {"is_active": True, "password": MEMBER["password"]},
+    ):
+        response = await client.patch(f"{USERS}/{user.id}/status", headers=admin_headers, json=body)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid user request"}
+
+
+async def test_status_and_revocation_roll_back_together(client: AsyncClient, admin_headers, monkeypatch):
+    member = (await client.post(USERS, headers=admin_headers, json=MEMBER)).json()
+    login = await client.post("/api/v1/auth/login", json=MEMBER)
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    revoke = AuthRepository.revoke_active_sessions
+
+    async def fail_after_revocation(repository, user_id):
+        await revoke(repository, user_id)
+        raise RuntimeError("Simulated failure")
+
+    monkeypatch.setattr(AuthRepository, "revoke_active_sessions", fail_after_revocation)
+    with pytest.raises(RuntimeError, match="Simulated failure"):
+        await client.patch(
+            f"{USERS}/{member['id']}/status", headers=admin_headers, json={"is_active": False},
+        )
+    profile = await client.get("/api/v1/auth/me", headers=headers)
+    assert profile.status_code == 200
+    assert profile.json()["is_active"] is True

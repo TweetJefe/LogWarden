@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from logwarden.auth.dependencies import PasswordServiceDependency
+from logwarden.auth.repository import AuthRepository
 from logwarden.db.dependencies import SessionDependency
 from logwarden.users.repository import UserRepository
 from logwarden.users.service import UserService
@@ -26,6 +27,7 @@ def get_user_service(
 ) -> UserService:
     return UserService(
         repository=repository,
+        auth_repository=AuthRepository(repository.session),
         password_service=password_service,
     )
 

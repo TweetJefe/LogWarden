@@ -22,6 +22,7 @@ class Permission(StrEnum):
     USER_CREATE = "user:create"
     USER_UPDATE = "user:update"
     USER_CHANGE_ROLE = "user:change_role"
+    USER_CHANGE_STATUS = "user:change_status"
 
 
 _VIEWER = frozenset({
@@ -47,6 +48,7 @@ _ADMIN = _ENGINEER | {
     Permission.USER_CREATE,
     Permission.USER_UPDATE,
     Permission.USER_CHANGE_ROLE,
+    Permission.USER_CHANGE_STATUS,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({
