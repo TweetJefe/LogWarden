@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from logwarden.auth.exceptions import InvalidTokenError
@@ -11,9 +11,10 @@ bearer = HTTPBearer(scheme_name="BearerAuth", bearerFormat="JWT", auto_error=Fal
 
 
 def get_access_token(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> str:
-    if credentials is None:
+    if credentials is None or len(request.headers.getlist("authorization")) != 1:
         raise InvalidTokenError()
     return credentials.credentials
 

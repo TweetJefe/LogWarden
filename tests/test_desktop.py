@@ -148,3 +148,13 @@ def test_remote_login_requires_https():
     api = DesktopApi("http://remote.test", transport=httpx.MockTransport(lambda _: pytest.fail()))
     with pytest.raises(ApiError, match="HTTPS"):
         api.login("alex", "sample")
+
+
+def test_login_rate_limit_shows_retry_delay():
+    def serve(request):
+        return httpx.Response(429, headers={"Retry-After": "42"})
+
+    api = DesktopApi("https://remote.test", transport=httpx.MockTransport(serve))
+    with pytest.raises(ApiError, match="42"):
+        api.login("alex", "sample")
+    assert api.profile is None

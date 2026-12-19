@@ -108,3 +108,8 @@ async def test_openapi_declares_auth_schemes(client: AsyncClient):
     assert schema["paths"]["/api/v1/auth/logout"]["post"]["security"] == [{"BearerAuth": []}]
     assert not schema["paths"]["/api/v1/auth/login"]["post"].get("security")
     assert not schema["paths"]["/api/v1/auth/refresh"]["post"].get("security")
+
+
+async def test_duplicate_authorization_headers_rejected(client: AsyncClient, pair):
+    header = ("Authorization", f"Bearer {pair['access_token']}")
+    assert_unauthorized(await client.get(ME, headers=[header, header]))

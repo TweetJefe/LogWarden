@@ -1,12 +1,10 @@
 import asyncio
-import os
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import delete, select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.auth.dependencies import get_password_service
 from logwarden.auth.models import AuthSession
@@ -121,38 +119,19 @@ async def test_refresh_validation_does_not_echo_input(client: AsyncClient, body)
     assert response.headers["cache-control"] == "no-store"
 
 
-async def test_parallel_rotation(client: AsyncClient, credentials, monkeypatch):
-    url = os.getenv("LOGWARDEN_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to run with independent PostgreSQL connections")
-
-    schema = "test_rotation_" + uuid4().hex
-    engine = create_async_engine(url, connect_args={"options": f"-csearch_path={schema},pg_catalog"})
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
+async def test_parallel_rotation(client: AsyncClient, credentials, monkeypatch, auth_sessions):
 
     async def independent_session():
-        async with sessions() as session:
+        async with auth_sessions() as session:
             yield session
 
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text(f"CREATE SCHEMA {schema}"))
-            await conn.run_sync(User.__table__.create)
-            await conn.run_sync(AuthSession.__table__.create)
-        async with sessions() as session:
-            service = get_user_service(get_user_repository(session), get_password_service())
-            await service.create_user(UserCreate(**credentials))
-
-        monkeypatch.setitem(app.dependency_overrides, get_session, independent_session)
-        pair = (await client.post(LOGIN, json=credentials)).json()
-        results = await asyncio.gather(rotate(client, pair), rotate(client, pair))
-        assert sorted(r.status_code for r in results) == [200, 401]
-        fresh = next(r.json() for r in results if r.status_code == 200)
-        assert (await rotate(client, fresh)).status_code == 401
-        assert (await client.get(ME, headers=bearer(fresh))).status_code == 401
-    finally:
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        finally:
-            await engine.dispose()
+    async with auth_sessions() as session:
+        service = get_user_service(get_user_repository(session), get_password_service())
+        await service.create_user(UserCreate(**credentials))
+    monkeypatch.setitem(app.dependency_overrides, get_session, independent_session)
+    pair = (await client.post(LOGIN, json=credentials)).json()
+    results = await asyncio.gather(rotate(client, pair), rotate(client, pair))
+    assert sorted(r.status_code for r in results) == [200, 401]
+    fresh = next(r.json() for r in results if r.status_code == 200)
+    assert (await rotate(client, fresh)).status_code == 401
+    assert (await client.get(ME, headers=bearer(fresh))).status_code == 401

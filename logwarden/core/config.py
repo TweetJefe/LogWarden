@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     database_url: str
 
+    login_account_limit: int = Field(default=5, ge=1, le=100000)
+    login_ip_limit: int = Field(default=30, ge=1, le=100000)
+    login_window_seconds: int = Field(default=60, ge=1, le=86400)
+
     jwt_secret_key: SecretStr | None = None
 
     jwt_refresh_token_expire_days: int = Field(default=7, gt=0, le=3650)

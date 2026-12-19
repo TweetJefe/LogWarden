@@ -78,3 +78,11 @@ def test_invalid_token(token_service: TokenService, claims, kind, reason):
     decode = token_service.decode_access_token if kind == "access" else token_service.decode_refresh_token
     with pytest.raises(InvalidTokenError):
         decode(token)
+
+
+@pytest.mark.parametrize("field", ["iat", "exp"])
+def test_timestamp_must_be_an_integer(token_service: TokenService, claims, field):
+    claims[field] = str(int(claims[field].timestamp()))
+    token = jwt.encode(claims, token_service.secret_key.get_secret_value(), algorithm="HS256")
+    with pytest.raises(InvalidTokenError):
+        token_service.decode_access_token(token)

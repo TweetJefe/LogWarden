@@ -85,6 +85,11 @@ class DesktopApi:
             response = self._send("POST", "auth/login", json={"username": username, "password": password})
             if response.status_code == 401:
                 raise ApiError("Неверное имя пользователя или пароль.")
+            if response.status_code == 429:
+                wait = response.headers.get("Retry-After", "")
+                if wait.isdecimal() and len(wait) <= 5:
+                    raise ApiError(f"Слишком много попыток входа. Повторите через {wait} с.")
+                raise ApiError("Слишком много попыток входа. Попробуйте позже.")
             if response.status_code == 422:
                 raise ApiError("Проверьте формат имени пользователя и пароля.")
             self._tokens = self._parse(response, TokenResponse)

@@ -1,7 +1,9 @@
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError
+from logwarden.auth.audit import audit
+from logwarden.auth.exceptions import InvalidCredentialsError, InvalidTokenError, LoginRateLimitError
+from logwarden.auth.limits import LoginLimiter, LoginScope
 from logwarden.auth.models import AuthSession
 from logwarden.auth.passwords import PasswordService
 from logwarden.auth.repository import AuthRepository
@@ -17,11 +19,13 @@ class AuthService:
         self,
         user_repository: UserRepository,
         auth_repository: AuthRepository,
+        login_limiter: LoginLimiter,
         password_service: PasswordService,
         token_service: TokenService,
     ):
         self.user_repository = user_repository
         self.auth_repository = auth_repository
+        self.login_limiter = login_limiter
         self.password_service = password_service
         self.token_service = token_service
 
@@ -57,21 +61,44 @@ class AuthService:
         async with self.auth_repository.session.begin():
             session, _ = await self._active_session(claims, lock=True)
             session.revoked_at = datetime.now(UTC)
+        audit("auth.logout", user_id=claims.user_id)
 
     async def refresh(self, data: RefreshRequest) -> TokenResponse:
         claims = self.token_service.decode_refresh_token(data.refresh_token.get_secret_value())
         async with self.auth_repository.session.begin():
             session, _ = await self._active_session(claims, lock=True)
-            if claims.jti == session.refresh_jti:
+            if claims.jti != session.refresh_jti:
+                session.revoked_at = datetime.now(UTC)
+                pair = None
+            else:
                 session.refresh_jti = uuid4()
                 session.refreshed_at = datetime.now(UTC)
-                return self._issue_pair(session)
+                pair = self._issue_pair(session)
 
-            session.revoked_at = datetime.now(UTC)
+        if pair is None:
+            audit("auth.refresh.reuse", user_id=claims.user_id, warning=True)
+            raise InvalidTokenError()
+        audit("auth.refresh.success", user_id=claims.user_id)
+        return pair
 
-        raise InvalidTokenError()
+    async def login(self, data: LoginRequest, *, client_host: str) -> TokenResponse:
+        scope = self.login_limiter.scope(client_host, data.username)
+        try:
+            deadline = await self.login_limiter.reserve(scope)
+            pair, user_id = await self._authenticate(data, scope, deadline)
+        except LoginRateLimitError:
+            audit("auth.login.limited", scope=scope, warning=True)
+            raise
+        except InvalidCredentialsError:
+            audit("auth.login.failed", scope=scope, warning=True)
+            raise
 
-    async def login(self, data: LoginRequest) -> TokenResponse:
+        audit("auth.login.success", user_id=user_id, scope=scope)
+        return pair
+
+    async def _authenticate(
+        self, data: LoginRequest, scope: LoginScope, deadline: datetime,
+    ) -> tuple[TokenResponse, UUID]:
         async with self.user_repository.session.begin():
             user = await self.user_repository.get_by_username(data.username)
 
@@ -101,4 +128,5 @@ class AuthService:
                 expires_at=datetime.now(UTC).replace(microsecond=0) + self.token_service.session_lifetime,
             )
             self.auth_repository.add(session)
-            return self._issue_pair(session)
+            await self.login_limiter.record_success(scope, deadline)
+            return self._issue_pair(session), user.id

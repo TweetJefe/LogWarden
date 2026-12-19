@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from logwarden.auth.models import AuthSession
+from logwarden.auth.models import AuthSession, LoginWindow
 from logwarden.users.models import User
 
 
@@ -35,6 +35,7 @@ async def session() -> AsyncIterator[AsyncSession]:
             await conn.execute(text(f"SET LOCAL search_path TO {schema}, pg_catalog"))
             await conn.run_sync(User.__table__.create)
             await conn.run_sync(AuthSession.__table__.create)
+            await conn.run_sync(LoginWindow.__table__.create)
             async with AsyncSession(
                 bind=conn, join_transaction_mode="create_savepoint", expire_on_commit=False,
             ) as session:

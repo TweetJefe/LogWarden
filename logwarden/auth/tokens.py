@@ -53,6 +53,8 @@ class TokenService:
         return self._decode(token, "refresh")
 
     def _decode(self, token: str, expected: Literal["access", "refresh"]) -> TokenClaims:
+        if len(token) > 4096:
+            raise InvalidTokenError()
         try:
             payload = jwt.decode(
                 token,
@@ -60,7 +62,9 @@ class TokenService:
                 algorithms=[self.ALGORITHM],
                 options={"require": ["sub", "sid", "jti", "iat", "exp", "type"]},
             )
-            if payload["type"] != expected:
+            if type(payload["iat"]) is not int or type(payload["exp"]) is not int:
+                raise InvalidTokenError()
+            if payload["exp"] <= payload["iat"] or payload["type"] != expected:
                 raise InvalidTokenError()
             if not all(isinstance(payload[key], str) for key in ("sub", "sid", "jti")):
                 raise InvalidTokenError()

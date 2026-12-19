@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Request, Response, status
 
 from logwarden.auth.current_user import AccessTokenDependency, CurrentUserDependency
 from logwarden.auth.login_dependencies import AuthServiceDependency
@@ -21,16 +21,21 @@ router = APIRouter(
     responses={
         401: {"description": "Invalid username or password"},
         422: {"description": "Invalid login request"},
+        429: {
+            "description": "Too many login attempts",
+            "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+        },
     },
 )
 async def login(
     data: LoginRequest,
+    request: Request,
     service: AuthServiceDependency,
     response: Response,
 ) -> TokenResponse:
     response.headers.update(AUTH_HEADERS)
 
-    return await service.login(data)
+    return await service.login(data, client_host=request.client.host if request.client else "unknown")
 
 
 @router.post(
