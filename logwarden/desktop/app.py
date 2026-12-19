@@ -16,6 +16,7 @@ from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.evidence.api import group_api_errors
 from logwarden.incidents.schemas import IncidentCreate
+from logwarden.investigations.metrics import AnalysisMetrics
 from logwarden.investigations.schemas import InvestigationCreate
 from logwarden.reports.export import ReportFormat, render_report
 from logwarden.reports.models import Report
@@ -26,6 +27,28 @@ def run_status(run):
         return "В очереди"
     return {"pending": "Готово к запуску", "running": "Идёт расследование",
             "completed": "Завершено", "failed": "Ошибка", "cancelled": "Отменено"}[run.status]
+
+
+def format_agent_metrics(metrics: AnalysisMetrics) -> str:
+    names = {
+        "log": "Логи", "git": "Git", "api": "API",
+        "investigator": "Сопоставление гипотез", "report": "Сборка отчёта",
+    }
+    statuses = {"completed": "готово", "failed": "ошибка", "skipped": "пропущено"}
+    attempts = sum(step.http_attempts for step in metrics.steps)
+    lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {attempts}"]
+    for step in metrics.steps:
+        parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        if step.prompt_version:
+            parts.append(step.prompt_version)
+        if step.http_attempts:
+            parts.append(f"HTTP-попыток {step.http_attempts}")
+            if step.input_tokens is None or step.output_tokens is None:
+                parts.append("расход токенов неизвестен")
+            else:
+                parts.append(f"токены на входе {step.input_tokens}, на выходе {step.output_tokens}")
+        lines.append(" · ".join(parts))
+    return "\n".join(lines) + "\n"
 
 
 class Desktop:
@@ -497,6 +520,9 @@ class Desktop:
                 show_final_report(result.final_report)
             else:
                 show_legacy_report(result)
+            if result.agent_metrics:
+                text.insert("end", "Выполнение агентов\n", "heading")
+                text.insert("end", format_agent_metrics(result.agent_metrics))
             if result.api_errors:
                 text.insert("end", "HTTP-ошибки по маршрутам в снимке\n", "heading")
                 for group in group_api_errors(result.api_errors):

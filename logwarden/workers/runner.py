@@ -24,6 +24,7 @@ from logwarden.investigations.agents.log_analyst import analyze_logs
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.workflow import run_investigation
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
+from logwarden.investigations.metrics import AnalysisTrace
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
 from logwarden.logs.enums import LogLevel
@@ -115,12 +116,16 @@ async def process_one(
                     root_cause_analyzer = partial(
                         analyze_root_cause, model_name=claim.model_name, api_key=openrouter_api_key,
                     )
-                state = await run_investigation(
-                    snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
-                    git_evidence=analysis.git.commits if analysis.git else (),
-                    api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
-                    root_cause_analyzer=root_cause_analyzer,
-                )
+                trace = AnalysisTrace()
+                try:
+                    state = await run_investigation(
+                        snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
+                        git_evidence=analysis.git.commits if analysis.git else (),
+                        api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
+                        root_cause_analyzer=root_cause_analyzer, trace=trace,
+                    )
+                finally:
+                    analysis.agent_metrics = trace.snapshot()
                 analysis.report = state.require_report()
                 analysis.final_report = state.final_report
                 analysis.root_cause_analysis = state.root_cause_analysis

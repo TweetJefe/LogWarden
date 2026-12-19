@@ -17,6 +17,7 @@ from logwarden.investigations.agents.contracts import (
 from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
 from logwarden.investigations.agents.investigator import InvestigatorAgent, RootCauseAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
+from logwarden.investigations.metrics import AnalysisTrace, Stage
 from logwarden.investigations.report_input import prepare_evidence
 from logwarden.investigations.state import InvestigationState
 from logwarden.reports.agent import ReportWriterAgent
@@ -27,7 +28,7 @@ from logwarden.reports.schemas import Hypothesis, ReportResponse
 logger = logging.getLogger(__name__)
 
 
-async def _run_optional(data: AgentInput, analysis: Awaitable[AgentResult]) -> dict[str, tuple[AgentResult, ...]]:
+async def _run_optional(data: AgentInput, analysis: Awaitable[AgentResult]) -> AgentResult:
     try:
         result = await analysis
         result.validate_for(data)
@@ -40,7 +41,7 @@ async def _run_optional(data: AgentInput, analysis: Awaitable[AgentResult]) -> d
             investigation_id=data.context.investigation_id, agent=data.agent,
             status=AgentStatus.FAILED, summary="Не удалось завершить дополнительный анализ.",
         )
-    return {"results": (result,)}
+    return result
 
 
 def finalize(state: InvestigationState) -> dict[str, ReportResponse | Report]:
@@ -71,7 +72,9 @@ async def run_investigation(
     api_evidence: tuple[ApiEvidence, ...] = (),
     api_analyzer: ApiAnalyzer | None = None,
     root_cause_analyzer: RootCauseAnalyzer | None = None,
+    trace: AnalysisTrace | None = None,
 ) -> InvestigationState:
+    trace = trace or AnalysisTrace()
     initial = InvestigationState(
         context=InvestigationContext(
             investigation_id=snapshot.investigation_id, incident_id=incident_id,
@@ -83,12 +86,20 @@ async def run_investigation(
     log_analyst = LogAnalystAgent(analyze)
 
     async def analyze_evidence(state: InvestigationState):
-        result = await log_analyst.run(state.for_agent(Analyst.LOG))
-        return {"results": (result,)}
+        with trace.measure(Stage.LOG) as step:
+            result = await log_analyst.run(state.for_agent(Analyst.LOG))
+            step.status = result.status
+            return {"results": (result,)}
+
+    def write_report(state: InvestigationState):
+        with trace.measure(Stage.REPORT) as step:
+            report = finalize(state)
+            step.status = AgentStatus.COMPLETED
+            return report
 
     graph = StateGraph(InvestigationState)
     graph.add_node("log_analyst", analyze_evidence)
-    graph.add_node("finalize", finalize)
+    graph.add_node("finalize", write_report)
     graph.add_edge(START, "log_analyst")
     branches: list[str] = []
 
@@ -96,10 +107,13 @@ async def run_investigation(
         git_analyst = GitAnalystAgent(git_analyzer)
 
         async def analyze_commits(state: InvestigationState):
-            logs = next(item for item in state.results if item.agent == Analyst.LOG)
-            data = state.for_agent(Analyst.GIT)
-            summary = logs.summary if logs.status == AgentStatus.COMPLETED else None
-            return await _run_optional(data, git_analyst.run(data, log_summary=summary))
+            with trace.measure(Stage.GIT) as step:
+                logs = next(item for item in state.results if item.agent == Analyst.LOG)
+                data = state.for_agent(Analyst.GIT)
+                summary = logs.summary if logs.status == AgentStatus.COMPLETED else None
+                result = await _run_optional(data, git_analyst.run(data, log_summary=summary))
+                step.status = result.status
+                return {"results": (result,)}
 
         graph.add_node("git_analyst", analyze_commits)
         branches.append("git_analyst")
@@ -108,8 +122,11 @@ async def run_investigation(
         api_analyst = ApiAnalystAgent(api_analyzer)
 
         async def analyze_endpoints(state: InvestigationState):
-            data = state.for_agent(Analyst.API)
-            return await _run_optional(data, api_analyst.run(data))
+            with trace.measure(Stage.API) as step:
+                data = state.for_agent(Analyst.API)
+                result = await _run_optional(data, api_analyst.run(data))
+                step.status = result.status
+                return {"results": (result,)}
 
         graph.add_node("api_analyst", analyze_endpoints)
         branches.append("api_analyst")
@@ -121,7 +138,10 @@ async def run_investigation(
         investigator = InvestigatorAgent(root_cause_analyzer)
 
         async def synthesize(state: InvestigationState):
-            return {"root_cause_analysis": await investigator.run(state)}
+            with trace.measure(Stage.INVESTIGATOR) as step:
+                analysis = await investigator.run(state)
+                step.status = analysis.status
+                return {"root_cause_analysis": analysis}
 
         graph.add_node("investigator", synthesize)
         graph.add_edge(sources, "investigator")

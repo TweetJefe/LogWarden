@@ -92,6 +92,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 detail = await service.get_by_id(started.id)
                 assert detail.status == "completed" and detail.finished_at >= detail.started_at
                 assert detail.result.analyzed_lines == 3
+                assert detail.result.agent_metrics is None
                 row, = detail.result.api_errors
                 assert row.line_number == 1 and row.status_code == 503
                 assert detail.result.api_analysis is None
@@ -122,6 +123,8 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 missing_key = await service.get_by_id(no_key_id)
                 assert missing_key.status == "failed" and "OPENROUTER_API_KEY" in missing_key.error_message
                 assert missing_key.result.errors and missing_key.result.report is None
+                step, = missing_key.result.agent_metrics.steps
+                assert step.status == "failed" and step.http_attempts == 0 and step.input_tokens is None
 
                 async def fake_analyze(lines, model_name, api_key):
                     assert model_name == "vendor/model" and api_key.get_secret_value() == "test-key"
@@ -158,6 +161,9 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 assert partial.status == "completed" and partial.error_message is None
                 assert partial.result.report == ready.result.report
                 assert partial.result.git_analysis.status == "failed"
+                assert [step.status for step in partial.result.agent_metrics.steps] == [
+                    "completed", "failed", "completed",
+                ]
                 log, git = partial.result.final_report.sections
                 assert log.summary == ready.result.report.summary
                 assert git.source == "git" and git.status == "failed" and not git.findings

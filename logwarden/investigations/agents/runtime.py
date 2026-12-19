@@ -3,11 +3,12 @@ import asyncio
 import httpx
 from pydantic import BaseModel, SecretStr
 from pydantic_ai import Agent, ModelAPIError, ModelHTTPError
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from logwarden.integrations.openrouter import openrouter_model
 from logwarden.investigations.agents.prompts import AgentSpec
 from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.investigations.metrics import current_step
 
 AGENT_TIMEOUT_SECONDS = 60
 HTTP_TIMEOUT_SECONDS = 30
@@ -20,6 +21,9 @@ async def run_agent[Output: BaseModel](
     model_name: str,
     api_key: SecretStr | None,
 ) -> Output:
+    step = current_step.get()
+    if step is not None:
+        step.prompt_version = spec.name
     if api_key is None or not api_key.get_secret_value().strip():
         raise ReportGenerationError("Set OPENROUTER_API_KEY on the worker to generate an AI report")
 
@@ -28,6 +32,8 @@ async def run_agent[Output: BaseModel](
             asyncio.timeout(AGENT_TIMEOUT_SECONDS),
             httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client,
         ):
+            if step is not None:
+                client.event_hooks["request"].append(step.count_attempt)
             agent = Agent(
                 openrouter_model(model_name, api_key, client),
                 name=spec.name,
@@ -36,7 +42,12 @@ async def run_agent[Output: BaseModel](
                 model_settings={"max_tokens": spec.max_tokens},
                 retries=0,
             )
-            result = await agent.run(payload, usage_limits=UsageLimits(request_limit=1))
+            usage = RunUsage()
+            try:
+                result = await agent.run(payload, usage=usage, usage_limits=UsageLimits(request_limit=1))
+            finally:
+                if step is not None:
+                    step.record_tokens(usage.input_tokens, usage.output_tokens)
             return result.output
     except TimeoutError:
         raise ReportGenerationError("OpenRouter analysis timed out") from None

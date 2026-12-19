@@ -120,6 +120,12 @@ def test_from_log_to_report_and_inbox(stack, completed):
 
         requests = requests_for(stack, run.model_name)
         assert len(requests) == 4
+        metrics = run.result.agent_metrics
+        assert [step.stage for step in metrics.steps] == ["log", "git", "api", "investigator", "report"]
+        assert [step.input_tokens for step in metrics.steps] == [100, 200, 300, 400, None]
+        assert [step.output_tokens for step in metrics.steps] == [15, 15, 15, 15, None]
+        assert [step.http_attempts for step in metrics.steps] == [1, 1, 1, 1, 0]
+        assert all(step.status == "completed" and step.duration_ms <= metrics.duration_ms for step in metrics.steps)
         prompts = [
             json.loads(message["content"]) for request in requests
             for message in request["messages"] if message["role"] == "user"
@@ -196,6 +202,9 @@ def test_invalid_citation_produces_failure_notification(stack):
         assert run.status == "failed" and "outside the supplied evidence" in run.error_message
         assert run.result.report is None and run.result.git is None
         assert run.result.final_report is None
+        failed_step, = run.result.agent_metrics.steps
+        assert failed_step.stage == "log" and failed_step.status == "failed"
+        assert failed_step.http_attempts == 1 and failed_step.input_tokens == 100
         assert client.evidence(run.id).matched_count == 2
         failed, opened = [n for n in client.notifications(0) if n.incident_id == incident.id]
         assert opened.kind == NotificationKind.INCIDENT_CREATED
@@ -254,6 +263,8 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         content = report.get("1.0", "end")
         assert f"Итог расследования · {service.name}" in content
         assert content.count("Что проверить дальше") == 1
+        assert "Выполнение агентов" in content and "HTTP-попыток 4" in content
+        assert "токены на входе 400, на выходе 15" in content
         assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
         assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)
         assert run.result.report.summary in content
@@ -282,6 +293,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert run.result.root_cause_analysis.summary in markdown
         exported = json.loads((tmp_path / f"logwarden-{run.id}.json").read_text(encoding="utf-8"))
         assert exported == run.result.final_report.model_dump(mode="json")
+        assert "agent_metrics" not in exported and "log_analyst_v2" not in markdown
         assert ui.api.unread_count() == before - 1
         assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))
         click("Открыть снимок")
