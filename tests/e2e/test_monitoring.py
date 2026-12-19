@@ -116,6 +116,7 @@ def test_from_log_to_report_and_inbox(stack, completed):
         prompt, = [message["content"] for message in request["messages"] if message["role"] == "user"]
         selected, = json.loads(prompt)
         assert selected["line_number"] == 3 and selected["message"] == "database timeout"
+        assert selected["status_code"] == 500
         for excluded in ("synthetic-filter-marker", "local-trace-only", "historical failure", "second burst"):
             assert excluded not in payload
         evidence = client.evidence(run.id)

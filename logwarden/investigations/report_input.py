@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime
 
 from logwarden.evidence.items import MAX_MESSAGE_CHARS, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
@@ -8,7 +9,7 @@ from logwarden.logs.schemas import LogEntry
 
 MAX_LINES = 20
 MAX_PAYLOAD_BYTES = 8192
-PRIORITY = {"CRITICAL": 0, "ERROR": 1, "WARNING": 2}
+PRIORITY = {"CRITICAL": 0, "ERROR": 1, "WARNING": 2, "INFO": 3, "DEBUG": 4}
 
 
 SENSITIVE = re.compile(
@@ -26,10 +27,33 @@ def encode_lines(lines: list[PromptLine]) -> str:
 
 
 def prompt_line(item: LogEvidence) -> PromptLine:
-    return PromptLine(
+    line = PromptLine(
         line_number=item.line_number, timestamp=item.timestamp.isoformat(),
         level=item.level.value, message=item.message,
     )
+    if item.status_code is not None:
+        line["status_code"] = item.status_code
+    return line
+
+
+def priority(row: LogEvidence) -> int:
+    severity = PRIORITY[row.level]
+    if row.status_code is not None and row.status_code >= 500:
+        return min(severity, PRIORITY["ERROR"])
+    return severity
+
+
+def prioritize(rows: list[LogEvidence], center: datetime) -> list[LogEvidence]:
+    nearest = sorted(rows, key=lambda row: (abs(row.timestamp - center), row.line_number))
+    ranked = []
+    seen = set()
+    for row in nearest:
+        signature = (row.level, row.status_code, row.message)
+        severity = priority(row)
+        rank = (severity > PRIORITY["WARNING"], signature in seen, severity)
+        ranked.append((rank, row))
+        seen.add(signature)
+    return [row for _, row in sorted(ranked, key=lambda pair: pair[0])]
 
 
 def prepare_evidence(snapshot: EvidenceResponse) -> tuple[LogEvidence, ...]:
@@ -40,12 +64,12 @@ def prepare_evidence(snapshot: EvidenceResponse) -> tuple[LogEvidence, ...]:
             continue
         candidates.append(LogEvidence(
             line_number=line.line_number, timestamp=entry.timestamp,
-            level=entry.level, message=entry.message[:MAX_MESSAGE_CHARS],
+            level=entry.level, status_code=entry.status_code, message=entry.message[:MAX_MESSAGE_CHARS],
         ))
-    candidates.sort(key=lambda row: (PRIORITY.get(row.level.value, 3), row.line_number))
+    center = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
     selected = []
-    used_bytes = 2  # JSON array brackets
-    for row in candidates:
+    used_bytes = 2
+    for row in prioritize(candidates, center):
         size = len(encode_lines([prompt_line(row)]).encode("utf-8")) - 2 + bool(selected)
         if used_bytes + size <= MAX_PAYLOAD_BYTES:
             selected.append(row)

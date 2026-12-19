@@ -1,4 +1,4 @@
-from typing import Annotated, Self
+from typing import Annotated, NotRequired, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 from typing_extensions import TypedDict
@@ -12,6 +12,7 @@ class PromptLine(TypedDict):
     line_number: int
     timestamp: str
     level: str
+    status_code: NotRequired[int]
     message: str
 
 

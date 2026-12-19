@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import httpx
@@ -140,3 +140,41 @@ def test_restored_graph_rejects_report_with_unavailable_lines(analyzed, cited):
     data["report"]["hypotheses"][0]["line_numbers"] = [cited]
     with pytest.raises(ValidationError, match="outside the analyzed evidence"):
         InvestigationState.model_validate(data)
+
+
+def test_server_error_in_info_log_survives_noisy_sample():
+    evidence = snapshot([("INFO", f"Ready {n}") for n in range(30)] + [("INFO", "request failed")])
+    line = evidence.lines[-1]
+    row = json.loads(line.raw_line)
+    line.raw_line = json.dumps({**row, "status_code": "503", "trace_id": "keep-local"})
+    selected = prepare_lines(evidence)
+    assert len(selected) == 20
+    assert selected[-1]["line_number"] == 31 and selected[-1]["status_code"] == 503
+    assert "status_code" not in selected[0]
+    assert "keep-local" not in encode_lines(selected)
+    assert len(encode_lines(selected).encode("utf-8")) <= MAX_PAYLOAD_BYTES
+
+
+def test_repeated_errors_leave_room_for_other_signals():
+    evidence = snapshot([("ERROR", "timeout")] * 28 + [("WARNING", "pool full"), ("ERROR", "upstream reset")])
+    selected = prepare_lines(evidence)
+    assert [row["line_number"] for row in selected] == [*range(1, 19), 29, 30]
+
+
+def test_closest_errors_are_selected_and_returned_in_file_order():
+    evidence = snapshot([("ERROR", f"failure {n}") for n in range(25)])
+    center = evidence.window_start
+    evidence.window_start = center - timedelta(minutes=5)
+    evidence.window_end = center + timedelta(minutes=5)
+    for line in evidence.lines:
+        row = json.loads(line.raw_line)
+        timestamp = center - timedelta(seconds=25 - line.line_number)
+        line.raw_line = json.dumps({**row, "timestamp": timestamp.isoformat()})
+    selected = prepare_lines(evidence)
+    assert [row["line_number"] for row in selected] == list(range(6, 26))
+
+
+def test_routine_messages_do_not_displace_repeated_failures():
+    evidence = snapshot([("DEBUG", f"step {n}") for n in range(25)] + [("ERROR", "timeout")] * 3)
+    selected = prepare_lines(evidence)
+    assert [row["line_number"] for row in selected[-3:]] == [26, 27, 28]

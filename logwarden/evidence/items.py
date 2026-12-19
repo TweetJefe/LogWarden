@@ -16,6 +16,7 @@ class LogEvidence(EvidenceItem):
     line_number: int = Field(strict=True, gt=0)
     timestamp: AwareDatetime
     level: LogLevel
+    status_code: int | None = Field(default=None, strict=True, ge=100, le=599)
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
 
     @staticmethod

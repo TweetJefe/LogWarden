@@ -1,60 +1,15 @@
-import asyncio
-from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 
 from logwarden.evidence.items import LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
-from logwarden.investigations.agents.contracts import (
-    AgentInput,
-    AgentResult,
-    AgentStatus,
-    Analyst,
-    Finding,
-    InvestigationContext,
-)
+from logwarden.investigations.agents.contracts import Analyst, InvestigationContext
+from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
 from logwarden.investigations.exceptions import ReportGenerationError
-from logwarden.investigations.report_input import prepare_evidence, prompt_line
-from logwarden.investigations.state import InvestigationState, PromptLine
-from logwarden.reports.schemas import Hypothesis, ReportDraft, ReportResponse
-
-LogAnalyzer = Callable[[list[PromptLine]], Awaitable[ReportDraft]]
-
-
-async def run_log_analyst(data: AgentInput, analyze: LogAnalyzer) -> AgentResult:
-    if data.agent != Analyst.LOG:
-        raise ValueError("Expected input for the log analyst")
-    lines = [prompt_line(item) for item in data.evidence if isinstance(item, LogEvidence)]
-    if not lines:
-        return AgentResult(
-            investigation_id=data.context.investigation_id, agent=data.agent, status=AgentStatus.SKIPPED,
-            summary="В снимке нет строк, доступных для анализа после отбора.",
-            next_steps=("Проверьте источник логов и время сбоя.",),
-        )
-
-    try:
-        async with asyncio.timeout(60):
-            draft = await analyze(lines)
-    except TimeoutError:
-        raise ReportGenerationError("OpenRouter analysis timed out") from None
-
-    result = AgentResult(
-        investigation_id=data.context.investigation_id, agent=data.agent, status=AgentStatus.COMPLETED,
-        summary=draft.summary, next_steps=tuple(draft.next_steps),
-        findings=tuple(
-            Finding(
-                explanation=hypothesis.explanation, confidence=hypothesis.confidence,
-                evidence_ids=tuple(LogEvidence.reference_for(number) for number in hypothesis.line_numbers),
-            )
-            for hypothesis in draft.hypotheses
-        ),
-    )
-    try:
-        result.validate_for(data)
-    except ValueError as exc:
-        raise ReportGenerationError("The model cited a line outside the supplied evidence") from exc
-    return result
+from logwarden.investigations.report_input import prepare_evidence
+from logwarden.investigations.state import InvestigationState
+from logwarden.reports.schemas import Hypothesis, ReportResponse
 
 
 def finalize(state: InvestigationState) -> dict[str, ReportResponse]:
@@ -86,15 +41,17 @@ async def run_investigation(
         evidence=prepare_evidence(snapshot),
     )
 
+    log_analyst = LogAnalystAgent(analyze)
+
     async def analyze_evidence(state: InvestigationState):
-        result = await run_log_analyst(state.for_agent(Analyst.LOG), analyze)
+        result = await log_analyst.run(state.for_agent(Analyst.LOG))
         return {"results": (result,)}
 
     graph = StateGraph(InvestigationState)
-    graph.add_node("analyze", analyze_evidence)
+    graph.add_node("log_analyst", analyze_evidence)
     graph.add_node("finalize", finalize)
-    graph.add_edge(START, "analyze")
-    graph.add_edge("analyze", "finalize")
+    graph.add_edge(START, "log_analyst")
+    graph.add_edge("log_analyst", "finalize")
     graph.add_edge("finalize", END)
     result = await graph.compile().ainvoke(initial)
     return InvestigationState.model_validate(result)
