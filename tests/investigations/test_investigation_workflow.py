@@ -8,7 +8,7 @@ from logwarden.evidence.items import ApiEvidence, GitEvidence
 from logwarden.investigations import workflow
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst, ApiAnalysisDraft, GitAnalysisDraft
 from logwarden.investigations.exceptions import ReportGenerationError
-from tests.test_ai_report import draft, snapshot
+from tests.support.reports import draft, snapshot
 
 pytestmark = pytest.mark.anyio
 

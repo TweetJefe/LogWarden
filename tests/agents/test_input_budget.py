@@ -10,9 +10,9 @@ from logwarden.investigations.agents.contracts import AgentStatus
 from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import InputSizeLimitExceeded
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage
-from tests.test_agent_runtime import KEY, MODEL, SPEC, transport
-from tests.test_ai_report import snapshot
-from tests.test_attempt_budget import configure_provider, investigate
+from tests.agents.budget import configure_provider, investigate
+from tests.agents.provider import KEY, MODEL, SPEC
+from tests.support.reports import snapshot
 
 pytestmark = pytest.mark.anyio
 PROMPT = "Ошибка оплаты"
@@ -87,7 +87,7 @@ async def test_concurrent_branches_share_only_their_own_run_budget(transport, re
 async def test_optional_agents_can_be_skipped_without_losing_log_report(monkeypatch):
     calls = configure_provider(monkeypatch)
     evidence = snapshot([("ERROR", "database timeout")])
-    monkeypatch.setattr("tests.test_attempt_budget.snapshot", lambda messages: evidence)
+    monkeypatch.setattr("tests.agents.budget.snapshot", lambda messages: evidence)
     baseline = AnalysisTrace()
     await investigate(baseline, git=False, api=False)
     size = baseline.snapshot().steps[0].input_bytes

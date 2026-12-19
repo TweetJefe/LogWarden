@@ -6,36 +6,13 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from logwarden.evidence.items import GitEvidence
-from logwarden.investigations.agents.contracts import AgentStatus, GitAnalysisDraft, RootCauseDraft
+from logwarden.investigations.agents.contracts import AgentStatus
 from logwarden.investigations.agents.investigator import MAX_PAYLOAD_BYTES, InvestigatorAgent, prepare_findings
 from logwarden.investigations.state import InvestigationState
 from logwarden.investigations.workflow import run_investigation
-from tests.test_ai_report import draft, snapshot
+from tests.support.reports import SHA, draft, investigate, snapshot, synthesis
 
 pytestmark = pytest.mark.anyio
-SHA = "b" * 40
-
-
-def synthesis(*ids):
-    return RootCauseDraft(
-        summary="Possible pool issue",
-        hypotheses=[dict(explanation="Pool saturation", confidence="low", finding_ids=ids)] if ids else [],
-        next_steps=["Check pool usage"],
-    )
-
-
-async def investigate(analyzer, *, git_explanation="Pool settings changed", logs=None):
-    evidence = snapshot([("ERROR", "raw message"), ("ERROR", "other message")])
-    commit = GitEvidence(commit_sha=SHA, summary="raw subject", committed_at=evidence.window_start)
-    git = GitAnalysisDraft(
-        summary="Changes found", next_steps=["Check release"],
-        hypotheses=[dict(explanation=git_explanation, confidence="low", commit_shas=[SHA])],
-    )
-    return await run_investigation(
-        evidence, AsyncMock(return_value=logs or draft(1)),
-        git_evidence=(commit,), git_analyzer=AsyncMock(return_value=git), root_cause_analyzer=analyzer,
-    )
 
 
 async def test_synthesis_uses_only_findings_and_restores_references():

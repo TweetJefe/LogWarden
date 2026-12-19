@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from uuid import uuid4
 
 import httpx
@@ -8,38 +8,13 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from logwarden.evidence.items import ApiEvidence, GitEvidence
-from logwarden.evidence.schemas import EvidenceLine, EvidenceResponse
 from logwarden.investigations.agents import log_analyst
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst, GitAnalysisDraft
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_PAYLOAD_BYTES, encode_lines, prepare_lines
 from logwarden.investigations.state import InvestigationState
 from logwarden.investigations.workflow import generate_report, run_investigation
-from logwarden.reports.schemas import ReportDraft
-
-
-def snapshot(messages):
-    now = datetime.now(timezone.utc)
-    return EvidenceResponse(
-        investigation_id=uuid4(), service_name="payments", source_path="app.jsonl",
-        window_start=now, window_end=now, created_at=now, matched_count=len(messages),
-        lines=[
-            EvidenceLine(line_number=i, raw_line=json.dumps({
-                "timestamp": now.isoformat(), "service_name": "payments", "level": level,
-                "message": msg, "private_metadata": "must-stay-local",
-            }))
-            for i, (level, msg) in enumerate(messages, 1)
-        ],
-    )
-
-
-def draft(number=2):
-    return ReportDraft(
-        assessment="hypotheses", summary="Сервис сообщает о таймауте.",
-        hypotheses=[{"explanation": "Возможна задержка ответа БД.", "confidence": "low",
-                     "line_numbers": [number]}],
-        next_steps=["Проверить время ответа базы."],
-    )
+from tests.support.reports import draft, snapshot
 
 
 def test_limits_actual_wire_payload_and_prioritizes_errors():

@@ -9,8 +9,7 @@ from logwarden.investigations.agents.contracts import AgentStatus, Analyst, ApiA
 from logwarden.investigations.state import InvestigationState
 from logwarden.investigations.workflow import run_investigation
 from logwarden.reports.agent import ReportWriterAgent
-from tests.test_ai_report import draft, snapshot
-from tests.test_investigator import SHA, investigate, synthesis
+from tests.support.reports import SHA, draft, investigate, snapshot, synthesis
 
 pytestmark = pytest.mark.anyio
 

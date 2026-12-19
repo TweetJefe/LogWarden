@@ -12,16 +12,10 @@ from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage, current_step
 from logwarden.investigations.workflow import run_investigation
-from tests.test_agent_runtime import KEY, MODEL, SPEC, completion
-from tests.test_ai_report import snapshot
+from tests.agents.provider import KEY, MODEL, SPEC, completion, responded
+from tests.support.reports import snapshot
 
 pytestmark = pytest.mark.anyio
-
-
-def responded(request, output, tokens):
-    body = completion(request, output).json()
-    body["usage"] = {"prompt_tokens": tokens, "completion_tokens": 7, "total_tokens": tokens + 7}
-    return httpx.Response(200, json=body)
 
 
 async def test_attempts_include_sdk_retries_without_saving_payloads(monkeypatch):

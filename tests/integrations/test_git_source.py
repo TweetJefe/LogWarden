@@ -6,7 +6,7 @@ import pytest
 
 from logwarden.core.config import Settings
 from logwarden.integrations.git import MAX_COMMITS, GitClient
-from tests.git_history import build_history
+from tests.support.git_history import build_history
 
 NOW = datetime(2026, 1, 2, 10, tzinfo=UTC)
 DAY = timedelta(days=1)

@@ -11,9 +11,8 @@ from logwarden.investigations.agents.contracts import AgentStatus
 from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import AttemptLimitExceeded, OutputTokenLimitExceeded
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage
-from tests.test_agent_metrics import responded
-from tests.test_agent_runtime import KEY, MODEL, SPEC, completion
-from tests.test_attempt_budget import configure_provider, investigate
+from tests.agents.budget import configure_provider, investigate
+from tests.agents.provider import KEY, MODEL, SPEC, completion, responded
 
 pytestmark = pytest.mark.anyio
 

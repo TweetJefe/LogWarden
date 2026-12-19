@@ -9,7 +9,7 @@ from logwarden.detection.schemas import RuleCreate
 from logwarden.notifications.enums import NotificationKind
 from logwarden.services.schemas import ServiceCreate
 from tests.e2e.runtime import INVALID_CITATION_MODEL, REPORT_MODEL
-from tests.git_history import build_history
+from tests.support.git_history import build_history
 
 
 def wait_for(description, check, timeout=25):

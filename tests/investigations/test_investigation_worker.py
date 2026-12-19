@@ -23,7 +23,7 @@ from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.service import InvestigationService
 from logwarden.reports.schemas import ReportDraft
 from logwarden.workers.runner import claim_next, process_one
-from tests.git_history import build_history
+from tests.support.git_history import build_history
 
 
 def test_investigation_worker_lifecycle(tmp_path, monkeypatch):
