@@ -8,10 +8,12 @@ from pydantic import TypeAdapter, ValidationError
 from logwarden.audit.schemas import AuditEventResponse, AuditFilters
 from logwarden.auth.permissions import ROLE_PERMISSIONS, Permission
 from logwarden.auth.schemas import PasswordChange, SessionResponse, TokenResponse
+from logwarden.detection.schemas import DetectionGroupResponse, DetectionResponse, RuleCreate, RuleResponse, RuleUpdate
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
 from logwarden.notifications.schemas import MarkRead, NotificationResponse, UnreadCount
+from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
 from logwarden.users.enums import UserRole
 from logwarden.users.schemas import UserCreate, UserResponse, UserUpdate
 
@@ -72,6 +74,15 @@ class DesktopApi:
             except ValueError:
                 pass
             messages = {
+                "Service not found": "Сервис не найден. Обновите список.",
+                "Service already exists in this environment": "Сервис с таким именем уже есть в этом окружении.",
+                "Service has related incidents and cannot be deleted": "У сервиса есть инциденты. Удаление недоступно.",
+                "Cannot change the name or environment of a service with incidents":
+                    "У сервиса есть инциденты. Имя и окружение менять нельзя.",
+                "Invalid log path under LOG_SOURCE_ROOT": "Проверьте путь к файлу в каталоге логов сервера.",
+                "Detection rule not found": "Правило не найдено. Обновите список.",
+                "Rule name already exists for this service": "У сервиса уже есть правило с таким названием.",
+                "Provide level or status_code": "Укажите уровень лога или HTTP-код.",
                 "Username is already in use": "Это имя пользователя уже занято.",
                 "At least one active administrator is required": "Нужен хотя бы один активный администратор.",
                 "User not found": "Пользователь не найден.",
@@ -274,3 +285,51 @@ class DesktopApi:
     def audit_events(self, filters: AuditFilters) -> list[AuditEventResponse]:
         params = filters.model_dump(mode="json", exclude_none=True)
         return self.request("GET", "audit-logs", list[AuditEventResponse], params=params)
+
+    def services(self, filters: ServiceFilters) -> list[ServiceResponse]:
+        params = filters.model_dump(mode="json", exclude_none=True)
+        return self.request("GET", "services", list[ServiceResponse], params=params)
+
+    def service(self, service_id: UUID) -> ServiceResponse:
+        return self.request("GET", f"services/{service_id}", ServiceResponse)
+
+    def create_service(self, data: ServiceCreate) -> ServiceResponse:
+        return self.request("POST", "services", ServiceResponse, json=data.model_dump(mode="json"))
+
+    def update_service(self, service_id: UUID, data: ServiceUpdate) -> ServiceResponse:
+        changes = data.model_dump(mode="json", exclude_unset=True)
+        return self.request("PATCH", f"services/{service_id}", ServiceResponse, json=changes)
+
+    def delete_service(self, service_id: UUID) -> None:
+        self.request("DELETE", f"services/{service_id}", None)
+
+    def monitoring_status(self, service_id: UUID) -> MonitoringStatus:
+        return self.request("GET", f"services/{service_id}/monitoring", MonitoringStatus)
+
+    def rules(self, service_id: UUID, offset: int) -> list[RuleResponse]:
+        return self.request("GET", f"services/{service_id}/detection-rules", list[RuleResponse],
+                            params={"offset": offset, "limit": PAGE_SIZE + 1})
+
+    def rule(self, service_id: UUID, rule_id: UUID) -> RuleResponse:
+        return self.request("GET", f"services/{service_id}/detection-rules/{rule_id}", RuleResponse)
+
+    def create_rule(self, service_id: UUID, data: RuleCreate) -> RuleResponse:
+        return self.request("POST", f"services/{service_id}/detection-rules", RuleResponse,
+                            json=data.model_dump(mode="json"))
+
+    def update_rule(self, service_id: UUID, rule_id: UUID, data: RuleUpdate) -> RuleResponse:
+        return self.request("PATCH", f"services/{service_id}/detection-rules/{rule_id}", RuleResponse,
+                            json=data.model_dump(mode="json", exclude_unset=True))
+
+    def delete_rule(self, service_id: UUID, rule_id: UUID) -> None:
+        self.request("DELETE", f"services/{service_id}/detection-rules/{rule_id}", None)
+
+    def detection_groups(self, service_id: UUID, offset: int, rule_id: UUID | None = None) -> list[DetectionGroupResponse]:
+        params = {"offset": offset, "limit": PAGE_SIZE + 1}
+        if rule_id is not None:
+            params["rule_id"] = str(rule_id)
+        return self.request("GET", f"services/{service_id}/detection-groups", list[DetectionGroupResponse], params=params)
+
+    def detections(self, service_id: UUID, group_id: UUID, offset: int) -> list[DetectionResponse]:
+        params = {"offset": offset, "limit": PAGE_SIZE + 1, "group_id": str(group_id)}
+        return self.request("GET", f"services/{service_id}/detections", list[DetectionResponse], params=params)

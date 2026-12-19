@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from logwarden.auth.permissions import Permission
 from logwarden.desktop.api import PAGE_SIZE, AccessDenied, ApiError, DesktopApi, SessionExpired
 from logwarden.desktop.management import Management
+from logwarden.desktop.monitoring import Monitoring
 from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.incidents.schemas import IncidentCreate
@@ -37,6 +38,7 @@ class Desktop:
         self.api = None
         self.incident_offset = 0
         self.management = Management(self)
+        self.monitoring = Monitoring(self)
         self.address = tk.StringVar(value=os.environ.get("LOGWARDEN_API_URL", "http://127.0.0.1:8000"))
         self.notice = tk.StringVar()
         header = tk.Frame(root, bg=INK, padx=22, pady=10)
@@ -63,6 +65,8 @@ class Desktop:
         bar = ttk.Frame(self.content)
         bar.pack(fill="x", pady=(0, 12))
         pages = [("Инциденты", self.incidents)]
+        if self.api.allows(Permission.SERVICE_READ):
+            pages.append(("Сервисы", self.monitoring.services))
         if self.api.allows(Permission.USER_READ):
             pages.append(("Команда", self.management.team))
         if self.api.allows(Permission.AUDIT_READ):

@@ -43,10 +43,10 @@ def set_theme(root):
     return family
 
 
-def table(parent, columns, rows, open_row):
+def table(parent, columns, rows, open_row, *, height=3):
     frame = ttk.Frame(parent)
     frame.pack(fill="both", expand=True, pady=(12, 6))
-    tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", selectmode="browse", height=3)
+    tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", selectmode="browse", height=height)
     for name, width in columns:
         tree.heading(name, text=name)
         tree.column(name, width=width, minwidth=60, anchor="w")
