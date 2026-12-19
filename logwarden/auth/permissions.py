@@ -24,6 +24,8 @@ class Permission(StrEnum):
     USER_CHANGE_ROLE = "user:change_role"
     USER_CHANGE_STATUS = "user:change_status"
     USER_RESET_PASSWORD = "user:reset_password"
+    USER_SESSION_READ = "user:session_read"
+    USER_SESSION_REVOKE = "user:session_revoke"
 
 
 _VIEWER = frozenset({
@@ -51,6 +53,8 @@ _ADMIN = _ENGINEER | {
     Permission.USER_CHANGE_ROLE,
     Permission.USER_CHANGE_STATUS,
     Permission.USER_RESET_PASSWORD,
+    Permission.USER_SESSION_READ,
+    Permission.USER_SESSION_REVOKE,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({

@@ -9,6 +9,7 @@ from logwarden.auth.exceptions import (
     InvalidTokenError,
     LoginRateLimitError,
     PermissionDeniedError,
+    SessionNotFoundError,
 )
 from logwarden.auth.router import AUTH_HEADERS, change_password, login, refresh
 from logwarden.users.router import (
@@ -57,6 +58,14 @@ async def invalid_token_handler(
         status_code=status.HTTP_401_UNAUTHORIZED,
         content={"detail": "Invalid or missing access token"},
         headers={**AUTH_HEADERS, "WWW-Authenticate": "Bearer"},
+    )
+
+
+async def session_not_found_handler(request: Request, exc: SessionNotFoundError) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": "Active session not found"},
+        headers=AUTH_HEADERS,
     )
 
 

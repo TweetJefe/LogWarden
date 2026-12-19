@@ -8,7 +8,7 @@ from logwarden.auth.current_user import AccessTokenDependency
 from logwarden.auth.login_dependencies import AuthServiceDependency
 from logwarden.auth.permissions import Permission
 from logwarden.auth.router import AUTH_HEADERS
-from logwarden.auth.schemas import PasswordChange
+from logwarden.auth.schemas import PasswordChange, SessionResponse
 from logwarden.users.dependencies import UserServiceDependency
 from logwarden.users.enums import UserRole
 from logwarden.users.schemas import (
@@ -150,4 +150,49 @@ async def reset_user_password(
         client_host=request.client.host if request.client else "unknown",
         reset_user_id=user_id,
     )
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=AUTH_HEADERS)
+
+
+@router.get(
+    "/{user_id}/sessions",
+    response_model=list[SessionResponse],
+    dependencies=[Depends(require_permission(Permission.USER_SESSION_READ))],
+    responses={404: {"description": "User not found"}},
+)
+async def list_user_sessions(
+    user_id: UUID,
+    token: AccessTokenDependency,
+    service: AuthServiceDependency,
+    response: Response,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=2**63 - 1),
+) -> list[SessionResponse]:
+    response.headers.update(AUTH_HEADERS)
+    return await service.list_sessions(token, user_id=user_id, limit=limit, offset=offset)
+
+
+@router.delete(
+    "/{user_id}/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permission(Permission.USER_SESSION_REVOKE))],
+    responses={404: {"description": "User or active session not found"}},
+)
+async def revoke_user_session(
+    user_id: UUID, session_id: UUID, token: AccessTokenDependency, service: AuthServiceDependency,
+) -> Response:
+    await service.revoke_sessions(token, user_id=user_id, session_id=session_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=AUTH_HEADERS)
+
+
+@router.delete(
+    "/{user_id}/sessions",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permission(Permission.USER_SESSION_REVOKE))],
+    description="End all active sessions of the selected user, including any current session.",
+    responses={404: {"description": "User not found"}},
+)
+async def revoke_all_user_sessions(
+    user_id: UUID, token: AccessTokenDependency, service: AuthServiceDependency,
+) -> Response:
+    await service.revoke_sessions(token, user_id=user_id, session_id=None)
     return Response(status_code=status.HTTP_204_NO_CONTENT, headers=AUTH_HEADERS)

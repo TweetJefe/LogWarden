@@ -7,6 +7,7 @@ from logwarden.auth.exception_handlers import (
     invalid_token_handler,
     login_rate_limit_handler,
     permission_denied_handler,
+    session_not_found_handler,
     validation_error_handler,
 )
 from logwarden.auth.exceptions import (
@@ -14,6 +15,7 @@ from logwarden.auth.exceptions import (
     InvalidTokenError,
     LoginRateLimitError,
     PermissionDeniedError,
+    SessionNotFoundError,
 )
 from logwarden.evidence.exception_handlers import evidence_conflict_handler, evidence_not_found_handler
 from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoundError
@@ -43,6 +45,7 @@ app.add_exception_handler(InvalidCredentialsError, invalid_credentials_handler)
 app.add_exception_handler(InvalidTokenError, invalid_token_handler)
 app.add_exception_handler(LoginRateLimitError, login_rate_limit_handler)
 app.add_exception_handler(PermissionDeniedError, permission_denied_handler)
+app.add_exception_handler(SessionNotFoundError, session_not_found_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 
 app.add_exception_handler(EvidenceNotFoundError, evidence_not_found_handler)

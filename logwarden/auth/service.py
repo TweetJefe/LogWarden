@@ -7,13 +7,20 @@ from logwarden.auth.exceptions import (
     InvalidTokenError,
     LoginRateLimitError,
     PermissionDeniedError,
+    SessionNotFoundError,
 )
 from logwarden.auth.limits import LoginLimiter, LoginScope
 from logwarden.auth.models import AuthSession
 from logwarden.auth.passwords import PasswordService
 from logwarden.auth.permissions import Permission, check_permission
 from logwarden.auth.repository import AuthRepository
-from logwarden.auth.schemas import LoginRequest, PasswordChange, RefreshRequest, TokenResponse
+from logwarden.auth.schemas import (
+    LoginRequest,
+    PasswordChange,
+    RefreshRequest,
+    SessionResponse,
+    TokenResponse,
+)
 from logwarden.auth.tokens import TokenClaims, TokenService
 from logwarden.users.exceptions import UserNotFoundError
 from logwarden.users.models import User
@@ -62,6 +69,58 @@ class AuthService:
         async with self.auth_repository.session.begin():
             _, user = await self._active_session(claims)
             return UserResponse.model_validate(user)
+
+    async def list_sessions(
+        self, token: str, *, user_id: UUID | None, limit: int, offset: int,
+    ) -> list[SessionResponse]:
+        claims = self.token_service.decode_access_token(token)
+        async with self.auth_repository.session.begin():
+            _, actor = await self._active_session(claims)
+            target_id = actor.id if user_id is None else user_id
+            if user_id is not None:
+                check_permission(actor.role, Permission.USER_SESSION_READ)
+                target = await self.user_repository.get_by_id(user_id)
+                if target is None:
+                    raise UserNotFoundError("User not found")
+                if not target.is_active:
+                    return []
+
+            sessions = await self.auth_repository.list_active_sessions(
+                target_id, limit=limit, offset=offset,
+            )
+            return [
+                SessionResponse(
+                    id=session.id,
+                    created_at=session.created_at,
+                    refreshed_at=session.refreshed_at,
+                    expires_at=session.expires_at,
+                    is_current=session.id == claims.session_id,
+                )
+                for session in sessions
+            ]
+
+    async def revoke_sessions(
+        self, token: str, *, user_id: UUID | None, session_id: UUID | None,
+    ) -> None:
+        claims = self.token_service.decode_access_token(token)
+        target_id = claims.user_id if user_id is None else user_id
+        async with self.auth_repository.session.begin():
+            target = await self.user_repository.lock_actor_and_target(claims.user_id, target_id)
+            _, actor = await self._active_session(claims, lock=True)
+            if user_id is not None:
+                check_permission(actor.role, Permission.USER_SESSION_REVOKE)
+            if target is None:
+                raise UserNotFoundError("User not found")
+
+            if session_id is None:
+                await self.auth_repository.revoke_active_sessions(target_id)
+            elif not target.is_active or not await self.auth_repository.revoke_active_session(
+                target_id, session_id,
+            ):
+                raise SessionNotFoundError()
+
+        event = "auth.sessions.revoked" if session_id is None else "auth.session.revoked"
+        audit(event, user_id=claims.user_id, target_user_id=target_id)
 
     async def logout(self, token: str) -> None:
         claims = self.token_service.decode_access_token(token)
@@ -119,7 +178,7 @@ class AuthService:
 
         new_hash = await self.password_service.hash_password(data.new_password.get_secret_value())
         async with self.user_repository.session.begin():
-            target = await self.user_repository.lock_password_target(claims.user_id, target_id)
+            target = await self.user_repository.lock_actor_and_target(claims.user_id, target_id)
             _, actor = await self._active_session(claims, lock=True)
             if actor.password_hash != current_hash:
                 raise InvalidTokenError()

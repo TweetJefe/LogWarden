@@ -1,7 +1,9 @@
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+from sqlalchemy.sql.elements import ColumnElement
 
 from logwarden.auth.models import AuthSession
 from logwarden.users.models import User
@@ -14,15 +16,43 @@ class AuthRepository:
     def add(self, auth_session: AuthSession) -> None:
         self.session.add(auth_session)
 
+    @staticmethod
+    def _active_for(user_id: UUID) -> ColumnElement[bool]:
+        return and_(
+            AuthSession.user_id == user_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > func.statement_timestamp(),
+        )
+
+    async def list_active_sessions(
+        self, user_id: UUID, *, limit: int, offset: int,
+    ) -> list[AuthSession]:
+        statement = (
+            select(AuthSession)
+            .options(load_only(
+                AuthSession.id, AuthSession.created_at, AuthSession.refreshed_at, AuthSession.expires_at,
+            ))
+            .where(self._active_for(user_id))
+            .order_by(AuthSession.created_at.desc(), AuthSession.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(await self.session.scalars(statement))
+
+    async def revoke_active_session(self, user_id: UUID, session_id: UUID) -> bool:
+        statement = (
+            update(AuthSession)
+            .where(self._active_for(user_id), AuthSession.id == session_id)
+            .values(revoked_at=func.statement_timestamp())
+            .returning(AuthSession.id)
+        )
+        return await self.session.scalar(statement) is not None
+
     async def revoke_active_sessions(self, user_id: UUID) -> None:
         statement = (
             update(AuthSession)
-            .where(
-                AuthSession.user_id == user_id,
-                AuthSession.revoked_at.is_(None),
-                AuthSession.expires_at > func.now(),
-            )
-            .values(revoked_at=func.now())
+            .where(self._active_for(user_id))
+            .values(revoked_at=func.statement_timestamp())
         )
         await self.session.execute(statement)
 

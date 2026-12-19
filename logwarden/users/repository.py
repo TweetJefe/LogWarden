@@ -89,7 +89,7 @@ class UserRepository:
 
         return await self.session.scalar(statement)
 
-    async def lock_password_target(self, actor_id: UUID, target_id: UUID) -> User | None:
+    async def lock_actor_and_target(self, actor_id: UUID, target_id: UUID) -> User | None:
         statement = (
             select(User)
             .where(User.id.in_([actor_id, target_id]))

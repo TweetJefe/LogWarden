@@ -1,4 +1,6 @@
+from datetime import datetime
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
@@ -45,3 +47,11 @@ class TokenResponse(BaseModel):
     access_token: str = Field(repr=False)
     token_type: Literal["bearer"] = "bearer"
     expires_in: int = Field(gt=0)
+
+
+class SessionResponse(BaseModel):
+    id: UUID
+    created_at: datetime
+    refreshed_at: datetime | None
+    expires_at: datetime
+    is_current: bool

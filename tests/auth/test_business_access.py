@@ -6,6 +6,7 @@ from httpx import AsyncClient
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from logwarden.auth.models import AuthSession
 from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
 from logwarden.db.dependencies import get_session
 from logwarden.evidence.models import Evidence
@@ -19,7 +20,7 @@ pytestmark = pytest.mark.anyio
 INCIDENT_ID, RUN_ID, DELETE_INCIDENT_ID, DELETE_RUN_ID = [uuid4() for _ in range(4)]
 INCIDENT = {"service_name": "payments", "description": "Timeout", "error_code": 500}
 MODEL = {"model_provider": "local", "model_name": "log-errors"}
-PASSWORD_TARGET_ID = uuid4()
+MANAGED_USER_ID, MANAGED_SESSION_ID = uuid4(), uuid4()
 NEW_USER = {"username": "new_member", "password": "ExamplePassword123!"}
 ROUTES = [
     ("GET", "/users", Permission.USER_READ, None, 200),
@@ -28,6 +29,9 @@ ROUTES = [
     ("PATCH", "/users/{user_id}", Permission.USER_UPDATE, {"username": "renamed"}, 200),
     ("PATCH", "/users/{user_id}/role", Permission.USER_CHANGE_ROLE, {"role": "admin"}, 200),
     ("PATCH", "/users/{user_id}/status", Permission.USER_CHANGE_STATUS, {"is_active": True}, 200),
+    ("GET", "/users/{user_id}/sessions", Permission.USER_SESSION_READ, None, 200),
+    ("DELETE", "/users/{user_id}/sessions/{session_id}", Permission.USER_SESSION_REVOKE, None, 204),
+    ("DELETE", "/users/{user_id}/sessions", Permission.USER_SESSION_REVOKE, None, 204),
     (
         "PATCH", "/users/{user_id}/password", Permission.USER_RESET_PASSWORD,
         {"new_password": "NewMemberPassword123!"}, 204,
@@ -51,6 +55,7 @@ ROUTES = [
 def route_url(method, path, user_id=None):
     return "/api/v1" + path.format(
         user_id=user_id or uuid4(),
+        session_id=MANAGED_SESSION_ID,
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
         investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
     )
@@ -62,7 +67,7 @@ async def business_data(user, session: AsyncSession, monkeypatch):
         connection = await session.connection()
         for model in (Incident, Investigation, Evidence):
             await connection.run_sync(model.__table__.create)
-        session.add(User(id=PASSWORD_TARGET_ID, username="member", password_hash="unused"))
+        session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))
         session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])
         await session.flush()
         session.add_all([
@@ -70,6 +75,10 @@ async def business_data(user, session: AsyncSession, monkeypatch):
         ])
         await session.flush()
         now = datetime.now(UTC)
+        session.add(AuthSession(
+            id=MANAGED_SESSION_ID, user_id=MANAGED_USER_ID, refresh_jti=uuid4(),
+            expires_at=now + timedelta(hours=1),
+        ))
         session.add(Evidence(
             investigation_id=RUN_ID, service_name="payments", source_path="app.jsonl",
             window_start=now - timedelta(minutes=5), window_end=now, matched_count=0, lines=[],
@@ -116,9 +125,10 @@ async def test_business_permissions(
         await session.execute(update(User).where(User.id == user.id).values(role=role))
 
     for method, path, permission, body, success in ROUTES:
-        target_id = user.id
+        target_id = MANAGED_USER_ID if permission in {
+            Permission.USER_RESET_PASSWORD, Permission.USER_SESSION_READ, Permission.USER_SESSION_REVOKE,
+        } else user.id
         if permission == Permission.USER_RESET_PASSWORD:
-            target_id = PASSWORD_TARGET_ID
             body = {**body, "current_password": credentials["password"]}
         response = await client.request(method, route_url(method, path, target_id), json=body, headers=headers)
         expected = success if permission in ROLE_PERMISSIONS[role] else 403
