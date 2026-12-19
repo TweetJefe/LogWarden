@@ -19,7 +19,12 @@ pytestmark = pytest.mark.anyio
 INCIDENT_ID, RUN_ID, DELETE_INCIDENT_ID, DELETE_RUN_ID = [uuid4() for _ in range(4)]
 INCIDENT = {"service_name": "payments", "description": "Timeout", "error_code": 500}
 MODEL = {"model_provider": "local", "model_name": "log-errors"}
+NEW_USER = {"username": "new_member", "password": "ExamplePassword123!"}
 ROUTES = [
+    ("GET", "/users", Permission.USER_READ, None, 200),
+    ("GET", "/users/{user_id}", Permission.USER_READ, None, 200),
+    ("POST", "/users", Permission.USER_CREATE, NEW_USER, 201),
+    ("PATCH", "/users/{user_id}", Permission.USER_UPDATE, {"username": "renamed"}, 200),
     ("GET", "/incidents", Permission.INCIDENT_READ, None, 200),
     ("GET", "/incidents/{incident_id}", Permission.INCIDENT_READ, None, 200),
     ("POST", "/incidents", Permission.INCIDENT_CREATE, INCIDENT, 201),
@@ -36,8 +41,9 @@ ROUTES = [
 ]
 
 
-def route_url(method, path):
+def route_url(method, path, user_id=None):
     return "/api/v1" + path.format(
+        user_id=user_id or uuid4(),
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
         investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
     )
@@ -102,7 +108,7 @@ async def test_business_permissions(
         await session.execute(update(User).where(User.id == user.id).values(role=role))
 
     for method, path, permission, body, success in ROUTES:
-        response = await client.request(method, route_url(method, path), json=body, headers=headers)
+        response = await client.request(method, route_url(method, path, user.id), json=body, headers=headers)
         expected = success if permission in ROLE_PERMISSIONS[role] else 403
         assert response.status_code == expected, (role, method, path, response.status_code)
         if expected == 403:

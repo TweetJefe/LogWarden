@@ -43,6 +43,25 @@ class UserService:
                 )
             return UserResponse.model_validate(user)
 
+    async def get_users(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        search: str | None = None,
+        role: UserRole | None = None,
+        is_active: bool | None = None,
+    ) -> list[UserResponse]:
+        async with self.repository.session.begin():
+            users = await self.repository.get_users(
+                limit=limit,
+                offset=offset,
+                search=search,
+                role=role,
+                is_active=is_active,
+            )
+            return [UserResponse.model_validate(user) for user in users]
+
     async def get_user_by_id(self, user_id: UUID) -> UserResponse:
         async with self.repository.session.begin():
             user = await self.repository.get_by_id(user_id)

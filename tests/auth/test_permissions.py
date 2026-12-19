@@ -21,6 +21,9 @@ EXPECTED_ROLES = {
     Permission.INVESTIGATION_DELETE: ADMINS,
     Permission.EVIDENCE_READ: OPERATORS,
     Permission.EVIDENCE_CAPTURE: OPERATORS,
+    Permission.USER_READ: ADMINS,
+    Permission.USER_CREATE: ADMINS,
+    Permission.USER_UPDATE: ADMINS,
 }
 
 

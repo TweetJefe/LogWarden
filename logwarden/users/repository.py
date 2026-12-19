@@ -27,6 +27,30 @@ class UserRepository:
 
         return await self.session.scalar(statement)
 
+    async def get_users(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        search: str | None,
+        role: UserRole | None,
+        is_active: bool | None,
+    ) -> list[User]:
+        statement = select(User)
+        if search is not None:
+            statement = statement.where(User.username.icontains(search, autoescape=True))
+        if role is not None:
+            statement = statement.where(User.role == role)
+        if is_active is not None:
+            statement = statement.where(User.is_active.is_(is_active))
+
+        statement = (
+            statement.order_by(User.created_at.desc(), User.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(await self.session.scalars(statement))
+
     async def create(
             self,
             *,
@@ -55,10 +79,12 @@ class UserRepository:
             user_id: UUID,
             username: str,
     ) -> User | None:
-        statement = (update(User)
-        .where(User.id == user_id,)
-                     .values(username=username)
-                     .returning(User))
+        statement = (
+            update(User)
+            .where(User.id == user_id)
+            .values(username=username)
+            .returning(User)
+        )
 
         return await self.session.scalar(statement)
 

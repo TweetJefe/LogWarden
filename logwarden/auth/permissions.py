@@ -18,6 +18,9 @@ class Permission(StrEnum):
     INVESTIGATION_DELETE = "investigation:delete"
     EVIDENCE_READ = "evidence:read"
     EVIDENCE_CAPTURE = "evidence:capture"
+    USER_READ = "user:read"
+    USER_CREATE = "user:create"
+    USER_UPDATE = "user:update"
 
 
 _VIEWER = frozenset({
@@ -39,6 +42,9 @@ _ENGINEER = _VIEWER | {
 _ADMIN = _ENGINEER | {
     Permission.INCIDENT_DELETE,
     Permission.INVESTIGATION_DELETE,
+    Permission.USER_READ,
+    Permission.USER_CREATE,
+    Permission.USER_UPDATE,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({
