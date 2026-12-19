@@ -78,7 +78,10 @@ async def openrouter_response(transport, request):
     function = {"name": body["tools"][0]["function"]["name"], "arguments": json.dumps(report)}
     return httpx.Response(200, json={
         "id": "test", "provider": "OpenAI", "object": "chat.completion", "created": 1720000000,
-        "usage": {"prompt_tokens": tokens, "completion_tokens": 15, "total_tokens": tokens + 15},
+        "usage": {
+            "prompt_tokens": tokens, "completion_tokens": 15, "total_tokens": tokens + 15,
+            "cost": tokens / 1_000_000,
+        },
         "model": body["model"], "choices": [{
             "index": 0, "finish_reason": "tool_calls",
             "message": {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": function}]},

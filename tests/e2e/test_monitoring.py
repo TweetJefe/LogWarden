@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 
@@ -126,6 +127,10 @@ def test_from_log_to_report_and_inbox(stack, completed):
             if json.loads(path.read_text(encoding="utf-8"))["model"] == run.model_name
         ]
         assert metrics.run_timeout_seconds == 90 and not any(step.deadline_exceeded for step in metrics.steps)
+        assert metrics.cost.credits == Decimal("0.001") and metrics.cost.attempts == 4
+        assert [step.cost.credits if step.cost else None for step in metrics.steps] == [
+            Decimal("0.0001"), Decimal("0.0002"), Decimal("0.0003"), Decimal("0.0004"), None,
+        ]
         assert metrics.max_input_bytes == 131072
         assert sorted(step.input_bytes for step in metrics.steps) == sorted([*sizes, 0])
         assert metrics.max_http_attempts == 4 and not any(step.limit_blocked for step in metrics.steps)
@@ -215,6 +220,8 @@ def test_invalid_citation_produces_failure_notification(stack):
         failed_step, = run.result.agent_metrics.steps
         assert failed_step.stage == "log" and failed_step.status == "failed"
         assert failed_step.http_attempts == 1 and failed_step.input_tokens == 100
+        assert run.result.agent_metrics.cost == failed_step.cost
+        assert failed_step.cost.credits == Decimal("0.0001")
         assert client.evidence(run.id).matched_count == 2
         failed, opened = [n for n in client.notifications(0) if n.incident_id == incident.id]
         assert opened.kind == NotificationKind.INCIDENT_CREATED
@@ -279,6 +286,8 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         used = sum(step.input_bytes for step in run.result.agent_metrics.steps)
         assert f"Объём запросов {used} из 131072 байт" in content
         assert "Общий лимит времени OpenRouter 90 с" in content
+        assert "OpenRouter · 0,001 кред." in content
+        assert "0,0004 кред." in content
         assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
         assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)
         assert run.result.report.summary in content

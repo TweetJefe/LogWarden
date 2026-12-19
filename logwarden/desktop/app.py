@@ -16,7 +16,7 @@ from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.evidence.api import group_api_errors
 from logwarden.incidents.schemas import IncidentCreate
-from logwarden.investigations.metrics import AnalysisMetrics
+from logwarden.investigations.metrics import AnalysisMetrics, ReportedCost
 from logwarden.investigations.schemas import InvestigationCreate
 from logwarden.reports.export import ReportFormat, render_report
 from logwarden.reports.models import Report
@@ -29,6 +29,15 @@ def run_status(run):
             "completed": "Завершено", "failed": "Ошибка", "cancelled": "Отменено"}[run.status]
 
 
+def format_cost(cost: ReportedCost | None, attempts: int) -> str:
+    if cost is None:
+        return "стоимость неизвестна"
+    amount = f"{cost.credits.normalize():f}".replace(".", ",")
+    if cost.attempts < attempts:
+        return f"{amount} кред. · данные по {cost.attempts} из {attempts} попыток"
+    return f"{amount} кред."
+
+
 def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     names = {
         "log": "Логи", "git": "Git", "api": "API",
@@ -38,6 +47,8 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     attempts = sum(step.http_attempts for step in metrics.steps)
     usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
+    if attempts:
+        lines.append(f"OpenRouter · {format_cost(metrics.cost, attempts)}")
     if metrics.run_timeout_seconds is not None:
         lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
     if metrics.max_input_bytes is not None:
@@ -60,6 +71,7 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
             parts.append(step.prompt_version)
         if step.http_attempts:
             parts.append(f"HTTP-попыток {step.http_attempts}")
+            parts.append(format_cost(step.cost, step.http_attempts))
             if step.input_bytes is not None:
                 parts.append(f"{step.input_bytes} байт")
             if step.input_tokens is None or step.output_tokens is None:

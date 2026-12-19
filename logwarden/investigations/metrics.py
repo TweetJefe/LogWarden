@@ -1,7 +1,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import StrEnum
 from time import perf_counter_ns
 
@@ -24,12 +25,18 @@ class Stage(StrEnum):
     REPORT = "report"
 
 
+class ReportedCost(Contract):
+    credits: Decimal = Field(ge=0, allow_inf_nan=False)
+    attempts: int = Field(ge=1)
+
+
 class StageMetrics(Contract):
     stage: Stage
     status: AgentStatus
     duration_ms: int = Field(ge=0)
     prompt_version: str | None = None
     http_attempts: int = Field(ge=0)
+    cost: ReportedCost | None = None
     input_bytes: int | None = Field(default=None, ge=0)
     blocked_input_bytes: int | None = Field(default=None, gt=0)
     limit_blocked: bool = False
@@ -43,6 +50,7 @@ class StageMetrics(Contract):
 class AnalysisMetrics(Contract):
     duration_ms: int = Field(ge=0)
     steps: tuple[StageMetrics, ...]
+    cost: ReportedCost | None = None
     max_http_attempts: int | None = Field(default=None, ge=1)
     max_output_tokens: int | None = Field(default=None, ge=1)
     max_input_bytes: int | None = Field(default=None, ge=1)
@@ -87,6 +95,7 @@ class StepCounter:
     status: AgentStatus = AgentStatus.FAILED
     prompt_version: str | None = None
     http_attempts: int = 0
+    costs: list[Decimal] = field(default_factory=list)
     input_bytes: int = 0
     blocked_input_bytes: int | None = None
     input_tokens: int | None = None
@@ -177,6 +186,8 @@ class AnalysisTrace:
             self._steps[stage] = StageMetrics(
                 stage=stage, status=counter.status, duration_ms=_elapsed_ms(start),
                 prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
+                cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
+                if counter.costs else None,
                 input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,
                 deadline_exceeded=counter.deadline_exceeded,
                 limit_blocked=counter.limit_blocked, output_limit_blocked=counter.output_limit_blocked,
@@ -185,9 +196,17 @@ class AnalysisTrace:
             )
 
     def snapshot(self) -> AnalysisMetrics:
+        steps = tuple(self._steps[stage] for stage in Stage if stage in self._steps)
+        costs = [step.cost for step in steps if step.cost is not None]
+        total = None
+        if costs:
+            total = ReportedCost(
+                credits=sum((cost.credits for cost in costs), Decimal(0)),
+                attempts=sum(cost.attempts for cost in costs),
+            )
         return AnalysisMetrics(
             duration_ms=_elapsed_ms(self._start), max_http_attempts=self._budget.max_http_attempts,
             max_output_tokens=self._budget.max_output_tokens, max_input_bytes=self._budget.max_input_bytes,
             run_timeout_seconds=self._run_timeout_seconds,
-            steps=tuple(self._steps[stage] for stage in Stage if stage in self._steps),
+            steps=steps, cost=total,
         )
