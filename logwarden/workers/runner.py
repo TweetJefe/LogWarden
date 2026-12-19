@@ -122,6 +122,7 @@ async def process_one(
                     root_cause_analyzer=root_cause_analyzer,
                 )
                 analysis.report = state.require_report()
+                analysis.final_report = state.final_report
                 analysis.root_cause_analysis = state.root_cause_analysis
                 results = {item.agent: item for item in state.results}
                 analysis.git_analysis = results.get(Analyst.GIT)

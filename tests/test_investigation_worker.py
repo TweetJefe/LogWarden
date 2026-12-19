@@ -144,6 +144,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 assert ready.result.report.hypotheses[0].line_numbers == [2]
                 assert ready.result.report.analyzed_line_numbers == [1, 2, 3]
                 assert ready.result.git.commits and ready.result.git_analysis is None
+                assert [section.source for section in ready.result.final_report.sections] == ["log"]
                 git_call.assert_not_awaited()
                 assert ready.result.api_analysis is None and ready.result.api_errors == detail.result.api_errors
 
@@ -157,6 +158,9 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 assert partial.status == "completed" and partial.error_message is None
                 assert partial.result.report == ready.result.report
                 assert partial.result.git_analysis.status == "failed"
+                log, git = partial.result.final_report.sections
+                assert log.summary == ready.result.report.summary
+                assert git.source == "git" and git.status == "failed" and not git.findings
                 assert "private response" not in partial.model_dump_json()
     finally:
         await engine.dispose()

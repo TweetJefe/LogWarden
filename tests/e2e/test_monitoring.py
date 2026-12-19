@@ -166,6 +166,16 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert [line.line_number for line in evidence.lines] == [2, 3]
         assert "database timeout" in evidence.lines[-1].raw_line
         report = client.detail(run.id).result.report
+        final = client.detail(run.id).result.final_report
+        assert final.context.investigation_id == run.id and final.context.incident_id == incident.id
+        assert final.context.service_name == service.name
+        assert final.assessment == "hypotheses"
+        assert [section.source for section in final.sections] == ["investigator", "log", "git", "api"]
+        assert final.sections[0].findings[0].evidence_ids == ("log:3", commit.reference, "api:line-3")
+        assert final.next_steps == (
+            "Compare pool usage with the deployment timeline", "Check connection pool metrics",
+            "Compare the deployed revision", "Compare traces for checkout",
+        )
         assert report.summary == "Database timeout observed"
         assert report.analyzed_line_numbers == report.hypotheses[0].line_numbers == [3]
         assert report.next_steps == ["Check connection pool metrics"]
@@ -185,6 +195,7 @@ def test_invalid_citation_produces_failure_notification(stack):
         assert "synthetic-filter-marker" not in json.dumps(request)
         assert run.status == "failed" and "outside the supplied evidence" in run.error_message
         assert run.result.report is None and run.result.git is None
+        assert run.result.final_report is None
         assert client.evidence(run.id).matched_count == 2
         failed, opened = [n for n in client.notifications(0) if n.incident_id == incident.id]
         assert opened.kind == NotificationKind.INCIDENT_CREATED
@@ -240,7 +251,12 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root):
         table.selection_set(target)
         click("Открыть")
         report, = controls(tk.Text)
-        assert run.result.report.summary in report.get("1.0", "end")
+        content = report.get("1.0", "end")
+        assert f"Итог расследования · {service.name}" in content
+        assert content.count("Что проверить дальше") == 1
+        assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
+        assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)
+        assert run.result.report.summary in content
         synthesis = report.get("1.0", "end").split(run.result.report.summary)[0]
         assert run.result.root_cause_analysis.summary in synthesis
         assert "Compare pool usage with the deployment timeline" in synthesis

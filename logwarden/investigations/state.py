@@ -12,6 +12,8 @@ from logwarden.investigations.agents.contracts import (
     RootCauseAnalysis,
 )
 from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.reports.agent import ReportWriterAgent
+from logwarden.reports.models import Report
 from logwarden.reports.schemas import ReportResponse
 
 
@@ -39,6 +41,7 @@ class InvestigationState(BaseModel):
     evidence: EvidenceSet
     results: Annotated[tuple[AgentResult, ...], merge_results] = ()
     report: ReportResponse | None = None
+    final_report: Report | None = None
     root_cause_analysis: RootCauseAnalysis | None = None
 
     def require_report(self) -> ReportResponse:
@@ -67,4 +70,8 @@ class InvestigationState(BaseModel):
                 not analyzed.issuperset(hypothesis.line_numbers) for hypothesis in self.report.hypotheses
             ):
                 raise ValueError("Report refers to a line outside the analyzed evidence")
+        if self.final_report is not None:
+            expected = ReportWriterAgent.run(self.context, self.results, self.root_cause_analysis)
+            if self.final_report != expected:
+                raise ValueError("Final report does not match the validated investigation results")
         return self

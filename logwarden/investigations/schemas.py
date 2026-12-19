@@ -8,6 +8,7 @@ from logwarden.evidence.items import ApiEvidence
 from logwarden.evidence.schemas import GitSnapshot
 from logwarden.investigations.agents.contracts import AgentResult, RootCauseAnalysis
 from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
+from logwarden.reports.models import Report
 from logwarden.reports.schemas import ReportResponse
 
 
@@ -62,6 +63,7 @@ class InvestigationResult(BaseModel):
     api_errors: tuple[ApiEvidence, ...] = ()
     api_analysis: AgentResult | None = None
     report: ReportResponse | None = None
+    final_report: Report | None = None
     root_cause_analysis: RootCauseAnalysis | None = None
     analyzed_lines: int
     errors: list[InvestigationErrorLine]

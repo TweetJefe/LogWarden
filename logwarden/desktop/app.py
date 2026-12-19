@@ -397,7 +397,7 @@ class Desktop:
                 link(lines[ref])
                 text.insert("end", "\n")
 
-        def show_analysis(source, analysis):
+        def show_analysis(source, analysis, steps=()):
             titles = {
                 "completed": f"Анализ {source}",
                 "skipped": f"Анализ {source} пропущен",
@@ -410,18 +410,26 @@ class Desktop:
                 text.insert("end", f"Уверенность: {confidence[finding.confidence]}\n")
                 for ref in finding.evidence_ids:
                     show_reference(ref)
-            for step in analysis.next_steps:
+            for step in steps:
                 text.insert("end", f"• {step}\n")
 
-        if run.error_message:
-            text.insert("end", run.error_message + "\n")
-        result = run.result
-        if result is not None:
-            commits = {item.reference: item for item in result.git.commits} if result.git else {}
-            requests = {row.reference: row for row in result.api_errors}
-            lines = {f"log:{n}": n for n in result.report.analyzed_line_numbers} if result.report else {}
+        def show_final_report(report):
+            names = {"investigator": "возможных причин", "log": "логов", "git": "Git", "api": "API"}
+            context = report.context
+            text.insert("end", f"Итог расследования · {context.service_name}\n", "heading")
+            text.insert("end", f"{local_time(context.window_start)} — {local_time(context.window_end)}\n")
+            if report.assessment == "insufficient_evidence":
+                text.insert("end", "Недостаточно данных для гипотезы о причине сбоя.\n")
+            for index, section in enumerate(report.sections):
+                show_analysis(names[section.source], section)
+                if index == 0 and report.next_steps:
+                    text.insert("end", "Что проверить дальше\n", "heading")
+                    for step in report.next_steps:
+                        text.insert("end", f"• {step}\n")
+
+        def show_legacy_report(result):
             if result.root_cause_analysis:
-                show_analysis("возможных причин", result.root_cause_analysis)
+                show_analysis("возможных причин", result.root_cause_analysis, result.root_cause_analysis.next_steps)
             if result.report:
                 report = result.report
                 title = "Недостаточно данных" if report.assessment == "insufficient_evidence" else "ИИ-отчёт"
@@ -438,7 +446,21 @@ class Desktop:
                 for step in report.next_steps:
                     text.insert("end", f"• {step}\n")
             if result.git_analysis:
-                show_analysis("Git", result.git_analysis)
+                show_analysis("Git", result.git_analysis, result.git_analysis.next_steps)
+            if result.api_analysis:
+                show_analysis("API", result.api_analysis, result.api_analysis.next_steps)
+
+        if run.error_message:
+            text.insert("end", run.error_message + "\n")
+        result = run.result
+        if result is not None:
+            commits = {item.reference: item for item in result.git.commits} if result.git else {}
+            requests = {row.reference: row for row in result.api_errors}
+            lines = {f"log:{n}": n for n in result.report.analyzed_line_numbers} if result.report else {}
+            if result.final_report:
+                show_final_report(result.final_report)
+            else:
+                show_legacy_report(result)
             if result.api_errors:
                 text.insert("end", "HTTP-ошибки по маршрутам в снимке\n", "heading")
                 for group in group_api_errors(result.api_errors):
@@ -447,8 +469,6 @@ class Desktop:
                     if first.line_number is not None:
                         link(first.line_number)
                     text.insert("end", "\n")
-            if result.api_analysis:
-                show_analysis("API", result.api_analysis)
             text.insert("end", f"Ошибки в снимке: {len(result.errors)}\n", "heading")
             text.insert("end", f"Проверено строк: {result.analyzed_lines}\n")
             for error in result.errors:

@@ -19,6 +19,8 @@ from logwarden.investigations.agents.investigator import InvestigatorAgent, Root
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
 from logwarden.investigations.report_input import prepare_evidence
 from logwarden.investigations.state import InvestigationState
+from logwarden.reports.agent import ReportWriterAgent
+from logwarden.reports.models import Report
 from logwarden.reports.schemas import Hypothesis, ReportResponse
 
 
@@ -41,7 +43,7 @@ async def _run_optional(data: AgentInput, analysis: Awaitable[AgentResult]) -> d
     return {"results": (result,)}
 
 
-def finalize(state: InvestigationState) -> dict[str, ReportResponse]:
+def finalize(state: InvestigationState) -> dict[str, ReportResponse | Report]:
     result = next(item for item in state.results if item.agent == Analyst.LOG)
     numbers = {item.reference: item.line_number for item in state.evidence if isinstance(item, LogEvidence)}
     hypotheses = [
@@ -56,7 +58,10 @@ def finalize(state: InvestigationState) -> dict[str, ReportResponse]:
         summary=result.summary, hypotheses=hypotheses, next_steps=list(result.next_steps),
         analyzed_line_numbers=list(numbers.values()),
     )
-    return {"report": report}
+    return {
+        "report": report,
+        "final_report": ReportWriterAgent.run(state.context, state.results, state.root_cause_analysis),
+    }
 
 
 async def run_investigation(
