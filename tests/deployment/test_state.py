@@ -1,0 +1,96 @@
+import pytest
+from pydantic import ValidationError
+
+from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
+from logwarden.deployment.state import (
+    DeploymentState,
+    DeploymentStatus,
+    DeploymentStep,
+    FailureCode,
+    InvalidDeploymentTransition,
+)
+
+
+@pytest.fixture
+def pending():
+    target = ServerTarget(host="example.test", username="operator")
+    return DeploymentState(plan=DeploymentPlan(server=target, version="v0.1.0"))
+
+
+def awaiting_confirmation(pending):
+    connected = pending.start().complete_step(DeploymentStep.CONNECT)
+    return connected.complete_step(DeploymentStep.DIAGNOSTICS)
+
+
+def test_installation_requires_confirmation_and_verification(pending):
+    review = awaiting_confirmation(pending)
+    assert pending.status == DeploymentStatus.PENDING and pending.step is None
+    assert review.status == DeploymentStatus.AWAITING_CONFIRMATION
+    with pytest.raises(InvalidDeploymentTransition):
+        review.complete_step(DeploymentStep.DIAGNOSTICS)
+    state = review.confirm()
+    for step in (
+        DeploymentStep.PREPARE_DOCKER, DeploymentStep.CONFIGURE, DeploymentStep.UPLOAD,
+        DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY,
+    ):
+        assert state.status == DeploymentStatus.RUNNING and state.step == step
+        state = state.complete_step(step)
+    assert state.status == DeploymentStatus.SUCCEEDED
+    assert state.id == pending.id and state.plan == pending.plan
+    assert DeploymentState.model_validate_json(state.model_dump_json()) == state
+    with pytest.raises(InvalidDeploymentTransition):
+        state.cancel()
+
+
+def test_reject_duplicate_and_out_of_order_steps(pending):
+    connecting = pending.start()
+    inspecting = connecting.complete_step(DeploymentStep.CONNECT)
+    with pytest.raises(InvalidDeploymentTransition):
+        connecting.start()
+    with pytest.raises(InvalidDeploymentTransition):
+        inspecting.complete_step(DeploymentStep.CONNECT)
+    with pytest.raises(InvalidDeploymentTransition):
+        inspecting.complete_step(DeploymentStep.PREPARE_DOCKER)
+    with pytest.raises(InvalidDeploymentTransition):
+        inspecting.confirm()
+    with pytest.raises(InvalidDeploymentTransition):
+        awaiting_confirmation(pending).confirm().confirm()
+
+
+def test_failure_preserves_step_and_only_accepts_known_error_codes(pending):
+    running = awaiting_confirmation(pending).confirm()
+    failed = running.fail(FailureCode.PERMISSION_DENIED)
+    assert failed.status == DeploymentStatus.FAILED
+    assert failed.failure == FailureCode.PERMISSION_DENIED and failed.step == DeploymentStep.PREPARE_DOCKER
+    with pytest.raises(InvalidDeploymentTransition):
+        failed.complete_step(DeploymentStep.PREPARE_DOCKER)
+    with pytest.raises(InvalidDeploymentTransition):
+        failed.start()
+    with pytest.raises(ValidationError) as error:
+        running.fail("private-command-output")
+    assert "private-command-output" not in str(error.value)
+
+
+def test_cancel_before_or_during_installation(pending):
+    review = awaiting_confirmation(pending)
+    for state in (pending, pending.start(), review, review.confirm()):
+        cancelled = state.cancel()
+        assert cancelled.status == DeploymentStatus.CANCELLED
+        assert cancelled.step == state.step and cancelled.failure is None
+        with pytest.raises(InvalidDeploymentTransition):
+            cancelled.confirm()
+        with pytest.raises(InvalidDeploymentTransition):
+            cancelled.start()
+
+
+@pytest.mark.parametrize("changes", [
+    {"status": "succeeded", "step": "upload"},
+    {"status": "running"},
+    {"status": "pending", "step": "connect"},
+    {"status": "awaiting_confirmation", "step": "start_services"},
+    {"status": "failed", "step": "configure"},
+    {"status": "succeeded", "step": "verify", "failure": "timeout"},
+])
+def test_reject_inconsistent_serialized_state(pending, changes):
+    with pytest.raises(ValidationError):
+        DeploymentState.model_validate(pending.model_dump() | changes)
