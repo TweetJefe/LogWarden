@@ -3,6 +3,7 @@ from tkinter import font, ttk
 
 from logwarden.users.enums import UserRole
 
+PROVIDERS = {"openrouter": "OpenRouter", "ollama": "Ollama", "openai-compatible": "OpenAI-compatible"}
 ROLES = {
     "Администратор": UserRole.ADMIN,
     "Инженер": UserRole.ENGINEER,
@@ -31,7 +32,7 @@ def set_theme(root):
     style.configure("TButton", padding=(12, 7))
     style.configure("Primary.TButton", background=TEAL, foreground="white", borderwidth=0)
     style.map("Primary.TButton", background=[("active", "#00564d"), ("pressed", "#00473f")])
-    style.configure("Nav.TButton", relief="flat", borderwidth=0, padding=(12, 6), foreground=MUTED)
+    style.configure("Nav.TButton", relief="flat", borderwidth=0, width=0, padding=(4, 6), foreground=MUTED)
     style.configure("Selected.Nav.TButton", background="#d6ede7", foreground=TEAL)
     style.configure("Danger.TButton", foreground="#a72e28")
     style.configure("Title.TLabel", font=(family, 22, "bold"))
@@ -41,6 +42,27 @@ def set_theme(root):
     style.configure("Treeview.Heading", padding=(5, 6), font=(family, 10, "bold"))
     style.map("Treeview", background=[("selected", TEAL)], foreground=[("selected", "white")])
     return family
+
+
+def field(form, label, value, choices=None):
+    row = form.grid_size()[1]
+    ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=2)
+    if choices:
+        widget = ttk.Combobox(form, values=choices, state="readonly")
+        widget.set(value)
+    else:
+        widget = ttk.Entry(form)
+        widget.insert(0, value)
+    widget.grid(row=row, column=1, sticky="ew", pady=2)
+    return widget
+
+
+def flag(form, label, value):
+    checked = tk.BooleanVar(master=form, value=value)
+    ttk.Checkbutton(form, text=label, variable=checked).grid(
+        row=form.grid_size()[1], column=1, sticky="w", pady=3,
+    )
+    return checked
 
 
 def table(parent, columns, rows, open_row, *, height=3):

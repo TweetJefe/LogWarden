@@ -11,14 +11,15 @@ from pydantic import ValidationError
 from logwarden.auth.permissions import Permission
 from logwarden.desktop.api import PAGE_SIZE, AccessDenied, ApiError, DesktopApi, SessionExpired
 from logwarden.desktop.management import Management
+from logwarden.desktop.models import Models
 from logwarden.desktop.monitoring import Monitoring
 from logwarden.desktop.notifications import NotificationCenter
+from logwarden.desktop.run_form import show_run_form
 from logwarden.desktop.usage_view import show_usage
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.evidence.api import group_api_errors
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.metrics import AnalysisMetrics, ReportedCost
-from logwarden.investigations.schemas import InvestigationCreate
 from logwarden.reports.export import ReportFormat, render_report
 from logwarden.reports.models import Report
 
@@ -150,6 +151,7 @@ class Desktop:
         self.incident_offset = 0
         self.management = Management(self)
         self.monitoring = Monitoring(self)
+        self.models = Models(self)
         self.address = tk.StringVar(value=os.environ.get("LOGWARDEN_API_URL", "http://127.0.0.1:8000"))
         self.notice = tk.StringVar()
         header = tk.Frame(root, bg=INK, padx=22, pady=10)
@@ -178,6 +180,8 @@ class Desktop:
         pages = [("Инциденты", self.incidents)]
         if self.api.allows(Permission.SERVICE_READ):
             pages.append(("Сервисы", self.monitoring.services))
+        if self.api.allows(Permission.MODEL_PROFILE_READ):
+            pages.append(("Модели", self.models.profiles))
         if self.api.allows(Permission.USER_READ):
             pages.append(("Команда", self.management.team))
         if self.api.allows(Permission.AUDIT_READ):
@@ -185,13 +189,27 @@ class Desktop:
         if self.api.allows(Permission.AI_USAGE_READ):
             pages.append(("Расходы AI", partial(show_usage, self)))
         pages.append(("Мой профиль", self.management.profile))
+        links = []
         for label, open_page in pages:
             style = "Selected.Nav.TButton" if label == section else "Nav.TButton"
-            ttk.Button(bar, text=label, style=style, command=partial(self.refresh_view, open_page)).pack(
-                side="left", padx=(0, 4),
-            )
+            links.append(ttk.Button(bar, text=label, style=style, command=partial(self.refresh_view, open_page)))
         if back:
-            ttk.Button(bar, text="‹  Назад", command=lambda: None if self.busy else back()).pack(side="right")
+            links.append(ttk.Button(bar, text="‹  Назад", style="Nav.TButton", command=lambda: None if self.busy else back()))
+
+        def layout(event):
+            x = y = 0
+            height = max(link.winfo_reqheight() for link in links)
+            for link in links:
+                width = link.winfo_reqwidth()
+                if x and x + width > event.width:
+                    y += height + 3
+                    x = 0
+                link.place(x=x, y=y, height=height)
+                x += width + 2
+            bar.configure(height=y + height)
+
+        bar.bind("<Configure>", layout)
+        bar.configure(height=links[0].winfo_reqheight())
 
     def screen(self, title, back=None, *, section="Инциденты"):
         self.page += 1
@@ -423,53 +441,7 @@ class Desktop:
         self.request(partial(self.api.runs, incident.id, offset), loaded)
 
     def new_run(self, incident, back):
-        self.screen("Новое расследование", back)
-        ttk.Label(self.content, text=incident.service_name, style="Muted.TLabel").pack(anchor="w")
-        mode = tk.StringVar(value="local")
-        ttk.Radiobutton(self.content, text="Локальный разбор ошибок", variable=mode, value="local").pack(anchor="w")
-        for provider, name in MODEL_PROVIDERS.items():
-            ttk.Radiobutton(self.content, text=f"ИИ-отчёт через {name}", variable=mode, value=provider).pack(anchor="w")
-        hint = ttk.Label(self.content, style="Muted.TLabel", wraplength=700)
-        hint.pack(anchor="w")
-        model = self.entry("Идентификатор модели")
-        descriptions = {
-            "openrouter": "Пример модели — openai/gpt-4o-mini.",
-            "ollama": "Пример модели — qwen2.5:7b.",
-            "openai-compatible": "Укажите имя модели на сервере. Лимиты расходов OpenRouter здесь не действуют.",
-        }
-        selected = None
-
-        def update_model(*_):
-            nonlocal selected
-            provider = mode.get()
-            if provider == selected:
-                return
-            selected = provider
-            model.configure(state="normal")
-            model.delete(0, "end")
-            self.notice.set("")
-            if provider == "local":
-                model.configure(state="disabled")
-                hint.configure(text="Ошибки будут собраны из логов без обращения к языковой модели.")
-                return
-            hint.configure(text=(
-                "Воркер отправит фрагменты логов на настроенный сервер. При анализе Git и API также передаются "
-                "резюме сбоя, SHA, время и заголовки коммитов, методы, маршруты и статистика HTTP-ошибок. "
-                + descriptions[provider]
-            ))
-
-        mode.trace_add("write", update_model)
-        update_model()
-
-        def create():
-            model_name = "log-errors" if mode.get() == "local" else model.get().strip()
-            if not model_name:
-                self.notice.set(f"Введите идентификатор модели ({MODEL_PROVIDERS[mode.get()]}).")
-                return
-            data = InvestigationCreate(incident_id=incident.id, model_provider=mode.get(), model_name=model_name)
-            self.request(partial(self.api.create_run, data), lambda run: self.run(run.id, back))
-
-        self.button("Создать расследование", create, primary=True)
+        show_run_form(self, incident.id, back, service_name=incident.service_name)
 
     def run(self, run_id, back, detail=None):
         reload = partial(self.run, run_id, back)
@@ -482,11 +454,15 @@ class Desktop:
             mode = f"{run.model_provider} / {run.model_name}"
             if run.result and run.result.fallback_reason:
                 mode = "Локальный отчёт вместо OpenRouter"
-            ttk.Label(self.content, text=f"{run_status(run)}   ·   {mode}",
+            if run.local_only:
+                mode += " · Только локально"
+            ttk.Label(self.content, text=f"{run_status(run)}   ·   {mode}", wraplength=645,
                       style="Heading.TLabel").pack(anchor="w", pady=(10, 2))
             if run.status == "pending" and run.queued_at is None:
                 self.button("Запустить", lambda: self.request(partial(self.api.start, run.id), lambda _: reload()),
                             bar, primary=True)
+                if self.api.allows(Permission.INVESTIGATION_UPDATE):
+                    self.button("Настройки моделей", partial(show_run_form, self, run.incident_id, back, run=run), bar)
             elif run.status in {"pending", "running"}:
                 self.notice.set("Статус обновляется автоматически.")
                 def poll():

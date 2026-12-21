@@ -56,7 +56,7 @@ class ProfileUpdate(BaseModel):
 
 
 class ProfileResponse(ProfileCreate):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: UUID
     provider_type: ProviderType = Field(validation_alias=AliasPath("provider", "provider_type"))

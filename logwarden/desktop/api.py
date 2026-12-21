@@ -11,10 +11,14 @@ from logwarden.auth.schemas import PasswordChange, SessionResponse, TokenRespons
 from logwarden.detection.schemas import DetectionGroupResponse, DetectionResponse, RuleCreate, RuleResponse, RuleUpdate
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
-from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
-from logwarden.investigations.usage import UsagePeriod, UsageSummary
-from logwarden.providers.privacy import BLOCKED_MESSAGE
+from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse, InvestigationUpdate
+from logwarden.investigations.usage import UsagePeriod, UsageProvider, UsageSummary
+from logwarden.model_profiles.schemas import ProfileCreate, ProfileResponse, ProfileUpdate
 from logwarden.notifications.schemas import MarkRead, NotificationResponse, UnreadCount
+from logwarden.providers.privacy import BLOCKED_MESSAGE
+from logwarden.providers.schemas import (
+    ProviderCheckResponse, ProviderCreate, ProviderModelsResponse, ProviderResponse, ProviderUpdate,
+)
 from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
 from logwarden.users.enums import UserRole
 from logwarden.users.schemas import UserCreate, UserResponse, UserUpdate
@@ -59,7 +63,7 @@ class DesktopApi:
             raise ApiError("Сервер недоступен. Проверьте адрес, соединение и работу API.") from exc
 
     @staticmethod
-    def _parse(response, schema):
+    def _parse(response, schema, *, sensitive=False):
         if response.status_code == 403:
             raise AccessDenied("Недостаточно прав для этого действия.")
         if response.status_code == 429:
@@ -77,6 +81,19 @@ class DesktopApi:
                 pass
             messages = {
                 BLOCKED_MESSAGE: "Разрешены только локальные модели. Проверьте подключение и резервные профили.",
+                "Provider connection not found": "Подключение не найдено. Обновите список.",
+                "Provider name already exists": "Подключение с таким именем уже есть.",
+                "Provider connection is used by a model profile": "Сначала перенесите или удалите профили подключения.",
+                "Invalid provider request": "Проверьте адрес, ключ, режим ответа и лимиты.",
+                "Provider key storage unavailable": "Проверьте PROVIDER_ENCRYPTION_KEY на сервере.",
+                "Clear the stored API key before changing the provider or endpoint":
+                    "При смене адреса или провайдера замените либо удалите сохранённый ключ.",
+                "Model profile not found": "Профиль модели не найден. Обновите список.",
+                "Model profile name already exists": "Профиль с таким именем уже есть.",
+                "Model profile or provider is disabled": "Профиль модели или подключение отключено.",
+                "Model profile or provider is no longer available": "Проверьте профили и подключения перед запуском.",
+                "Choose a local Ollama model": "Выберите локальную модель Ollama.",
+                "A primary profile cannot also be a fallback": "Основной профиль нельзя использовать как резервный.",
                 "Service not found": "Сервис не найден. Обновите список.",
                 "Service already exists in this environment": "Сервис с таким именем уже есть в этом окружении.",
                 "Service has related incidents and cannot be deleted": "У сервиса есть инциденты. Удаление недоступно.",
@@ -93,7 +110,8 @@ class DesktopApi:
                 "Invalid password change request": "Проверьте текущий и новый пароли.",
                 "Invalid user request": "Проверьте данные пользователя.",
             }
-            raise ApiError(messages.get(detail, f"HTTP {response.status_code} · {detail}"))
+            fallback = f"HTTP {response.status_code}" if sensitive else f"HTTP {response.status_code} · {detail}"
+            raise ApiError(messages.get(detail, fallback))
         if schema is None:
             return None
         try:
@@ -148,7 +166,8 @@ class DesktopApi:
             headers = {"Authorization": f"Bearer {self._tokens.access_token}"}
             response = self._send(method, path, headers=headers, **kwargs)
             if response.status_code != 401:
-                return self._parse(response, schema)
+                sensitive = "api_key" in (kwargs.get("json") or {})
+                return self._parse(response, schema, sensitive=sensitive)
             if method == "PATCH" and path.endswith("/password"):
                 try:
                     detail = response.json()
@@ -206,6 +225,10 @@ class DesktopApi:
 
     def create_run(self, data: InvestigationCreate):
         return self.request("POST", "investigations", InvestigationResponse, json=data.model_dump(mode="json", exclude_defaults=True))
+
+    def update_run(self, run_id: UUID, data: InvestigationUpdate) -> InvestigationResponse:
+        return self.request("PATCH", f"investigations/{run_id}", InvestigationResponse,
+                            json=data.model_dump(mode="json", exclude_unset=True))
 
     def start(self, run_id: UUID):
         return self.request("POST", f"investigations/{run_id}/start", InvestigationResponse)
@@ -285,8 +308,65 @@ class DesktopApi:
             if user_id is None or user_id == self.profile.id:
                 self._clear()
 
-    def ai_usage(self, period: UsagePeriod = UsagePeriod.MONTH) -> UsageSummary:
-        return self.request("GET", "investigations/usage", UsageSummary, params={"period": period.value})
+    def _all_pages(self, path, schema):
+        items = []
+        seen = set()
+        while True:
+            page = self.request("GET", path, list[schema], params={"offset": len(items), "limit": 100})
+            if any(row.id in seen for row in page):
+                raise ApiError("Список изменился. Обновите его ещё раз.")
+            items.extend(page)
+            if len(page) < 100:
+                return items
+            seen.update(row.id for row in page)
+
+    def providers(self) -> list[ProviderResponse]:
+        return self._all_pages("providers", ProviderResponse)
+
+    @staticmethod
+    def _provider_body(data: ProviderCreate | ProviderUpdate) -> dict:
+        body = data.model_dump(mode="json", exclude_unset=True)
+        if "api_key" in data.model_fields_set:
+            body["api_key"] = data.api_key.get_secret_value() if data.api_key is not None else None
+        return body
+
+    def create_provider(self, data: ProviderCreate) -> ProviderResponse:
+        return self.request("POST", "providers", ProviderResponse, json=self._provider_body(data))
+
+    def update_provider(self, provider_id: UUID, data: ProviderUpdate) -> ProviderResponse:
+        return self.request("PATCH", f"providers/{provider_id}", ProviderResponse, json=self._provider_body(data))
+
+    def delete_provider(self, provider_id: UUID) -> None:
+        self.request("DELETE", f"providers/{provider_id}", None)
+
+    def test_provider(self, provider_id: UUID) -> ProviderCheckResponse:
+        return self.request("POST", f"providers/{provider_id}/test", ProviderCheckResponse)
+
+    def provider_models(self, provider_id: UUID) -> ProviderModelsResponse:
+        return self.request("GET", f"providers/{provider_id}/models", ProviderModelsResponse)
+
+    def model_profiles(self) -> list[ProfileResponse]:
+        return self._all_pages("model-profiles", ProfileResponse)
+
+    def create_model_profile(self, data: ProfileCreate) -> ProfileResponse:
+        return self.request("POST", "model-profiles", ProfileResponse, json=data.model_dump(mode="json"))
+
+    def update_model_profile(self, profile_id: UUID, data: ProfileUpdate) -> ProfileResponse:
+        return self.request("PATCH", f"model-profiles/{profile_id}", ProfileResponse,
+                            json=data.model_dump(mode="json", exclude_unset=True))
+
+    def delete_model_profile(self, profile_id: UUID) -> None:
+        self.request("DELETE", f"model-profiles/{profile_id}", None)
+
+    def ai_usage(
+        self, period: UsagePeriod = UsagePeriod.MONTH, provider: UsageProvider | None = None, provider_id: UUID | None = None,
+    ) -> UsageSummary:
+        params = {"period": period.value}
+        if provider:
+            params["provider"] = provider
+        if provider_id:
+            params["provider_id"] = str(provider_id)
+        return self.request("GET", "investigations/usage", UsageSummary, params=params)
 
     def audit_events(self, filters: AuditFilters) -> list[AuditEventResponse]:
         params = filters.model_dump(mode="json", exclude_none=True)

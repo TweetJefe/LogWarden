@@ -2,7 +2,7 @@ from functools import partial
 from tkinter import ttk
 
 from logwarden.auth.permissions import Permission
-from logwarden.desktop.widgets import table
+from logwarden.desktop.widgets import PROVIDERS, table
 from logwarden.investigations.usage import UsagePeriod, UsageTotals
 
 PERIODS = {
@@ -35,24 +35,42 @@ def usage_table(parent, label, entries):
         ttk.Label(parent, text="За этот период данных нет.", style="Muted.TLabel").pack(pady=18)
 
 
-def show_usage(ui, period=UsagePeriod.MONTH):
+def show_usage(ui, period=UsagePeriod.MONTH, provider=None, connection=None):
     if not ui.api.allows(Permission.AI_USAGE_READ):
         return ui.incidents()
-    ui.screen("Расходы AI · OpenRouter", section="Расходы AI")
+    choices = {"all": "Все провайдеры", **PROVIDERS}
+    label = connection.name if connection else choices[provider or "openrouter"]
+    back = partial(ui.models.provider, connection) if connection else None
+    ui.screen(f"Расходы AI · {label}", back, section="Расходы AI")
     bar = ttk.Frame(ui.content)
     bar.pack(fill="x")
-    for key, label in PERIODS.items():
-        ui.button(label, partial(show_usage, ui, key), bar, primary=key == period)
-    ui.button("Обновить", partial(show_usage, ui, period), bar)
+    if not connection:
+        selector = ttk.Combobox(bar, state="readonly", values=list(choices.values()), width=20)
+        selector.set(label)
+        selector.pack(side="left", padx=(0, 8))
+        selector.bind("<<ComboboxSelected>>", lambda _: show_usage(ui, period, list(choices)[selector.current()]))
+    reload_page = partial(show_usage, ui, provider=provider, connection=connection)
+    for key, title in PERIODS.items():
+        ui.button(title, partial(reload_page, key), bar, primary=key == period)
+    ui.button("Обновить", partial(reload_page, period), bar)
 
-    def render(data):
+    def load():
+        data = ui.api.ai_usage(period, provider, connection.id if connection else None)
+        names = {}
+        if data.by_connection and not connection and ui.api.allows(Permission.PROVIDER_MANAGE):
+            names = {p.id: p.name for p in ui.api.providers()}
+        return data, names
+
+    def render(result):
+        data, names = result
         total = data.totals
         dates = f"{data.start:%d.%m.%Y} — {data.end:%d.%m.%Y %H:%M} UTC"
         ttk.Label(ui.content, text=f"По времени завершения · {dates}", style="Muted.TLabel").pack(
             anchor="w", pady=(10, 4),
         )
         if not total.investigations:
-            ttk.Label(ui.content, text="За этот период расследований с OpenRouter нет.").pack(anchor="w", pady=12)
+            message = "За этот период расследований нет." if provider == "all" else f"За этот период расследований с {label} нет."
+            ttk.Label(ui.content, text=message, wraplength=630).pack(anchor="w", pady=12)
             return
         ttk.Label(
             ui.content, style="Heading.TLabel",
@@ -61,6 +79,10 @@ def show_usage(ui, period=UsagePeriod.MONTH):
         summary = (
             f"Расследований {total.investigations}    ·    Автоматических {total.automatic}    ·    С ошибкой {total.failed}"
         )
+        if total.blocked_steps:
+            summary += f"    ·    Заблокировано этапов {total.blocked_steps}"
+        if total.input_bytes:
+            summary += f"    ·    Передано байт {tokens(total.input_bytes)}"
         if total.local_fallbacks:
             summary += f"    ·    Локальных отчётов {total.local_fallbacks}"
         ttk.Label(ui.content, text=summary, wraplength=650).pack(anchor="w")
@@ -75,8 +97,22 @@ def show_usage(ui, period=UsagePeriod.MONTH):
         models, agents = ttk.Frame(tabs), ttk.Frame(tabs)
         tabs.add(models, text="По моделям")
         tabs.add(agents, text="По агентам")
-        usage_table(models, "Модель", [(row.model_name, row) for row in data.by_model])
+        usage_table(models, "Модель", [
+            (f"{PROVIDERS[row.model_provider]} · {row.model_name}" if provider == "all" else row.model_name, row)
+            for row in data.by_model
+        ])
+        if provider == "all" and data.by_provider:
+            providers = ttk.Frame(tabs)
+            tabs.add(providers, text="По провайдерам")
+            usage_table(providers, "Провайдер", [(PROVIDERS[row.model_provider], row) for row in data.by_provider])
+        if data.by_connection and not connection:
+            connections = ttk.Frame(tabs)
+            tabs.add(connections, text="По подключениям")
+            usage_table(connections, "Подключение", [
+                (names.get(row.provider_id, f"{PROVIDERS[row.model_provider]} · {str(row.provider_id)[:8]}"), row)
+                for row in data.by_connection
+            ])
         usage_table(agents, "Агент", [(AGENTS.get(row.stage, row.stage), row) for row in data.by_agent])
         ui.notice.set("Показаны только известные суммы и токены. Прочерк означает отсутствие данных.")
 
-    ui.request(partial(ui.api.ai_usage, period), render)
+    ui.request(load, render)

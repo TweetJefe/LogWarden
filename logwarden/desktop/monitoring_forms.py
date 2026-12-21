@@ -1,4 +1,3 @@
-import tkinter as tk
 from functools import partial
 from tkinter import ttk
 
@@ -6,6 +5,7 @@ from pydantic import ValidationError
 
 from logwarden.auth.permissions import Permission
 from logwarden.desktop.management import confirm
+from logwarden.desktop.widgets import field, flag
 from logwarden.detection.schemas import RuleCreate, RuleUpdate
 from logwarden.logs.enums import LogLevel
 from logwarden.services.enums import Environment
@@ -21,27 +21,6 @@ HINTS = {
     "dedup_window_seconds": "Укажите интервал группировки от 0 до 86 400 секунд.",
     "status_code": "Введите HTTP-код от 400 до 599 или оставьте поле пустым.",
 }
-
-
-def field(form, label, value, choices=None):
-    row = form.grid_size()[1]
-    ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=2)
-    if choices:
-        widget = ttk.Combobox(form, values=choices, state="readonly")
-        widget.set(value)
-    else:
-        widget = ttk.Entry(form)
-        widget.insert(0, value)
-    widget.grid(row=row, column=1, sticky="ew", pady=2)
-    return widget
-
-
-def flag(form, label, value):
-    checked = tk.BooleanVar(master=form, value=value)
-    ttk.Checkbutton(form, text=label, variable=checked).grid(
-        row=form.grid_size()[1], column=1, sticky="w", pady=3,
-    )
-    return checked
 
 
 def new_form(ui, title, back):
