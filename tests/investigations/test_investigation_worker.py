@@ -151,8 +151,8 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 assert budget.max_cost == budget.accounted_cost == Decimal("0.10")
                 assert budget.steps[0].blocked_cost > 0 and budget.steps[0].http_attempts == 0
 
-                async def fake_analyze(lines, model_name, api_key):
-                    assert model_name == "vendor/model" and api_key.get_secret_value() == "test-key"
+                async def fake_analyze(lines, model):
+                    assert model.model_name == "vendor/model" and model.provider == "OpenRouter"
                     return ReportDraft(
                         assessment="hypotheses", summary="Timeout observed",
                         hypotheses=[{"explanation": "Possible timeout", "confidence": "low", "line_numbers": [2]}],

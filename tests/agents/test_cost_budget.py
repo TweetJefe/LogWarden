@@ -15,14 +15,14 @@ from logwarden.investigations.cost_budget import CostBudget
 from logwarden.investigations.exceptions import CostLimitExceeded, ReportGenerationError
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage
 from tests.agents.budget import configure_provider, investigate
-from tests.agents.provider import KEY, MODEL, SPEC, completion, responded
+from tests.agents.provider import SPEC, agent_model, completion, responded
 
 pytestmark = pytest.mark.anyio
 
 
 async def ask(trace, stage=Stage.LOG):
     with trace.measure(stage) as step:
-        await run_agent(SPEC, "input", model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, "input", model=agent_model())
         step.status = AgentStatus.COMPLETED
 
 

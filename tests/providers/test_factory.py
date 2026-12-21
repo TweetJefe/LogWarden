@@ -9,6 +9,9 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
+from logwarden.investigations.agents.prompts import AgentSpec
+from logwarden.investigations.agents.runtime import AgentModel, run_agent
+from logwarden.investigations.metrics import AnalysisTrace, Stage
 from logwarden.providers.contracts import ModelProvider, ModelRequest, PriceLimits
 from logwarden.providers.factory import ModelFactory, UnknownProviderError, UnsupportedPriceLimitsError
 
@@ -33,7 +36,7 @@ class FakeProvider:
 
         async def respond(messages, info):
             response = await client.post(
-                "/generate", json={"model": model_name, "limit": info.model_settings["max_tokens"]},
+                "https://test.invalid/generate", json={"model": model_name, "limit": info.model_settings["max_tokens"]},
             )
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, response.json())])
 
@@ -41,6 +44,29 @@ class FakeProvider:
 
     async def response_cost(self, response: httpx.Response) -> Decimal | None:
         return self.cost
+
+
+async def test_agent_runtime_uses_selected_provider_for_model_and_cost(monkeypatch):
+    calls = []
+
+    async def send(self, request):
+        calls.append(request)
+        return httpx.Response(200, json={"summary": "independent"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    provider = FakeProvider("alternative", cost=Decimal("0.003"))
+    model = AgentModel(factory=ModelFactory([provider]), provider=provider.name, model_name="vendor/test")
+    spec = AgentSpec(name="test_v1", task="Summarize", output_type=Output, max_tokens=125)
+    trace = AnalysisTrace(max_output_tokens=80)
+    with trace.measure(Stage.LOG):
+        output = await run_agent(spec, "input", model=model)
+    assert output == Output(summary="independent")
+    request, = calls
+    assert json.loads(request.content) == {"model": "vendor/test", "limit": 80}
+    assert "authorization" not in request.headers
+    assert trace.snapshot().cost.credits == provider.cost
+    assert trace.snapshot().steps[0].http_attempts == 1
+    assert provider.created[0][1].is_closed
 
 
 async def test_selected_provider_uses_worker_client_and_structured_output():
@@ -57,7 +83,7 @@ async def test_selected_provider_uses_worker_client_and_structured_output():
     prices = PriceLimits(prompt_per_million=2, completion_per_million=6)
     request = ModelRequest(provider=" PRIMARY ", model_name=" Vendor/Model:free ", max_tokens=125, price_limits=prices)
     costs = []
-    async with httpx.AsyncClient(transport=httpx.MockTransport(send), base_url="https://test.invalid") as client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
         prepared = factory.create(request, client=client)
         assert not calls and not other.created
         assert selected.created == [("Vendor/Model:free", client, prices)]

@@ -18,11 +18,13 @@ from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.integrations.openrouter import OpenRouterAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
 from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.investigator import analyze_root_cause
 from logwarden.investigations.agents.log_analyst import analyze_logs
+from logwarden.investigations.agents.runtime import AgentModel
 from logwarden.investigations.cost_budget import CostBudget, CostChange, PeriodLimits
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.workflow import run_investigation
@@ -34,6 +36,7 @@ from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
+from logwarden.providers.factory import ModelFactory
 from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_budget
 
 logger = logging.getLogger(__name__)
@@ -197,18 +200,18 @@ async def process_one(
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
             if claim.provider.casefold() == "openrouter":
-                analyze = partial(analyze_logs, model_name=claim.model_name, api_key=openrouter_api_key)
+                adapter = OpenRouterAdapter(api_key=openrouter_api_key)
+                model = AgentModel(factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name)
+                analyze = partial(analyze_logs, model=model)
                 git_analyzer = None
                 if git_analysis_enabled and analysis.git is not None:
-                    git_analyzer = partial(analyze_git, model_name=claim.model_name, api_key=openrouter_api_key)
+                    git_analyzer = partial(analyze_git, model=model)
                 api_analyzer = None
                 if api_analysis_enabled:
-                    api_analyzer = partial(analyze_api, model_name=claim.model_name, api_key=openrouter_api_key)
+                    api_analyzer = partial(analyze_api, model=model)
                 root_cause_analyzer = None
                 if root_cause_analysis_enabled:
-                    root_cause_analyzer = partial(
-                        analyze_root_cause, model_name=claim.model_name, api_key=openrouter_api_key,
-                    )
+                    root_cause_analyzer = partial(analyze_root_cause, model=model)
                 cost_budget = None
                 periods = PeriodLimits(
                     day=max_daily_cost, month=max_monthly_cost, warning_percent=budget_warning_percent,

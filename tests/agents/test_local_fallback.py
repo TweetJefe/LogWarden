@@ -16,11 +16,11 @@ from logwarden.investigations.exceptions import (
 )
 from logwarden.investigations.metrics import AnalysisTrace
 from logwarden.investigations.workflow import run_investigation
-from tests.agents.provider import KEY, MODEL
+from tests.agents.provider import agent_model
 from tests.support.reports import draft, snapshot
 
 pytestmark = pytest.mark.anyio
-analyze = partial(analyze_logs, model_name=MODEL, api_key=KEY)
+analyze = partial(analyze_logs, model=agent_model())
 
 
 def test_local_fallback_config(monkeypatch):
@@ -40,7 +40,7 @@ async def test_quota_route_skips_optional_agents_and_preserves_metrics(transport
     trace = AnalysisTrace()
     optional = AsyncMock()
     state = await run_investigation(
-        logs, partial(analyze_logs, model_name="openrouter/free", api_key=KEY),
+        logs, partial(analyze_logs, model=agent_model("openrouter/free")),
         local_fallback=True, trace=trace, git_analyzer=optional,
         api_analyzer=optional, root_cause_analyzer=optional,
     )

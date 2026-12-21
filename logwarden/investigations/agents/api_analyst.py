@@ -3,7 +3,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from logwarden.evidence.api import HTTP_METHODS, group_api_errors, normalize_route
 from logwarden.evidence.items import ApiEvidence
@@ -16,7 +16,7 @@ from logwarden.investigations.agents.contracts import (
     Finding,
 )
 from logwarden.investigations.agents.prompts import API_ANALYST_V1
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
+from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
 MAX_API_PAYLOAD_BYTES = 8192
@@ -25,8 +25,8 @@ MAX_EXAMPLES = 3
 ApiAnalyzer = Callable[[str], Awaitable[ApiAnalysisDraft]]
 
 
-async def analyze_api(payload: str, model_name: str, api_key: SecretStr | None) -> ApiAnalysisDraft:
-    return await run_agent(API_ANALYST_V1, payload, model_name=model_name, api_key=api_key)
+async def analyze_api(payload: str, *, model: AgentModel) -> ApiAnalysisDraft:
+    return await run_agent(API_ANALYST_V1, payload, model=model)
 
 
 def prepare_api_payload(data: AgentInput) -> tuple[str, dict[int, str]]:

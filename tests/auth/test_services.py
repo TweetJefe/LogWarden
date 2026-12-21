@@ -474,8 +474,8 @@ async def test_automatic_investigation_pins_openrouter_model(api, worker_session
     service = await api.patch(f"{SERVICES}/{prod['id']}", json={"auto_openrouter_model": None})
     assert service.json()["auto_openrouter_model"] is None
 
-    async def analyze(lines, model_name, api_key):
-        assert model_name == "vendor/model" and api_key.get_secret_value() == "test-key"
+    async def analyze(lines, model):
+        assert model.model_name == "vendor/model" and model.provider == "OpenRouter"
         return ReportDraft(
             assessment="hypotheses", summary="Timeout observed",
             hypotheses=[{"explanation": "Possible timeout", "confidence": "low", "line_numbers": [2]}],

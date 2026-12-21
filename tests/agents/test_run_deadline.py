@@ -12,7 +12,7 @@ from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import RunDeadlineExceeded
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage
 from tests.agents.budget import configure_provider, investigate
-from tests.agents.provider import KEY, MODEL, SPEC, responded
+from tests.agents.provider import SPEC, agent_model, responded
 
 pytestmark = pytest.mark.anyio
 
@@ -83,7 +83,7 @@ async def test_retry_wait_uses_only_remaining_run_time(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", busy)
     async with asyncio.timeout(6):
         with pytest.raises(RunDeadlineExceeded) as error, trace.measure(Stage.LOG):
-            await run_agent(SPEC, "input", model_name=MODEL, api_key=KEY)
+            await run_agent(SPEC, "input", model=agent_model())
     step, = trace.snapshot().steps
     assert error.value.attempted and step.deadline_exceeded
     assert step.http_attempts == len(requests) == 1
@@ -107,7 +107,7 @@ async def test_deadline_checked_before_retry_and_after_response(monkeypatch, ret
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace(run_timeout_seconds=10)
     with pytest.raises(RunDeadlineExceeded), trace.measure(Stage.GIT):
-        await run_agent(SPEC, "input", model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, "input", model=agent_model())
     step, = trace.snapshot().steps
     assert step.deadline_exceeded and step.http_attempts == len(calls) == 1
     assert step.input_bytes == len(calls[0].content)
@@ -121,7 +121,7 @@ async def test_external_cancellation_is_not_a_deadline(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", cancel)
     trace = AnalysisTrace(run_timeout_seconds=10)
     with pytest.raises(asyncio.CancelledError), trace.measure(Stage.LOG):
-        await run_agent(SPEC, "input", model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, "input", model=agent_model())
     assert not trace.snapshot().steps[0].deadline_exceeded
 
 

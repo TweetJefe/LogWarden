@@ -9,7 +9,7 @@ from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.investigator import analyze_root_cause
 from logwarden.investigations.agents.log_analyst import analyze_logs
 from logwarden.investigations.workflow import run_investigation
-from tests.agents.provider import KEY, MODEL, completion
+from tests.agents.provider import agent_model, completion
 from tests.support.reports import draft, snapshot
 
 SHA = "b" * 40
@@ -51,10 +51,10 @@ async def investigate(trace, *, git=True, api=True):
         request_id="line-1", line_number=1, timestamp=evidence.window_start,
         method="GET", route="/billing", status_code=500,
     )
-    options = dict(model_name=MODEL, api_key=KEY)
+    model = agent_model()
     return await run_investigation(
-        evidence, partial(analyze_logs, **options),
-        git_evidence=(commit,), git_analyzer=partial(analyze_git, **options) if git else None,
-        api_evidence=(request,), api_analyzer=partial(analyze_api, **options) if api else None,
-        root_cause_analyzer=partial(analyze_root_cause, **options), trace=trace,
+        evidence, partial(analyze_logs, model=model),
+        git_evidence=(commit,), git_analyzer=partial(analyze_git, model=model) if git else None,
+        api_evidence=(request,), api_analyzer=partial(analyze_api, model=model) if api else None,
+        root_cause_analyzer=partial(analyze_root_cause, model=model), trace=trace,
     )

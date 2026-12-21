@@ -4,8 +4,6 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from pydantic import SecretStr
-
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.investigations.agents.contracts import (
     AgentStatus,
@@ -15,7 +13,7 @@ from logwarden.investigations.agents.contracts import (
     RootCauseFinding,
 )
 from logwarden.investigations.agents.prompts import INVESTIGATOR_V1
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
+from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel, run_agent
 from logwarden.investigations.exceptions import RunLimitExceeded
 from logwarden.investigations.state import InvestigationState
 
@@ -24,8 +22,8 @@ MAX_PAYLOAD_BYTES = 8192
 RootCauseAnalyzer = Callable[[str], Awaitable[RootCauseDraft]]
 
 
-async def analyze_root_cause(payload: str, model_name: str, api_key: SecretStr | None) -> RootCauseDraft:
-    return await run_agent(INVESTIGATOR_V1, payload, model_name=model_name, api_key=api_key)
+async def analyze_root_cause(payload: str, *, model: AgentModel) -> RootCauseDraft:
+    return await run_agent(INVESTIGATOR_V1, payload, model=model)
 
 
 def prepare_findings(state: InvestigationState) -> tuple[str, dict[str, Finding]]:

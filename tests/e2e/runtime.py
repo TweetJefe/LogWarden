@@ -23,6 +23,8 @@ INVALID_CITATION_MODEL = "openai/gpt-4o"
 async def openrouter_response(transport, request):
     if request.url.host != "openrouter.ai" or request.url.path != "/api/v1/chat/completions":
         raise AssertionError(f"Unexpected outbound request to {request.url.host}")
+    if request.headers.get("authorization") != "Bearer test-only":
+        raise AssertionError("Expected the worker's configured OpenRouter key")
     body = json.loads(request.content)
     pending = Path(f"request-{uuid4().hex}.tmp")
     pending.write_bytes(request.content)

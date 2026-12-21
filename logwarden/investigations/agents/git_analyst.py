@@ -3,7 +3,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import GitEvidence
@@ -17,15 +17,15 @@ from logwarden.investigations.agents.contracts import (
     GitAnalysisDraft,
 )
 from logwarden.investigations.agents.prompts import GIT_ANALYST_V1
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
+from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
 MAX_GIT_PAYLOAD_BYTES = 8192
 GitAnalyzer = Callable[[str], Awaitable[GitAnalysisDraft]]
 
 
-async def analyze_git(payload: str, model_name: str, api_key: SecretStr | None) -> GitAnalysisDraft:
-    return await run_agent(GIT_ANALYST_V1, payload, model_name=model_name, api_key=api_key)
+async def analyze_git(payload: str, *, model: AgentModel) -> GitAnalysisDraft:
+    return await run_agent(GIT_ANALYST_V1, payload, model=model)
 
 
 def prepare_commits(data: AgentInput, log_summary: str) -> tuple[str, dict[str, str]]:

@@ -30,6 +30,10 @@ class ModelRequest(BaseModel):
     price_limits: PriceLimits | None = None
 
 
+class ProviderConfigurationError(ValueError):
+    pass
+
+
 class ModelProvider(Protocol):
     @property
     def name(self) -> str: ...

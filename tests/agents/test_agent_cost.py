@@ -11,7 +11,7 @@ from logwarden.investigations.agents.contracts import AgentStatus
 from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import AttemptLimitExceeded, ReportGenerationError
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, ReportedCost, Stage
-from tests.agents.provider import KEY, MODEL, SPEC, responded
+from tests.agents.provider import SPEC, agent_model, responded
 
 pytestmark = pytest.mark.anyio
 
@@ -24,7 +24,7 @@ def priced(request, credits, output=None):
 
 async def analyze(trace, stage):
     with trace.measure(stage) as step:
-        await run_agent(SPEC, stage.value, model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, stage.value, model=agent_model())
         step.status = AgentStatus.COMPLETED
 
 

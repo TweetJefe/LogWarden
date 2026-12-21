@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from logwarden.evidence.items import ApiEvidence, GitEvidence
 from logwarden.investigations.agents import log_analyst
@@ -14,6 +14,7 @@ from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_PAYLOAD_BYTES, encode_lines, prepare_lines
 from logwarden.investigations.state import InvestigationState
 from logwarden.investigations.workflow import generate_report, run_investigation
+from tests.agents.provider import agent_model
 from tests.support.reports import draft, snapshot
 
 
@@ -63,7 +64,7 @@ def test_openrouter_request_and_graph_report(monkeypatch):
         })
 
     async def analyze(lines):
-        return await log_analyst.analyze_logs(lines, "openai/gpt-4o-mini", SecretStr("test-key"))
+        return await log_analyst.analyze_logs(lines, model=agent_model())
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     report = asyncio.run(generate_report(evidence, analyze))

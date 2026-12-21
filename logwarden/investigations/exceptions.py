@@ -34,9 +34,9 @@ class RunLimitExceeded(ReportGenerationError):
 class ProviderQuotaError(RunLimitExceeded):
     quota_limited = True
 
-    def __init__(self, status_code: int):
+    def __init__(self, status_code: int, *, provider: str = "OpenRouter"):
         self.status_code = status_code
-        super().__init__(f"OpenRouter request failed (HTTP {status_code})", attempted=True)
+        super().__init__(f"{provider} request failed (HTTP {status_code})", attempted=True)
 
 
 class RunDeadlineExceeded(RunLimitExceeded):

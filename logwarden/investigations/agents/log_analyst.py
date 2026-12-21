@@ -2,13 +2,11 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from pydantic import SecretStr
-
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import LogEvidence
 from logwarden.investigations.agents.contracts import AgentInput, AgentResult, AgentStatus, Analyst, Finding
 from logwarden.investigations.agents.prompts import LOG_ANALYST_V2
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, run_agent
+from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_LINES, MAX_PAYLOAD_BYTES, encode_lines, prompt_line
 from logwarden.investigations.state import PromptLine
@@ -17,8 +15,8 @@ from logwarden.reports.schemas import ReportDraft
 LogAnalyzer = Callable[[list[PromptLine]], Awaitable[ReportDraft]]
 
 
-async def analyze_logs(lines: list[PromptLine], model_name: str, api_key: SecretStr | None) -> ReportDraft:
-    return await run_agent(LOG_ANALYST_V2, encode_lines(lines), model_name=model_name, api_key=api_key)
+async def analyze_logs(lines: list[PromptLine], *, model: AgentModel) -> ReportDraft:
+    return await run_agent(LOG_ANALYST_V2, encode_lines(lines), model=model)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +45,7 @@ class LogAnalystAgent:
             async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
                 draft = await self.analyze(lines)
         except TimeoutError:
-            raise ReportGenerationError("OpenRouter analysis timed out") from None
+            raise ReportGenerationError("Log analysis timed out") from None
 
         references = {row.line_number: row.reference for row in rows}
         findings = []

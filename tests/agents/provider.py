@@ -3,10 +3,18 @@ import json
 import httpx
 from pydantic import BaseModel, SecretStr
 
+from logwarden.integrations.openrouter import OpenRouterAdapter
 from logwarden.investigations.agents.prompts import AgentSpec
+from logwarden.investigations.agents.runtime import AgentModel
+from logwarden.providers.factory import ModelFactory
 
 MODEL = "openai/gpt-4o-mini"
 KEY = SecretStr("test-only")
+
+
+def agent_model(name: str = MODEL, api_key: SecretStr | None = KEY) -> AgentModel:
+    adapter = OpenRouterAdapter(api_key=api_key)
+    return AgentModel(factory=ModelFactory([adapter]), provider=adapter.name, model_name=name)
 
 
 class Analysis(BaseModel):

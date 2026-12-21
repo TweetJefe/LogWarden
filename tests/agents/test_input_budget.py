@@ -11,7 +11,7 @@ from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import InputSizeLimitExceeded
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage
 from tests.agents.budget import configure_provider, investigate
-from tests.agents.provider import KEY, MODEL, SPEC
+from tests.agents.provider import SPEC, agent_model
 from tests.support.reports import snapshot
 
 pytestmark = pytest.mark.anyio
@@ -20,7 +20,7 @@ PROMPT = "Ошибка оплаты"
 
 async def ask(trace, stage, prompt=PROMPT):
     with trace.measure(stage) as step:
-        await run_agent(SPEC, prompt, model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, prompt, model=agent_model())
         step.status = AgentStatus.COMPLETED
 
 

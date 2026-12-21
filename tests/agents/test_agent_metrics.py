@@ -12,7 +12,7 @@ from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace, Stage, current_step
 from logwarden.investigations.workflow import run_investigation
-from tests.agents.provider import KEY, MODEL, SPEC, completion, responded
+from tests.agents.provider import KEY, SPEC, agent_model, completion, responded
 from tests.support.reports import snapshot
 
 pytestmark = pytest.mark.anyio
@@ -30,7 +30,7 @@ async def test_attempts_include_sdk_retries_without_saving_payloads(monkeypatch)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace()
     with trace.measure(Stage.LOG) as step:
-        await run_agent(SPEC, "private input", model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, "private input", model=agent_model())
         step.status = AgentStatus.COMPLETED
     result = trace.snapshot()
     log, = result.steps
@@ -52,7 +52,7 @@ async def test_rejected_response_retains_provider_usage(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace()
     with pytest.raises(ReportGenerationError), trace.measure(Stage.LOG):
-        await run_agent(SPEC, "input", model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, "input", model=agent_model())
     log, = trace.snapshot().steps
     assert log.status == AgentStatus.FAILED
     assert log.http_attempts == 1 and (log.input_tokens, log.output_tokens) == (82, 7)
@@ -66,7 +66,7 @@ async def test_missing_usage_is_unknown(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace()
     with trace.measure(Stage.API) as step:
-        await run_agent(SPEC, "input", model_name=MODEL, api_key=KEY)
+        await run_agent(SPEC, "input", model=agent_model())
         step.status = AgentStatus.COMPLETED
     result = trace.snapshot()
     api, = result.steps
@@ -85,7 +85,7 @@ async def test_parallel_branches_and_investigations_keep_counters_separate(monke
 
     async def analyze(trace, stage, tokens):
         with trace.measure(stage) as step:
-            await run_agent(SPEC, str(tokens), model_name=MODEL, api_key=KEY)
+            await run_agent(SPEC, str(tokens), model=agent_model())
             step.status = AgentStatus.COMPLETED
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
