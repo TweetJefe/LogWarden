@@ -30,6 +30,8 @@ class DeploymentStep(StrEnum):
 class FailureCode(StrEnum):
     CONNECTION = "connection"
     HOST_KEY = "host_key"
+    HOST_KEY_CHANGED = "host_key_changed"
+    CREDENTIAL_STORE = "credential_store"
     AUTHENTICATION = "authentication"
     TIMEOUT = "timeout"
     UNSUPPORTED_SERVER = "unsupported_server"

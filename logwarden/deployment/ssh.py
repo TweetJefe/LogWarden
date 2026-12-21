@@ -11,14 +11,11 @@ import asyncssh
 from pydantic import SecretStr
 
 from logwarden.deployment.contracts import CommandResult
+from logwarden.deployment.credentials import PassphraseStore
+from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.schemas import ServerTarget
 from logwarden.deployment.state import FailureCode
-
-
-class SSHError(Exception):
-    def __init__(self, code: FailureCode):
-        self.code = code
-        super().__init__(code.value)
+from logwarden.deployment.trust import ConfirmHost, HostIdentity, TrustedHosts
 
 
 def _check_timeout(timeout: float) -> None:
@@ -47,8 +44,11 @@ def _translate_errors(default: FailureCode) -> Iterator[None]:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AsyncSSHConnector:
     private_key: Path = field(repr=False)
-    known_hosts: Path = field(default_factory=lambda: Path.home() / ".ssh" / "known_hosts")
+    known_hosts: Path | TrustedHosts = field(default_factory=lambda: Path.home() / ".ssh" / "known_hosts")
     passphrase: SecretStr | None = field(default=None, repr=False)
+    confirm_host: ConfirmHost | None = field(default=None, repr=False)
+    passphrases: PassphraseStore | None = field(default=None, repr=False)
+    remember_passphrase: bool = False
     connect_timeout: float = 15
     upload_timeout: float = 60
 
@@ -56,29 +56,52 @@ class AsyncSSHConnector:
         _check_timeout(self.connect_timeout)
         _check_timeout(self.upload_timeout)
 
-    def _load_keys(self) -> tuple[asyncssh.SSHKnownHosts, asyncssh.SSHKey]:
+        if self.confirm_host is not None and not isinstance(self.known_hosts, TrustedHosts):
+            raise ValueError("Host confirmation requires a LogWarden trust store")
+        if type(self.remember_passphrase) is not bool:
+            raise ValueError("Remember passphrase must be a boolean")
+        if self.remember_passphrase and (self.passphrases is None or self.passphrase is None):
+            raise ValueError("Saving requires both a passphrase and a credential store")
+
+    async def _trusted_keys(
+        self, server: ServerTarget,
+    ) -> asyncssh.SSHKnownHosts | tuple[list[asyncssh.SSHKey], list, list]:
+        if isinstance(self.known_hosts, TrustedHosts):
+            async with asyncio.timeout(self.connect_timeout):
+                key = await asyncssh.get_server_host_key(server.host, server.port, config=None)
+            if key is None:
+                raise SSHError(FailureCode.HOST_KEY)
+            await self.known_hosts.verify(HostIdentity.from_key(server, key), self.confirm_host)
+            return ([key], [], [])
         try:
-            hosts = asyncssh.read_known_hosts(str(self.known_hosts))
+            return await asyncio.to_thread(asyncssh.read_known_hosts, str(self.known_hosts))
         except (OSError, ValueError):
             raise SSHError(FailureCode.HOST_KEY) from None
+
+    async def _private_key(self, server: ServerTarget) -> asyncssh.SSHKey:
+        passphrase = self.passphrase
+        if passphrase is None and self.passphrases is not None:
+            passphrase = await self.passphrases.load(server, self.private_key)
         try:
-            phrase = self.passphrase.get_secret_value() if self.passphrase is not None else None
-            key = asyncssh.read_private_key(self.private_key, phrase)
+            phrase = passphrase.get_secret_value() if passphrase is not None else None
+            return await asyncio.to_thread(asyncssh.read_private_key, self.private_key, phrase)
         except (OSError, ValueError, asyncssh.KeyEncryptionError):
             raise SSHError(FailureCode.AUTHENTICATION) from None
-        return hosts, key
 
     @asynccontextmanager
     async def connect(self, server: ServerTarget) -> AsyncIterator["AsyncSSHSession"]:
         with _translate_errors(FailureCode.CONNECTION):
+            hosts = await self._trusted_keys(server)
             async with asyncio.timeout(self.connect_timeout):
-                hosts, key = await asyncio.to_thread(self._load_keys)
+                key = await self._private_key(server)
                 connection = await asyncssh.connect(
                     server.host, port=server.port, username=server.username,
                     known_hosts=hosts, client_keys=[key], config=None, agent_path=None,
                     preferred_auth="publickey", password_auth=False, kbdint_auth=False,
                 )
         try:
+            if self.remember_passphrase and self.passphrases is not None and self.passphrase is not None:
+                await self.passphrases.save(server, self.private_key, self.passphrase)
             yield AsyncSSHSession(connection, self.upload_timeout)
         finally:
             connection.close()
