@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from logwarden.core.config import DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR
+from logwarden.core.config import DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, DEFAULT_CONCURRENT_INVESTIGATIONS
 from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.repository import EvidenceRepository
@@ -38,11 +38,9 @@ from logwarden.workers.spend import apply_period_cost
 
 logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
-AUTO_RATE_LOCK = int.from_bytes(b"LWAIRate", "big")
-AUTOMATIC_OPENROUTER = and_(
-    Investigation.triggered_at.is_not(None),
-    func.lower(Investigation.model_provider) == "openrouter",
-)
+OPENROUTER_CLAIM_LOCK = int.from_bytes(b"LWAIRate", "big")
+OPENROUTER_RUN = func.lower(Investigation.model_provider) == "openrouter"
+AUTOMATIC_OPENROUTER = and_(OPENROUTER_RUN, Investigation.triggered_at.is_not(None))
 
 
 def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
@@ -63,6 +61,7 @@ def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
 class ClaimedRun(NamedTuple):
     investigation_id: UUID
     lease_until: datetime
+    lease_deadline: float
     provider: str
     model_name: str
     incident_id: UUID
@@ -70,10 +69,24 @@ class ClaimedRun(NamedTuple):
     accounted_cost: Decimal
 
 
+async def has_openrouter_capacity(session: AsyncSession, limit: int) -> bool:
+    if limit <= 0:
+        return False
+    await session.execute(select(func.pg_advisory_xact_lock(OPENROUTER_CLAIM_LOCK)))
+    active = await session.scalar(
+        select(func.count()).select_from(Investigation).where(
+            OPENROUTER_RUN,
+            Investigation.queued_at.is_not(None),
+            Investigation.status == Status.RUNNING,
+            Investigation.lease_until > func.statement_timestamp(),
+        )
+    )
+    return active < limit
+
+
 async def has_auto_capacity(session: AsyncSession, limit: int) -> bool:
     if limit <= 0:
         return False
-    await session.execute(select(func.pg_advisory_xact_lock(AUTO_RATE_LOCK)))
     starts = await session.scalar(
         select(func.count()).select_from(Investigation).where(
             AUTOMATIC_OPENROUTER,
@@ -86,30 +99,35 @@ async def has_auto_capacity(session: AsyncSession, limit: int) -> bool:
 async def claim_next(
     session: AsyncSession, max_cost: Decimal | None = None, *,
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
+    max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
 ) -> ClaimedRun | None:
     async with session.begin():
-        needs_slot = and_(AUTOMATIC_OPENROUTER, Investigation.status == Status.PENDING)
         statement = (
-            select(Investigation, needs_slot)
+            select(Investigation)
             .where(
                 Investigation.queued_at.is_not(None),
                 or_(
                     Investigation.status == Status.PENDING,
-                    and_(Investigation.status == Status.RUNNING, Investigation.lease_until <= func.now()),
+                    and_(Investigation.status == Status.RUNNING, Investigation.lease_until <= func.statement_timestamp()),
                 ),
             )
             .order_by(Investigation.queued_at, Investigation.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         )
-        candidate = (await session.execute(statement)).one_or_none()
-        if candidate is None:
+        run = await session.scalar(statement)
+        if run is None:
             return None
-        run, limited = candidate
-        if limited and not await has_auto_capacity(session, max_auto_per_hour):
-            run = await session.scalar(statement.where(~needs_slot))
+        if run.model_provider.casefold() == "openrouter":
+            if not await has_openrouter_capacity(session, max_concurrent):
+                run = await session.scalar(statement.where(~OPENROUTER_RUN))
+            elif run.triggered_at is not None and run.status == Status.PENDING:
+                if not await has_auto_capacity(session, max_auto_per_hour):
+                    new_auto = and_(AUTOMATIC_OPENROUTER, Investigation.status == Status.PENDING)
+                    run = await session.scalar(statement.where(~new_auto))
             if run is None:
                 return None
+        lease_deadline = asyncio.get_running_loop().time() + LEASE_DURATION.total_seconds()
         now = await session.scalar(select(func.clock_timestamp()))
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
@@ -117,7 +135,7 @@ async def claim_next(
         if run.model_provider.casefold() == "openrouter" and max_cost is not None:
             run.cost_limit = max_cost if run.cost_limit is None else min(max_cost, run.cost_limit)
         return ClaimedRun(
-            run.id, run.lease_until, run.model_provider, run.model_name, run.incident_id,
+            run.id, run.lease_until, lease_deadline, run.model_provider, run.model_name, run.incident_id,
             run.cost_limit, run.accounted_cost,
         )
 
@@ -152,9 +170,12 @@ async def process_one(
     max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
     max_daily_cost: Decimal | None = None, max_monthly_cost: Decimal | None = None,
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
+    max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
 ) -> None:
     async with sessions() as session:
-        claim = await claim_next(session, max_cost, max_auto_per_hour=max_auto_per_hour)
+        claim = await claim_next(
+            session, max_cost, max_auto_per_hour=max_auto_per_hour, max_concurrent=max_concurrent,
+        )
         if claim is None:
             return
         investigation_id, lease_until = claim.investigation_id, claim.lease_until
@@ -193,13 +214,21 @@ async def process_one(
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
                     max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
                 )
+                if asyncio.get_running_loop().time() >= claim.lease_deadline:
+                    raise ReportGenerationError("Срок выполнения задания истёк.")
+                lease_timeout = asyncio.timeout_at(claim.lease_deadline)
                 try:
-                    state = await run_investigation(
-                        snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
-                        git_evidence=analysis.git.commits if analysis.git else (),
-                        api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
-                        root_cause_analyzer=root_cause_analyzer, trace=trace,
-                    )
+                    async with lease_timeout:
+                        state = await run_investigation(
+                            snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
+                            git_evidence=analysis.git.commits if analysis.git else (),
+                            api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
+                            root_cause_analyzer=root_cause_analyzer, trace=trace,
+                        )
+                except TimeoutError:
+                    if not lease_timeout.expired():
+                        raise
+                    raise ReportGenerationError("Срок выполнения задания истёк.") from None
                 finally:
                     analysis.agent_metrics = trace.snapshot()
                 analysis.report = state.require_report()

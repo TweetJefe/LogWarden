@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,10 +7,10 @@ from pydantic import ValidationError
 from sqlalchemy import func, update
 
 from logwarden.core.config import Settings
-from logwarden.incidents.models import Incident
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
 from logwarden.investigations.models import Investigation
 from logwarden.workers.runner import claim_next, process_one
+from tests.investigations.worker_queue import enqueue
 
 pytestmark = pytest.mark.anyio
 
@@ -24,26 +24,6 @@ def test_hourly_limit_settings(monkeypatch):
     monkeypatch.setenv(key, "-1")
     with pytest.raises(ValidationError):
         Settings(_env_file=None, database_url="test")
-
-
-async def enqueue(sessions, order, *, automatic=True, provider="openrouter"):
-    queued_at = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=order)
-    async with sessions.begin() as session:
-        incident = Incident(service_name=f"service-{order}", description="failure", error_code=500)
-        session.add(incident)
-        await session.flush()
-        run = Investigation(
-            incident_id=incident.id, model_provider=provider, model_name=f"model-{order}",
-            queued_at=queued_at,
-        )
-        if automatic:
-            run.triggered_at = queued_at
-            run.trigger_log_path = "app.jsonl"
-            run.trigger_offset = 100
-            run.trigger_anchor = "a" * 64
-        session.add(run)
-        await session.flush()
-        return run.id
 
 
 async def claim(sessions, limit=1):
