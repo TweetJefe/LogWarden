@@ -3,9 +3,11 @@ import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import text
@@ -22,7 +24,7 @@ from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.service import InvestigationService
 from logwarden.reports.schemas import ReportDraft
-from logwarden.workers.runner import claim_next, process_one
+from logwarden.workers.runner import claim_next, process_one, save_cost
 from tests.support.git_history import build_history
 
 
@@ -125,6 +127,28 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 assert missing_key.result.errors and missing_key.result.report is None
                 step, = missing_key.result.agent_metrics.steps
                 assert step.status == "failed" and step.http_attempts == 0 and step.input_tokens is None
+
+                async with session.begin():
+                    recovery = Investigation(incident_id=incident_id, model_provider="openrouter", model_name="vendor/model")
+                    session.add(recovery)
+                await service.start(recovery.id)
+                old_claim = await claim_next(session, Decimal("0.10"))
+                await save_cost(sessions, old_claim, Decimal("0.10"))
+                async with session.begin():
+                    recovery.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+                with monkeypatch.context() as patch:
+                    send = AsyncMock(side_effect=AssertionError("Budget exhausted"))
+                    patch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+                    await process_one(sessions, source, openrouter_api_key=SecretStr("test-key"))
+                    send.assert_not_awaited()
+                with pytest.raises(ReportGenerationError):
+                    await save_cost(sessions, old_claim, Decimal("0"))
+                session.expire_all()
+                recovered = await service.get_by_id(old_claim.investigation_id)
+                assert recovered.status == "failed"
+                budget = recovered.result.agent_metrics
+                assert budget.max_cost == budget.accounted_cost == Decimal("0.10")
+                assert budget.steps[0].blocked_cost > 0 and budget.steps[0].http_attempts == 0
 
                 async def fake_analyze(lines, model_name, api_key):
                     assert model_name == "vendor/model" and api_key.get_secret_value() == "test-key"

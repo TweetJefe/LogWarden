@@ -126,6 +126,8 @@ def test_from_log_to_report_and_inbox(stack, completed):
             path.stat().st_size for path in stack.workspace.glob("request-*.json")
             if json.loads(path.read_text(encoding="utf-8"))["model"] == run.model_name
         ]
+        assert metrics.max_cost == Decimal("0.10") and metrics.accounted_cost == Decimal("0.001")
+        assert all(req["provider"]["max_price"] == {"prompt": 2, "completion": 6, "request": 0} for req in requests)
         assert metrics.run_timeout_seconds == 90 and not any(step.deadline_exceeded for step in metrics.steps)
         assert metrics.cost.credits == Decimal("0.001") and metrics.cost.attempts == 4
         assert [step.cost.credits if step.cost else None for step in metrics.steps] == [
@@ -287,6 +289,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert f"Объём запросов {used} из 131072 байт" in content
         assert "Общий лимит времени OpenRouter 90 с" in content
         assert "OpenRouter · 0,001 кред." in content
+        assert "Бюджет расследования с резервом · 0,001 из 0,1 кред." in content
         assert "0,0004 кред." in content
         assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
         assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)

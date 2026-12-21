@@ -49,6 +49,12 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
     if attempts:
         lines.append(f"OpenRouter · {format_cost(metrics.cost, attempts)}")
+    if metrics.max_cost is not None and metrics.accounted_cost is not None:
+        used = f"{metrics.accounted_cost.normalize():f}".replace(".", ",")
+        limit = f"{metrics.max_cost.normalize():f}".replace(".", ",")
+        lines.append(f"Бюджет расследования с резервом · {used} из {limit} кред.")
+        if metrics.accounted_cost > metrics.max_cost:
+            lines.append("Расход превысил лимит расследования.")
     if metrics.run_timeout_seconds is not None:
         lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
     if metrics.max_input_bytes is not None:
@@ -59,6 +65,9 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
         lines.append(f"Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
     for step in metrics.steps:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        if step.blocked_cost is not None:
+            amount = f"{step.blocked_cost.normalize():f}".replace(".", ",")
+            parts.append(f"недостаточно средств для резерва {amount} кред.")
         if step.deadline_exceeded:
             parts.append("истёк общий лимит времени")
         if step.limit_blocked:

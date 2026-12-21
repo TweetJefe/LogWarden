@@ -51,5 +51,9 @@ class OutputTokenLimitExceeded(RequestLimitExceeded):
     message = "Недостаточно выходных токенов в лимите этого запуска."
 
 
+class CostLimitExceeded(RequestLimitExceeded):
+    message = "Для запроса недостаточно средств в бюджете расследования."
+
+
 class InputSizeLimitExceeded(RequestLimitExceeded):
     message = "Запрос превышает оставшийся лимит входных данных OpenRouter для этого запуска."

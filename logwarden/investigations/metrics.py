@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -9,8 +10,10 @@ from time import perf_counter_ns
 from pydantic import Field
 
 from logwarden.investigations.agents.contracts import AgentStatus, Contract
+from logwarden.investigations.cost_budget import CostBudget
 from logwarden.investigations.exceptions import (
     AttemptLimitExceeded,
+    CostLimitExceeded,
     InputSizeLimitExceeded,
     OutputTokenLimitExceeded,
     RunDeadlineExceeded,
@@ -39,6 +42,7 @@ class StageMetrics(Contract):
     cost: ReportedCost | None = None
     input_bytes: int | None = Field(default=None, ge=0)
     blocked_input_bytes: int | None = Field(default=None, gt=0)
+    blocked_cost: Decimal | None = Field(default=None, gt=0)
     limit_blocked: bool = False
     deadline_exceeded: bool = False
     output_limit_blocked: bool = False
@@ -55,6 +59,8 @@ class AnalysisMetrics(Contract):
     max_output_tokens: int | None = Field(default=None, ge=1)
     max_input_bytes: int | None = Field(default=None, ge=1)
     run_timeout_seconds: int | None = Field(default=None, ge=1)
+    max_cost: Decimal | None = Field(default=None, ge=0)
+    accounted_cost: Decimal | None = Field(default=None, ge=0)
 
 
 @dataclass(slots=True)
@@ -63,6 +69,8 @@ class RunBudget:
     max_output_tokens: int | None
     max_input_bytes: int | None = None
     deadline_ns: int | None = None
+    cost: CostBudget | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     input_bytes: int = 0
     attempts: int = 0
     allocated: int = 0
@@ -96,6 +104,8 @@ class StepCounter:
     prompt_version: str | None = None
     http_attempts: int = 0
     costs: list[Decimal] = field(default_factory=list)
+    reserved_cost: Decimal = Decimal(0)
+    blocked_cost: Decimal | None = None
     input_bytes: int = 0
     blocked_input_bytes: int | None = None
     input_tokens: int | None = None
@@ -128,19 +138,52 @@ class StepCounter:
 
     async def count_attempt(self, request) -> None:
         size = len(await request.aread())
+        async with self.budget.lock:
+            await self._start_attempt(size)
+
+    async def _start_attempt(self, size: int) -> None:
         self.check_deadline()
         self.check_budget()
         limit = self.budget.max_input_bytes
         if limit is not None and self.budget.input_bytes + size > limit:
             self.blocked_input_bytes = size
             raise InputSizeLimitExceeded(retry=self.http_attempts > 0)
-        if self.http_attempts:
+        retry = self.http_attempts > 0
+        if retry:
             self.reserve_output(self.request_limit)
+        if self.budget.cost is not None:
+            try:
+                await self._reserve_cost(self.budget.cost, size, retry)
+            except (Exception, asyncio.CancelledError):
+                if retry:
+                    self.budget.allocated -= self.request_limit
+                raise
         self.budget.attempts += 1
         self.budget.input_bytes += size
         self.http_attempts += 1
         self.input_bytes += size
         self.accounted_output_tokens += self.request_limit
+
+    async def _reserve_cost(self, cost: CostBudget, size: int, retry: bool) -> None:
+        amount = cost.estimate(size, self.request_limit)
+        try:
+            await cost.reserve(amount, retry=retry)
+        except CostLimitExceeded:
+            self.blocked_cost = amount
+            raise
+        try:
+            self.check_deadline()
+        except RunDeadlineExceeded:
+            await cost.settle(amount, Decimal(0))
+            raise
+        self.reserved_cost = amount
+
+    async def record_cost(self, actual: Decimal) -> None:
+        self.costs.append(actual)
+        if self.budget.cost is not None:
+            async with self.budget.lock:
+                await self.budget.cost.settle(self.reserved_cost, actual)
+            self.reserved_cost = Decimal(0)
 
     def record_tokens(self, input_tokens: int, output_tokens: int) -> None:
         if input_tokens >= 0 and output_tokens >= 0 and (input_tokens or output_tokens):
@@ -163,13 +206,16 @@ class AnalysisTrace:
     def __init__(
         self, *, max_http_attempts: int | None = None, max_output_tokens: int | None = None,
         max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
+        cost_budget: CostBudget | None = None,
     ):
         if run_timeout_seconds is not None and run_timeout_seconds < 1:
             raise ValueError("The run timeout must be positive")
         self._start = perf_counter_ns()
         self._run_timeout_seconds = run_timeout_seconds
         deadline = None if run_timeout_seconds is None else self._start + run_timeout_seconds * 1_000_000_000
-        self._budget = RunBudget(max_http_attempts, max_output_tokens, max_input_bytes, deadline_ns=deadline)
+        self._budget = RunBudget(
+            max_http_attempts, max_output_tokens, max_input_bytes, deadline_ns=deadline, cost=cost_budget,
+        )
         self._steps: dict[Stage, StageMetrics] = {}
 
     @contextmanager
@@ -189,7 +235,7 @@ class AnalysisTrace:
                 cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
                 if counter.costs else None,
                 input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,
-                deadline_exceeded=counter.deadline_exceeded,
+                blocked_cost=counter.blocked_cost, deadline_exceeded=counter.deadline_exceeded,
                 limit_blocked=counter.limit_blocked, output_limit_blocked=counter.output_limit_blocked,
                 accounted_output_tokens=counter.accounted_output_tokens,
                 input_tokens=counter.input_tokens, output_tokens=counter.output_tokens,
@@ -208,5 +254,7 @@ class AnalysisTrace:
             duration_ms=_elapsed_ms(self._start), max_http_attempts=self._budget.max_http_attempts,
             max_output_tokens=self._budget.max_output_tokens, max_input_bytes=self._budget.max_input_bytes,
             run_timeout_seconds=self._run_timeout_seconds,
+            max_cost=self._budget.cost.limit if self._budget.cost is not None else None,
+            accounted_cost=self._budget.cost.accounted if self._budget.cost is not None else None,
             steps=steps, cost=total,
         )

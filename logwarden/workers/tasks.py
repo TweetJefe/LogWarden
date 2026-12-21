@@ -38,4 +38,7 @@ def process_next_investigation() -> None:
             max_output_tokens=settings.openrouter_max_output_tokens_per_run,
             max_input_bytes=settings.openrouter_max_input_bytes_per_run,
             run_timeout_seconds=settings.openrouter_run_timeout_seconds,
+            max_cost=settings.openrouter_max_cost_per_run,
+            prompt_price=settings.openrouter_max_prompt_price_per_million,
+            completion_price=settings.openrouter_max_completion_price_per_million,
         ))

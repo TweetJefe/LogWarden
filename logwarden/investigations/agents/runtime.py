@@ -3,6 +3,7 @@ import asyncio
 import httpx
 from pydantic import BaseModel, SecretStr
 from pydantic_ai import Agent, ModelAPIError, ModelHTTPError
+from pydantic_ai.models.openrouter import OpenRouterModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from logwarden.integrations.openrouter import openrouter_model, response_cost
@@ -31,6 +32,12 @@ async def run_agent[Output: BaseModel](
         raise ReportGenerationError("Set OPENROUTER_API_KEY on the worker to generate an AI report")
 
     max_tokens = step.reserve_output(spec.max_tokens) if step is not None else spec.max_tokens
+    settings = OpenRouterModelSettings(max_tokens=max_tokens)
+    if step is not None and step.budget.cost is not None:
+        cost_budget = step.budget.cost
+        settings["openrouter_provider"] = {"max_price": {
+            "prompt": cost_budget.prompt_price, "completion": cost_budget.completion_price, "request": 0,
+        }}
     run_limited = remaining is not None and remaining <= AGENT_TIMEOUT_SECONDS
     timeout = asyncio.timeout(remaining if run_limited else AGENT_TIMEOUT_SECONDS)
     try:
@@ -42,7 +49,7 @@ async def run_agent[Output: BaseModel](
                 async def capture_cost(response: httpx.Response) -> None:
                     cost = await response_cost(response)
                     if cost is not None:
-                        step.costs.append(cost)
+                        await step.record_cost(cost)
 
                 client.event_hooks["request"].append(step.count_attempt)
                 client.event_hooks["response"].append(capture_cost)
@@ -51,7 +58,7 @@ async def run_agent[Output: BaseModel](
                 name=spec.name,
                 output_type=spec.output_type,
                 instructions=spec.instructions,
-                model_settings={"max_tokens": max_tokens},
+                model_settings=settings,
                 retries=0,
             )
             usage = RunUsage()

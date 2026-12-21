@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from typing import NamedTuple
 from uuid import UUID
@@ -21,6 +22,7 @@ from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.investigator import analyze_root_cause
 from logwarden.investigations.agents.log_analyst import analyze_logs
+from logwarden.investigations.cost_budget import CostBudget
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.workflow import run_investigation
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
@@ -57,9 +59,11 @@ class ClaimedRun(NamedTuple):
     provider: str
     model_name: str
     incident_id: UUID
+    cost_limit: Decimal | None
+    accounted_cost: Decimal
 
 
-async def claim_next(session: AsyncSession) -> ClaimedRun | None:
+async def claim_next(session: AsyncSession, max_cost: Decimal | None = None) -> ClaimedRun | None:
     async with session.begin():
         statement = (
             select(Investigation)
@@ -81,7 +85,30 @@ async def claim_next(session: AsyncSession) -> ClaimedRun | None:
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
         run.lease_until = now + LEASE_DURATION
-        return ClaimedRun(run.id, run.lease_until, run.model_provider, run.model_name, run.incident_id)
+        if run.model_provider.casefold() == "openrouter" and max_cost is not None:
+            run.cost_limit = max_cost if run.cost_limit is None else min(max_cost, run.cost_limit)
+        return ClaimedRun(
+            run.id, run.lease_until, run.model_provider, run.model_name, run.incident_id,
+            run.cost_limit, run.accounted_cost,
+        )
+
+
+async def save_cost(
+    sessions: async_sessionmaker, claim: ClaimedRun, total: Decimal,
+) -> None:
+    async with sessions.begin() as session:
+        saved = await session.scalar(
+            update(Investigation)
+            .where(
+                Investigation.id == claim.investigation_id,
+                Investigation.lease_until == claim.lease_until,
+                Investigation.lease_until > func.clock_timestamp(),
+            )
+            .values(accounted_cost=total)
+            .returning(Investigation.id)
+        )
+        if saved is None:
+            raise ReportGenerationError("Срок выполнения задания истёк.")
 
 
 async def process_one(
@@ -90,9 +117,10 @@ async def process_one(
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
     max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
+    max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
 ) -> None:
     async with sessions() as session:
-        claim = await claim_next(session)
+        claim = await claim_next(session, max_cost)
         if claim is None:
             return
         investigation_id, lease_until = claim.investigation_id, claim.lease_until
@@ -118,7 +146,15 @@ async def process_one(
                     root_cause_analyzer = partial(
                         analyze_root_cause, model_name=claim.model_name, api_key=openrouter_api_key,
                     )
+                cost_budget = None
+                if claim.cost_limit is not None:
+                    cost_budget = CostBudget(
+                        limit=claim.cost_limit, accounted=claim.accounted_cost,
+                        prompt_price=prompt_price, completion_price=completion_price,
+                        save=partial(save_cost, sessions, claim),
+                    )
                 trace = AnalysisTrace(
+                    cost_budget=cost_budget,
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
                     max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
                 )

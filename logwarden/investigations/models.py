@@ -1,6 +1,7 @@
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, String, Text, Uuid, func, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, Numeric, String, Text, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
 from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
@@ -30,6 +31,8 @@ class Investigation(Base):
     trigger_anchor: Mapped[str | None] = mapped_column(String(64))
     queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cost_limit: Mapped[Decimal | None] = mapped_column(Numeric)
+    accounted_cost: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
     result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
     id: Mapped[UUID] = mapped_column(
