@@ -14,13 +14,14 @@ from logwarden.investigations.usage import AgentUsage, ModelUsage, UsageTotals
 USAGE_QUERY = text("""
     WITH runs AS (
         SELECT id, model_name, status, triggered_at IS NOT NULL AS automatic,
+               result ->> 'fallback_reason' IS NOT NULL AS local_fallback,
                result -> 'agent_metrics' AS metrics
         FROM investigations
         WHERE lower(model_provider) = 'openrouter'
           AND status IN ('completed', 'failed')
           AND finished_at >= :start AND finished_at < :end
     ), steps AS (
-        SELECT id, model_name, status, automatic, metrics -> 'steps' IS NULL AS missing_metrics,
+        SELECT id, model_name, status, automatic, local_fallback, metrics -> 'steps' IS NULL AS missing_metrics,
                step ->> 'stage' AS stage,
                CAST(step ->> 'http_attempts' AS bigint) AS attempts,
                CAST(step -> 'cost' ->> 'attempts' AS bigint) AS priced,
@@ -35,6 +36,7 @@ USAGE_QUERY = text("""
            count(DISTINCT id) AS investigations,
            count(DISTINCT id) FILTER (WHERE automatic) AS automatic,
            count(DISTINCT id) FILTER (WHERE status = 'failed') AS failed,
+           count(DISTINCT id) FILTER (WHERE local_fallback) AS local_fallbacks,
            count(DISTINCT id) FILTER (WHERE missing_metrics) AS missing_metrics,
            coalesce(sum(attempts), 0) AS http_attempts,
            coalesce(sum(priced), 0) AS priced_attempts,

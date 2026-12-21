@@ -304,8 +304,8 @@ def test_viewer_navigation_and_current_session(window, client):
     assert "Войти" in {button.cget("text") for button in controls()}
 
 
-@pytest.mark.parametrize("role", ["viewer", "engineer"])
-def test_notification_center_respects_role_and_read_state(window, client, role):
+@pytest.mark.parametrize("role, fallback", [("viewer", False), ("engineer", False), ("engineer", True)])
+def test_notification_center_respects_role_and_read_state(window, client, role, fallback):
     ui, controls, click = window
     api, _, owner = client
     owner["role"] = role
@@ -315,6 +315,8 @@ def test_notification_center_respects_role_and_read_state(window, client, role):
          "service_name": "payments", "error_code": 500, "created_at": NOW, "read_at": None}
         for kind, target in [("investigation.completed", run_id), ("incident.created", None)]
     ]
+    if fallback:
+        events[0]["local_fallback"] = True
     paths = []
 
     def serve(request):
@@ -345,8 +347,10 @@ def test_notification_center_respects_role_and_read_state(window, client, role):
         if path == f"investigations/{run_id}":
             return httpx.Response(200, json={
                 "id": run_id, "incident_id": incident_id, "status": "completed", "created_at": NOW,
-                "queued_at": NOW, "started_at": NOW, "finished_at": NOW, "model_provider": "local",
-                "model_name": "log-errors", "error_message": None, "result": {"analyzed_lines": 1, "errors": []},
+                "queued_at": NOW, "started_at": NOW, "finished_at": NOW,
+                "model_provider": "openrouter" if fallback else "local",
+                "model_name": "openrouter/free" if fallback else "log-errors", "error_message": None,
+                "result": {"analyzed_lines": 1, "errors": [], "fallback_reason": "openrouter_rate_limit" if fallback else None},
             })
         pytest.fail(f"Unexpected request {path}")
 
@@ -364,7 +368,11 @@ def test_notification_center_respects_role_and_read_state(window, client, role):
     click()
     click("Только непрочитанные")
     assert len(controls(ttk.Treeview)[0].get_children()) == 2
+    if fallback:
+        assert controls(ttk.Treeview)[0].item("0", "values")[1] == "Локальный отчёт готов"
     click("Открыть")
+    if fallback:
+        assert any("Локальный отчёт вместо OpenRouter" in w.cget("text") for w in controls(ttk.Label))
     assert (f"investigations/{run_id}" in paths) == (role == "engineer")
     assert (f"incidents/{incident_id}" in paths) == (role == "viewer")
     wait_count("Уведомления · 1")

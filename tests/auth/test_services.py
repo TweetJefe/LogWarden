@@ -16,7 +16,7 @@ from logwarden.evidence.models import Evidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.integrations.log_source import LogSourceClient
-from logwarden.investigations.models import Investigation
+from logwarden.investigations.models import Investigation, OpenRouterSpend
 from logwarden.main import app
 from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
@@ -51,7 +51,7 @@ async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
         for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
-                      Investigation, Evidence, Notification, NotificationRead):
+                      Investigation, OpenRouterSpend, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
 
     sessions = async_sessionmaker(session.bind, join_transaction_mode="create_savepoint", expire_on_commit=False)
@@ -427,6 +427,44 @@ async def test_automatic_investigation_large_file(api, worker_sessions, tmp_path
     assert run["status"] == "completed"
     evidence = (await api.get(f"{RUNS}/{run['id']}/evidence")).json()
     assert evidence["lines"][0]["line_number"] == 3
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_budget_fallback_report_notification_and_usage(api, worker_sessions, tmp_path, automatic):
+    if automatic:
+        _, path = await enable_automation(api, worker_sessions, tmp_path, auto_openrouter_model="vendor/model")
+        append_error(path, 0)
+        await poll_logs(worker_sessions, tmp_path)
+    else:
+        incident = await create(api, INCIDENTS, {**INCIDENT, "service_name": "payments"})
+        write_log(tmp_path / "legacy.jsonl", incident)
+        run = await create(api, RUNS, {
+            "incident_id": incident["id"], "model_provider": "openrouter", "model_name": "vendor/model",
+        })
+        assert (await api.post(f"{RUNS}/{run['id']}/start")).status_code == 202
+    await process_one(
+        worker_sessions, LogSourceClient(settings), openrouter_api_key=SecretStr("test-key"),
+        max_daily_cost=Decimal(0), root_cause_analysis_enabled=True, api_analysis_enabled=True,
+    )
+    run, = (await api.get(RUNS)).json()
+    assert run["status"] == "completed" and run["error_message"] is None
+    assert run["model_provider"] == "openrouter" and run["model_name"] == "vendor/model"
+    url = f"{RUNS}/{run['id']}"
+    result = (await api.get(url)).json()["result"]
+    assert result["fallback_reason"] == "daily_budget" and result["errors"]
+    assert result["agent_metrics"]["steps"][0]["http_attempts"] == 0
+    assert result["agent_metrics"]["steps"][0]["blocked_cost_scope"] == "day"
+    assert (await api.get(url + "/report", params={"format": "json"})).json() == result["final_report"]
+    markdown = (await api.get(url + "/report")).text
+    assert "Локальный анализ без ИИ" in markdown and "суточного бюджета" in markdown
+    assert "test-key" not in markdown and "legacy.jsonl" not in markdown
+    notices = (await api.get(NOTICES)).json()
+    event, = [item for item in notices if item["investigation_id"] == run["id"]]
+    assert event["kind"] == "investigation.completed" and event["local_fallback"] is True
+    assert any(item["kind"] == "budget.exhausted" for item in notices)
+    totals = (await api.get(RUNS + "/usage", params={"period": "7d"})).json()["totals"]
+    assert totals["local_fallbacks"] == 1 and totals["failed"] == totals["http_attempts"] == 0
+    assert totals["reported_credits"] is None
 
 
 async def test_automatic_investigation_pins_openrouter_model(api, worker_sessions, tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ import pytest
 from logwarden.evidence.items import ApiEvidence, GitEvidence
 from logwarden.investigations import workflow
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst, ApiAnalysisDraft, GitAnalysisDraft
-from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.investigations.exceptions import DailyCostLimitExceeded, ProviderQuotaError, ReportGenerationError
 from tests.support.reports import draft, snapshot
 
 pytestmark = pytest.mark.anyio
@@ -134,12 +134,67 @@ async def test_optional_failure_preserves_sibling_and_report(evidence, failed, c
     assert "private provider response" not in caplog.text
 
 
+async def test_optional_budget_exhaustion_preserves_ai_report(evidence):
+    logs, commit, _ = evidence
+    state = await workflow.run_investigation(
+        logs, AsyncMock(return_value=draft(1)), local_fallback=True,
+        git_evidence=(commit,), git_analyzer=AsyncMock(side_effect=DailyCostLimitExceeded(retry=False)),
+    )
+    assert state.fallback_reason is None
+    assert state.final_report.assessment == "hypotheses"
+    assert state.require_report().summary == draft(1).summary
+    assert state.final_report.sections[1].status == "skipped"
+
+
+@pytest.mark.parametrize("blocked", [Analyst.GIT, Analyst.API])
+async def test_quota_in_optional_branch_skips_synthesis_but_keeps_other_findings(evidence, blocked):
+    logs, commit, request = evidence
+    git = GitAnalysisDraft(
+        summary="Change", next_steps=["Check deploy"],
+        hypotheses=[dict(explanation="Pool size", confidence="low", commit_shas=[commit.commit_sha])],
+    )
+    api = ApiAnalysisDraft(
+        summary="HTTP failures", next_steps=["Inspect metrics"],
+        hypotheses=[dict(explanation="Billing failure", confidence="medium", line_numbers=[1])],
+    )
+    denied = AsyncMock(side_effect=ProviderQuotaError(429))
+    synthesize = AsyncMock()
+    state = await workflow.run_investigation(
+        logs, AsyncMock(return_value=draft(1)), local_fallback=True, root_cause_analyzer=synthesize,
+        git_evidence=(commit,), git_analyzer=denied if blocked == Analyst.GIT else AsyncMock(return_value=git),
+        api_evidence=(request,), api_analyzer=denied if blocked == Analyst.API else AsyncMock(return_value=api),
+    )
+    synthesize.assert_not_awaited()
+    assert state.root_cause_analysis.status == "skipped"
+    assert state.fallback_reason is None and state.final_report.assessment == "hypotheses"
+    assert sum(bool(result.findings) for result in state.results) == 2
+    limited, = [result for result in state.results if result.quota_limited]
+    assert limited.agent == blocked and "429" in limited.summary
+    assert "quota_limited" not in limited.model_dump()
+
+
+async def test_quota_at_synthesis_keeps_both_validated_sections(evidence):
+    logs, commit, _ = evidence
+    git = GitAnalysisDraft(
+        summary="Change", next_steps=["Inspect release"],
+        hypotheses=[dict(explanation="Pool size", confidence="low", commit_shas=[commit.commit_sha])],
+    )
+    state = await workflow.run_investigation(
+        logs, AsyncMock(return_value=draft(1)), local_fallback=True,
+        git_evidence=(commit,), git_analyzer=AsyncMock(return_value=git),
+        root_cause_analyzer=AsyncMock(side_effect=ProviderQuotaError(402)),
+    )
+    assert state.fallback_reason is None and state.root_cause_analysis.status == "failed"
+    assert "402" in state.root_cause_analysis.summary
+    assert {section.source for section in state.final_report.sections if section.findings} == {"git", "log"}
+
+
 async def test_rejected_log_result_prevents_optional_calls(evidence):
     logs, commit, request = evidence
     unused = AsyncMock()
     with pytest.raises(ReportGenerationError, match="outside"):
         await workflow.run_investigation(
-            logs, AsyncMock(return_value=draft(99)),
+            logs, AsyncMock(return_value=draft(99)), local_fallback=True,
             git_evidence=(commit,), git_analyzer=unused, api_evidence=(request,), api_analyzer=unused,
         )
     unused.assert_not_awaited()

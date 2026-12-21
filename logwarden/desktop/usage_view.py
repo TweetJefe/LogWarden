@@ -58,10 +58,12 @@ def show_usage(ui, period=UsagePeriod.MONTH):
             ui.content, style="Heading.TLabel",
             text=f"{credits(total)} кред.    ·    Вход {tokens(total.input_tokens)}    ·    Выход {tokens(total.output_tokens)}",
         ).pack(anchor="w", pady=(3, 5))
-        ttk.Label(
-            ui.content,
-            text=f"Расследований {total.investigations}    ·    Автоматических {total.automatic}    ·    С ошибкой {total.failed}",
-        ).pack(anchor="w")
+        summary = (
+            f"Расследований {total.investigations}    ·    Автоматических {total.automatic}    ·    С ошибкой {total.failed}"
+        )
+        if total.local_fallbacks:
+            summary += f"    ·    Локальных отчётов {total.local_fallbacks}"
+        ttk.Label(ui.content, text=summary, wraplength=650).pack(anchor="w")
         coverage = f"Цена известна для {total.priced_attempts} из {total.http_attempts} запросов"
         if total.steps_without_tokens:
             coverage += f"  ·  Этапов без данных о токенах {total.steps_without_tokens}"

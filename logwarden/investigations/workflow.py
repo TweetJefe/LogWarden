@@ -13,10 +13,13 @@ from logwarden.investigations.agents.contracts import (
     AgentStatus,
     Analyst,
     InvestigationContext,
+    RootCauseAnalysis,
 )
 from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
 from logwarden.investigations.agents.investigator import InvestigatorAgent, RootCauseAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
+from logwarden.investigations.exceptions import CostLimitExceeded, ProviderQuotaError
+from logwarden.investigations.fallback import fallback_reason, local_analysis
 from logwarden.investigations.metrics import AnalysisTrace, Stage
 from logwarden.investigations.report_input import prepare_evidence
 from logwarden.investigations.state import InvestigationState
@@ -73,6 +76,7 @@ async def run_investigation(
     api_analyzer: ApiAnalyzer | None = None,
     root_cause_analyzer: RootCauseAnalyzer | None = None,
     trace: AnalysisTrace | None = None,
+    local_fallback: bool = False,
 ) -> InvestigationState:
     trace = trace or AnalysisTrace()
     initial = InvestigationState(
@@ -86,10 +90,17 @@ async def run_investigation(
     log_analyst = LogAnalystAgent(analyze)
 
     async def analyze_evidence(state: InvestigationState):
-        with trace.measure(Stage.LOG) as step:
-            result = await log_analyst.run(state.for_agent(Analyst.LOG))
-            step.status = result.status
-            return {"results": (result,)}
+        data = state.for_agent(Analyst.LOG)
+        try:
+            with trace.measure(Stage.LOG) as step:
+                result = await log_analyst.run(data)
+                step.status = result.status
+        except (CostLimitExceeded, ProviderQuotaError) as exc:
+            if not local_fallback:
+                raise
+            reason = fallback_reason(exc)
+            return {"results": (local_analysis(data, reason),), "fallback_reason": reason}
+        return {"results": (result,)}
 
     def write_report(state: InvestigationState):
         with trace.measure(Stage.REPORT) as step:
@@ -131,23 +142,33 @@ async def run_investigation(
         graph.add_node("api_analyst", analyze_endpoints)
         branches.append("api_analyst")
 
-    for branch in branches:
-        graph.add_edge("log_analyst", branch)
-    sources = branches or ["log_analyst"]
+    next_stage = "investigator" if root_cause_analyzer is not None else "finalize"
+
+    def after_logs(state: InvestigationState) -> list[str]:
+        if state.fallback_reason is not None:
+            return ["finalize"]
+        return branches or [next_stage]
+
     if root_cause_analyzer is not None:
         investigator = InvestigatorAgent(root_cause_analyzer)
 
         async def synthesize(state: InvestigationState):
             with trace.measure(Stage.INVESTIGATOR) as step:
-                analysis = await investigator.run(state)
+                if local_fallback and any(result.quota_limited for result in state.results):
+                    analysis = RootCauseAnalysis(
+                        investigation_id=state.context.investigation_id, status=AgentStatus.SKIPPED,
+                        summary="Сопоставление пропущено из-за лимита. Доступные выводы аналитиков сохранены.",
+                    )
+                else:
+                    analysis = await investigator.run(state)
                 step.status = analysis.status
                 return {"root_cause_analysis": analysis}
 
         graph.add_node("investigator", synthesize)
-        graph.add_edge(sources, "investigator")
         graph.add_edge("investigator", "finalize")
-    else:
-        graph.add_edge(sources, "finalize")
+    graph.add_conditional_edges("log_analyst", after_logs)
+    if branches:
+        graph.add_edge(branches, next_stage)
     graph.add_edge("finalize", END)
     result = await graph.compile().ainvoke(initial)
     return InvestigationState.model_validate(result)

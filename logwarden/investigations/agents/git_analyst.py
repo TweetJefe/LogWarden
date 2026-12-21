@@ -85,6 +85,7 @@ class GitAnalystAgent:
             return AgentResult(
                 investigation_id=investigation_id, agent=data.agent,
                 status=AgentStatus.FAILED if exc.attempted else AgentStatus.SKIPPED, summary=str(exc),
+                quota_limited=exc.quota_limited,
             )
         except (ReportGenerationError, TimeoutError, ValidationError):
             return AgentResult(

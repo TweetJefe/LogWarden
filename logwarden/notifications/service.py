@@ -13,6 +13,8 @@ class NotificationService:
             items = []
             for row in rows:
                 item = NotificationResponse.model_validate(row)
+                if row["has_fallback"]:
+                    item.local_fallback = True
                 if row["budget_period"] is not None:
                     item.budget = BudgetDetails(
                         period=row["budget_period"], starts_on=row["budget_start"], limit=row["budget_limit"],

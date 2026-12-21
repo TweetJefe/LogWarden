@@ -175,7 +175,7 @@ async def process_one(
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
     max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
     max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
-    budget_warning_percent: int = 80,
+    local_fallback: bool = True, budget_warning_percent: int = 80,
     max_daily_cost: Decimal | None = None, max_monthly_cost: Decimal | None = None,
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
     max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
@@ -233,7 +233,7 @@ async def process_one(
                             snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                             git_evidence=analysis.git.commits if analysis.git else (),
                             api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
-                            root_cause_analyzer=root_cause_analyzer, trace=trace,
+                            root_cause_analyzer=root_cause_analyzer, trace=trace, local_fallback=local_fallback,
                         )
                 except TimeoutError:
                     if not lease_timeout.expired():
@@ -241,6 +241,7 @@ async def process_one(
                     raise ReportGenerationError("Срок выполнения задания истёк.") from None
                 finally:
                     analysis.agent_metrics = trace.snapshot()
+                analysis.fallback_reason = state.fallback_reason
                 analysis.report = state.require_report()
                 analysis.final_report = state.final_report
                 analysis.root_cause_analysis = state.root_cause_analysis

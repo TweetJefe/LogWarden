@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
 from logwarden.incidents.models import Incident
+from logwarden.investigations.models import Investigation
 from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.notifications.schemas import NotificationFilters
 from logwarden.users.schemas import UserResponse
@@ -41,8 +42,10 @@ class NotificationRepository:
                 Notification.investigation_id, Notification.created_at, NotificationRead.read_at,
                 Incident.service_name, Incident.error_code, Notification.budget_period, Notification.budget_start,
                 Notification.budget_limit, Notification.budget_used, Notification.budget_requested,
+                Investigation.result["fallback_reason"].as_string().is_not(None).label("has_fallback"),
             )
             .outerjoin(Incident, Incident.id == Notification.incident_id)
+            .outerjoin(Investigation, Investigation.id == Notification.investigation_id)
             .order_by(Notification.created_at.desc(), Notification.id.desc())
             .limit(filters.limit)
             .offset(filters.offset)

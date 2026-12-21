@@ -428,7 +428,10 @@ class Desktop:
         self.button("Обновить", reload, bar)
 
         def loaded(run):
-            ttk.Label(self.content, text=f"{run_status(run)}   ·   {run.model_provider} / {run.model_name}",
+            mode = f"{run.model_provider} / {run.model_name}"
+            if run.result and run.result.fallback_reason:
+                mode = "Локальный отчёт вместо OpenRouter"
+            ttk.Label(self.content, text=f"{run_status(run)}   ·   {mode}",
                       style="Heading.TLabel").pack(anchor="w", pady=(10, 2))
             if run.status == "pending" and run.queued_at is None:
                 self.button("Запустить", lambda: self.request(partial(self.api.start, run.id), lambda _: reload()),

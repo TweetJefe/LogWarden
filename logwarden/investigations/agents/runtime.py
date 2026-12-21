@@ -8,7 +8,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from logwarden.integrations.openrouter import openrouter_model, response_cost
 from logwarden.investigations.agents.prompts import AgentSpec
-from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
+from logwarden.investigations.exceptions import ProviderQuotaError, ReportGenerationError, RunLimitExceeded
 from logwarden.investigations.metrics import current_step
 
 AGENT_TIMEOUT_SECONDS = 60
@@ -77,6 +77,8 @@ async def run_agent[Output: BaseModel](
             raise step.deadline_error() from None
         raise ReportGenerationError("OpenRouter analysis timed out") from None
     except ModelHTTPError as exc:
+        if exc.status_code in (402, 429):
+            raise ProviderQuotaError(exc.status_code) from None
         raise ReportGenerationError(f"OpenRouter request failed (HTTP {exc.status_code})") from None
     except ModelAPIError:
         raise ReportGenerationError("OpenRouter request failed") from None

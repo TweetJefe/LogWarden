@@ -24,9 +24,19 @@ class ReportGenerationError(Exception):
 
 
 class RunLimitExceeded(ReportGenerationError):
+    quota_limited = False
+
     def __init__(self, message: str, *, attempted: bool):
         self.attempted = attempted
         super().__init__(message)
+
+
+class ProviderQuotaError(RunLimitExceeded):
+    quota_limited = True
+
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"OpenRouter request failed (HTTP {status_code})", attempted=True)
 
 
 class RunDeadlineExceeded(RunLimitExceeded):
@@ -52,6 +62,7 @@ class OutputTokenLimitExceeded(RequestLimitExceeded):
 
 
 class CostLimitExceeded(RequestLimitExceeded):
+    quota_limited = True
     scope = "investigation"
     message = "Для запроса недостаточно средств в бюджете расследования."
 

@@ -84,6 +84,7 @@ class AgentResult(Contract):
     investigation_id: UUID
     agent: Analyst
     status: AgentStatus
+    quota_limited: bool = Field(default=False, exclude=True)
     summary: ReportText
     findings: tuple[Finding, ...] = Field(default=(), max_length=3)
     next_steps: tuple[ReportText, ...] = Field(default=(), max_length=3)

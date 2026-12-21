@@ -140,7 +140,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 with monkeypatch.context() as patch:
                     send = AsyncMock(side_effect=AssertionError("Budget exhausted"))
                     patch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
-                    await process_one(sessions, source, openrouter_api_key=SecretStr("test-key"))
+                    await process_one(sessions, source, openrouter_api_key=SecretStr("test-key"), local_fallback=False)
                     send.assert_not_awaited()
                 with pytest.raises(ReportGenerationError):
                     await save_cost(sessions, old_claim, CostChange(Decimal("0"), Decimal("-0.10")))

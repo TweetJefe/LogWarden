@@ -23,6 +23,7 @@ class NotificationResponse(BaseModel):
     investigation_id: UUID | None
     service_name: str | None
     budget: BudgetDetails | None = None
+    local_fallback: bool = False
     error_code: int | None
     created_at: datetime
     read_at: datetime | None

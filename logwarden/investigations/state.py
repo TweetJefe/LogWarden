@@ -12,6 +12,7 @@ from logwarden.investigations.agents.contracts import (
     RootCauseAnalysis,
 )
 from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.investigations.investigation_status import FallbackReason
 from logwarden.reports.agent import ReportWriterAgent
 from logwarden.reports.models import Report
 from logwarden.reports.schemas import ReportResponse
@@ -40,6 +41,7 @@ class InvestigationState(BaseModel):
     context: InvestigationContext
     evidence: EvidenceSet
     results: Annotated[tuple[AgentResult, ...], merge_results] = ()
+    fallback_reason: FallbackReason | None = None
     report: ReportResponse | None = None
     final_report: Report | None = None
     root_cause_analysis: RootCauseAnalysis | None = None

@@ -22,6 +22,12 @@ LABELS = {
 }
 
 
+def notification_label(item):
+    if item.local_fallback:
+        return "Локальный отчёт готов"
+    return LABELS[item.kind]
+
+
 def budget_scope(budget):
     return "Суточный" if budget.period == "day" else "Месячный"
 
@@ -118,7 +124,7 @@ class NotificationCenter:
 
                 ui.button("Прочитать страницу", mark_page, bar)
             rows = [
-                ("Новое" if item.read_at is None else "", LABELS[item.kind],
+                ("Новое" if item.read_at is None else "", notification_label(item),
                  budget_scope(item.budget) if item.budget else item.service_name,
                  item.error_code or "—", local_time(item.created_at))
                 for item in page

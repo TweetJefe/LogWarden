@@ -25,6 +25,7 @@ class UsageTotals(BaseModel):
     investigations: int
     automatic: int
     failed: int
+    local_fallbacks: int = 0
     missing_metrics: int
     http_attempts: int
     priced_attempts: int

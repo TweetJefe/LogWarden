@@ -27,6 +27,7 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://127.0.0.1:16379/0"
     openrouter_api_key: SecretStr | None = None
+    openrouter_local_fallback: bool = True
     openrouter_max_attempts_per_run: int = Field(default=12, ge=1)
     openrouter_max_output_tokens_per_run: int = Field(default=21600, ge=1)
     openrouter_max_input_bytes_per_run: int = Field(default=262144, ge=1)
