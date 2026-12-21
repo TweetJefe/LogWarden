@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -22,6 +23,7 @@ from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace
 from logwarden.investigations.models import Investigation, OpenRouterSpend
 from logwarden.notifications.enums import NotificationKind as Kind
 from logwarden.notifications.models import Notification
+from logwarden.providers.budgets import ConnectionLimits
 from logwarden.workers import spend
 from logwarden.workers.runner import claim_next, save_cost
 from tests.agents.budget import configure_provider, investigate
@@ -70,6 +72,23 @@ def test_warning_threshold_settings(monkeypatch):
         monkeypatch.setenv(key, invalid)
         with pytest.raises(ValidationError):
             Settings(_env_file=None, database_url="test")
+
+
+async def test_reclaimed_run_keeps_connection_costs(sessions):
+    claim = await new_claim(sessions)
+    connection = ConnectionLimits(id=uuid4(), max_cost_per_run=Decimal("1"))
+    limits = PeriodLimits(day=Decimal("5"))
+    worker = budget(sessions, claim, limits)
+    day = await worker.reserve(Decimal("0.5"), retry=False, connection=connection)
+    await worker.settle(Decimal("0.5"), Decimal("0.2"), day, connection=connection)
+    async with sessions.begin() as session:
+        await session.execute(update(Investigation).values(lease_until=datetime(2020, 1, 1, tzinfo=UTC)))
+    async with sessions() as session:
+        recovered = await claim_next(session)
+    assert recovered.investigation_id == claim.investigation_id
+    assert recovered.accounted_cost == Decimal("0.2")
+    assert recovered.provider_costs == {str(connection.id): "0.2"}
+    assert (await totals(sessions))[("day", day)] == Decimal("0.2")
 
 
 async def test_workers_share_warning_and_exhaustion_per_period(sessions):

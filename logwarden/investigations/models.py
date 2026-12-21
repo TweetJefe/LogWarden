@@ -45,6 +45,7 @@ class Investigation(Base):
     trigger_anchor: Mapped[str | None] = mapped_column(String(64))
     queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provider_costs: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     cost_limit: Mapped[Decimal | None] = mapped_column(Numeric)
     accounted_cost: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
     model_profile: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))

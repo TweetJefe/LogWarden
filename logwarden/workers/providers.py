@@ -9,6 +9,7 @@ from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.metrics import Stage
 from logwarden.model_profiles.repository import ProfileRepository
 from logwarden.model_profiles.schemas import ProfileSnapshot
+from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.configuration import ProviderType
 from logwarden.providers.contracts import ModelProvider
 from logwarden.providers.factory import ModelFactory
@@ -22,14 +23,27 @@ async def resolve_provider(
     ollama_base_url: str, openai_compatible: OpenAICompatibleAdapter | None,
     provider_encryption_key: SecretStr | None = None, profile: ProfileSnapshot | None = None,
 ) -> ModelProvider | None:
+    adapter, _ = await _resolve_connection(
+        session, provider, openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
+        openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
+    )
+    return adapter
+
+
+async def _resolve_connection(
+    session: AsyncSession, provider: str, *, openrouter_api_key: SecretStr | None,
+    ollama_base_url: str, openai_compatible: OpenAICompatibleAdapter | None,
+    provider_encryption_key: SecretStr | None = None, profile: ProfileSnapshot | None = None,
+) -> tuple[ModelProvider | None, ConnectionLimits | None]:
     try:
         kind = ProviderType(provider.casefold().replace("_", "-"))
     except ValueError:
-        return None
+        return None, None
 
     fallback = openai_compatible or OpenAICompatibleAdapter()
     keys = ProviderKeys(provider_encryption_key, openrouter_api_key, fallback.base_url, fallback.api_key)
     api_key = None
+    limits = None
     async with session.begin():
         if profile is not None:
             connection = await ProfileRepository(session).active_provider(profile, include_secret=True)
@@ -43,25 +57,26 @@ async def resolve_provider(
             settings = ProviderSettings.model_validate(connection) if connection is not None else None
             if connection is not None and settings is not None:
                 api_key = keys.resolve(connection, settings)
+                limits = ConnectionLimits.model_validate(connection)
         except ProviderSecretError as exc:
             raise ReportGenerationError(str(exc)) from None
         except ValidationError:
             raise ReportGenerationError(f"Invalid configuration for provider {kind.value}") from None
 
     if kind == ProviderType.OPENROUTER:
-        return OpenRouterAdapter(api_key=api_key if settings is not None else openrouter_api_key)
+        return OpenRouterAdapter(api_key=api_key if settings is not None else openrouter_api_key), limits
     if kind == ProviderType.OLLAMA:
         return OllamaAdapter(
             base_url=settings.base_url if settings and settings.base_url else ollama_base_url, api_key=api_key,
-        )
+        ), limits
 
     if settings is None:
-        return fallback
+        return fallback, None
     return OpenAICompatibleAdapter(
         base_url=settings.base_url,
         api_key=api_key,
         output_mode=settings.output_mode or "native",
-    )
+    ), limits
 
 
 async def resolve_agent_models(
@@ -76,7 +91,7 @@ async def resolve_agent_models(
         selected = (agent_profiles or {}).get(stage, model_profile)
         profile = ProfileSnapshot.model_validate(selected) if selected is not None else None
         if profile not in resolved:
-            adapter = await resolve_provider(
+            adapter, connection = await _resolve_connection(
                 session, profile.provider_type if profile else provider,
                 openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
                 openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
@@ -86,7 +101,7 @@ async def resolve_agent_models(
                     raise ReportGenerationError("Agent profiles require an LLM provider")
                 return {}
             resolved[profile] = AgentModel(
-                factory=ModelFactory([adapter]), provider=adapter.name,
+                factory=ModelFactory([adapter]), provider=adapter.name, connection=connection,
                 model_name=profile.model_name if profile else model_name,
                 trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
                 temperature=profile.temperature if profile else None,

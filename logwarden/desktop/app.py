@@ -47,23 +47,31 @@ def format_cost(cost: ReportedCost | None, attempts: int) -> str:
 
 
 def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter") -> str:
-    provider = provider.casefold().replace("_", "-")
-    provider_name = MODEL_PROVIDERS.get(provider, provider)
+    def provider_of(step):
+        return (step.model_provider or provider).casefold().replace("_", "-")
+
+    cloud_steps = [step for step in metrics.steps if provider_of(step) == "openrouter"]
     names = {
         "log": "Логи", "git": "Git", "api": "API",
         "investigator": "Сопоставление гипотез", "report": "Сборка отчёта",
     }
     statuses = {"completed": "готово", "failed": "ошибка", "skipped": "пропущено"}
     attempts = sum(step.http_attempts for step in metrics.steps)
-    usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
+    cloud_attempts = sum(step.http_attempts for step in cloud_steps)
+    mixed = attempts != cloud_attempts
+    usage = str(attempts)
+    if metrics.max_http_attempts is not None and not mixed:
+        usage += f" из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
-    if attempts:
-        if provider == "openrouter":
-            lines.append(f"OpenRouter · {format_cost(metrics.cost, attempts)}")
-        elif provider == "ollama":
+    if mixed and metrics.max_http_attempts is not None:
+        lines.append(f"OpenRouter · HTTP-попыток {cloud_attempts} из {metrics.max_http_attempts}")
+    for kind in sorted({provider_of(step) for step in metrics.steps if step.http_attempts}):
+        if kind == "openrouter":
+            lines.append(f"OpenRouter · {format_cost(metrics.cost, cloud_attempts)}")
+        elif kind == "ollama":
             lines.append("Ollama · локальная модель")
         else:
-            lines.append(f"{provider_name} · стоимость не отслеживается")
+            lines.append(f"{MODEL_PROVIDERS.get(kind, kind)} · стоимость не отслеживается")
     if metrics.max_cost is not None and metrics.accounted_cost is not None:
         used = f"{metrics.accounted_cost.normalize():f}".replace(".", ",")
         limit = f"{metrics.max_cost.normalize():f}".replace(".", ",")
@@ -75,20 +83,24 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
             amount = f"{cap.normalize():f}".replace(".", ",")
             lines.append(f"{name} бюджет установки (UTC) · {amount} кред.")
     if metrics.run_timeout_seconds is not None:
-        lines.append(f"Общий лимит времени {provider_name} {metrics.run_timeout_seconds} с")
+        lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
+    prefix = "OpenRouter · " if mixed else ""
     if metrics.max_input_bytes is not None:
-        used = sum(step.input_bytes or 0 for step in metrics.steps)
-        lines.append(f"Объём запросов {used} из {metrics.max_input_bytes} байт")
+        used = sum(step.input_bytes or 0 for step in cloud_steps)
+        lines.append(f"{prefix}Объём запросов {used} из {metrics.max_input_bytes} байт")
     if metrics.max_output_tokens is not None:
-        accounted = sum(step.accounted_output_tokens for step in metrics.steps)
-        lines.append(f"Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
+        accounted = sum(step.accounted_output_tokens for step in cloud_steps)
+        lines.append(f"{prefix}Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
     for step in metrics.steps:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        if step.model_provider and step.model_name:
+            kind = provider_of(step)
+            parts.append(f"{MODEL_PROVIDERS.get(kind, kind)} · {step.model_name}")
         if step.blocked_cost is not None:
             amount = f"{step.blocked_cost.normalize():f}".replace(".", ",")
-            scope = {"day": "суточный бюджет", "month": "месячный бюджет"}.get(
-                step.blocked_cost_scope, "бюджет расследования",
-            )
+            scope = {
+                "day": "суточный бюджет", "month": "месячный бюджет", "provider": "бюджет подключения",
+            }.get(step.blocked_cost_scope, "бюджет расследования")
             parts.append(f"{scope} · недостаточно средств для резерва {amount} кред.")
         if step.deadline_exceeded:
             parts.append("истёк общий лимит времени")
@@ -102,7 +114,7 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
             parts.append(step.prompt_version)
         if step.http_attempts:
             parts.append(f"HTTP-попыток {step.http_attempts}")
-            if provider == "openrouter":
+            if provider_of(step) == "openrouter":
                 parts.append(format_cost(step.cost, step.http_attempts))
             if step.input_bytes is not None:
                 parts.append(f"{step.input_bytes} байт")

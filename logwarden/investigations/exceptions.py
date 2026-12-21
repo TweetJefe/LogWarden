@@ -54,7 +54,7 @@ class RequestLimitExceeded(RunLimitExceeded):
 
 
 class AttemptLimitExceeded(RequestLimitExceeded):
-    message = "Исчерпан лимит HTTP-попыток к OpenRouter для этого запуска."
+    message = "Исчерпан лимит HTTP-попыток для этого запуска."
 
 
 class OutputTokenLimitExceeded(RequestLimitExceeded):
@@ -65,6 +65,11 @@ class CostLimitExceeded(RequestLimitExceeded):
     quota_limited = True
     scope = "investigation"
     message = "Для запроса недостаточно средств в бюджете расследования."
+
+
+class ProviderCostLimitExceeded(CostLimitExceeded):
+    scope = "provider"
+    message = "Для запроса недостаточно средств в бюджете подключения."
 
 
 class DailyCostLimitExceeded(CostLimitExceeded):
@@ -78,4 +83,4 @@ class MonthlyCostLimitExceeded(CostLimitExceeded):
 
 
 class InputSizeLimitExceeded(RequestLimitExceeded):
-    message = "Запрос превышает оставшийся лимит входных данных OpenRouter для этого запуска."
+    message = "Запрос превышает оставшийся лимит входных данных для этого запуска."

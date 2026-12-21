@@ -268,6 +268,7 @@ async def test_four_agent_models_share_only_openrouter_budget(api, profiled_run,
     cloud = await create(api, PROVIDERS, {"name": "Cloud", "provider_type": "openrouter", "api_key": "cloud-key"})
     gpu = await create(api, PROVIDERS, {
         "name": "GPU", "provider_type": "ollama", "base_url": "http://gpu:11434", "api_key": "gpu-key",
+        "max_output_tokens_per_run": 150,
     })
     assignments = {
         "git": await new_profile(api, cloud, "vendor/commits", 300),
@@ -324,7 +325,7 @@ async def test_four_agent_models_share_only_openrouter_budget(api, profiled_run,
     expected = {
         "team-model": ("team.invalid", "test-profile-key", 400),
         "vendor/commits": ("openrouter.ai", "cloud-key", 300),
-        "qwen:7b": ("gpu", "gpu-key", 200),
+        "qwen:7b": ("gpu", "gpu-key", 150),
         "vendor/synthesis": ("openrouter.ai", "cloud-key", 500),
     }
     assert calls.keys() == expected.keys()
@@ -342,3 +343,63 @@ async def test_four_agent_models_share_only_openrouter_budget(api, profiled_run,
     assert usage["totals"]["investigations"] == 1 and usage["totals"]["http_attempts"] == 2
     assert {row["model_name"] for row in usage["by_model"]} == {"vendor/commits", "vendor/synthesis"}
     assert {row["stage"] for row in usage["by_agent"]} == {"git", "investigator"}
+    summary = (await api.get(RUNS + "/usage", params={"provider": "all"})).json()
+    assert summary["totals"]["investigations"] == 1
+    assert summary["totals"]["http_attempts"] == 4
+    assert summary["totals"]["input_bytes"] == sum(len(request.content) for request, _ in calls.values())
+    assert {row["model_provider"]: row["http_attempts"] for row in summary["by_provider"]} == {
+        "openrouter": 2, "ollama": 1, "openai-compatible": 1,
+    }
+    assert len(summary["by_connection"]) == 3
+    assert {row["provider_id"] for row in summary["by_connection"]} == {
+        step["provider_id"] for step in metrics if step["stage"] != "report"
+    }
+    gpu_usage = (await api.get(RUNS + "/usage", params={"provider_id": gpu["id"]})).json()
+    assert gpu_usage["totals"]["http_attempts"] == 1
+    assert gpu_usage["totals"]["reported_credits"] is None
+    assert gpu_usage["totals"]["accounted_output_tokens"] == 150
+    assert gpu_usage["by_model"][0]["model_provider"] == "ollama"
+    ollama = (await api.get(RUNS + "/usage", params={"provider": "ollama"})).json()
+    assert gpu_usage["totals"] == ollama["totals"]
+    assert (await api.get(RUNS + "/usage", params={"provider": "unknown"})).status_code == 422
+
+
+async def test_connection_input_limit_rejects_before_sending(api, profiled_run, worker_sessions, monkeypatch):
+    payload, _, provider_url = profiled_run
+    run = await create(api, RUNS, payload)
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    assert (await api.patch(provider_url, json={"max_input_bytes_per_run": 1})).status_code == 200
+
+    async def unexpected(self, request):
+        pytest.fail("No request should leave the worker")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    await process_one(worker_sessions, LogSourceClient(settings), provider_encryption_key=settings.provider_encryption_key)
+    summary = (await api.get(RUNS + "/usage", params={"provider": "openai-compatible"})).json()
+    assert summary["totals"]["blocked_steps"] == 1 and summary["totals"]["http_attempts"] == 0
+    assert summary["by_connection"][0]["provider_id"] == provider_url.rsplit("/", 1)[1]
+
+
+async def test_default_connection_cost_limit_alone_triggers_local_analysis(api, profiled_run, worker_sessions, monkeypatch):
+    payload, _, _ = profiled_run
+    cloud = await create(api, PROVIDERS, {
+        "name": "Cloud", "provider_type": "openrouter", "api_key": "cloud-key",
+        "is_default": True, "max_cost_per_run": 0,
+    })
+    run = await create(api, RUNS, {
+        "incident_id": payload["incident_id"], "model_provider": "openrouter", "model_name": "vendor/model",
+    })
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+
+    async def unexpected(self, request):
+        pytest.fail("No request should leave the worker")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    await process_one(worker_sessions, LogSourceClient(settings), provider_encryption_key=settings.provider_encryption_key)
+    result = (await api.get(url)).json()["result"]
+    assert result["fallback_reason"] == "connection_budget"
+    step = result["agent_metrics"]["steps"][0]
+    assert step["provider_id"] == cloud["id"] and step["blocked_cost_scope"] == "provider"
+    assert step["http_attempts"] == 0

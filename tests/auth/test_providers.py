@@ -285,3 +285,23 @@ async def test_openapi_response_excludes_credentials(client):
     assert "has_api_key" in fields and not {"api_key", "encrypted_api_key"} & fields.keys()
     for name in ("ProviderCreate", "ProviderUpdate"):
         assert "api_key" in schemas[name]["properties"]
+
+
+async def test_provider_limits_are_optional_and_reset_independently(api):
+    limits = {
+        "max_http_attempts_per_run": 3, "max_output_tokens_per_run": 512,
+        "max_input_bytes_per_run": 8192, "max_cost_per_run": "0.025",
+    }
+    path = await create(api, {**CLOUD, **limits})
+    changed = await api.patch(path, json={"max_http_attempts_per_run": None, "max_cost_per_run": 0})
+    assert changed.status_code == 200
+    assert changed.json()["max_http_attempts_per_run"] is None
+    assert changed.json()["max_output_tokens_per_run"] == 512
+    assert changed.json()["max_input_bytes_per_run"] == 8192
+    assert float(changed.json()["max_cost_per_run"]) == 0
+    assert (await api.patch(path, json={"max_input_bytes_per_run": 0})).status_code == 422
+    assert (await api.patch(path, json={"max_http_attempts_per_run": True})).status_code == 422
+    assert (await api.patch(path, json={"max_cost_per_run": -1})).status_code == 422
+    assert (await api.patch(path, json=GATEWAY)).status_code == 422
+    assert (await api.patch(path, json={**GATEWAY, "max_cost_per_run": None})).status_code == 200
+    assert (await api.patch(path, json={"max_cost_per_run": "1"})).status_code == 422

@@ -1,10 +1,15 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from typing import Literal
+from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from logwarden.investigations.metrics import Stage
+from logwarden.providers.configuration import ProviderType
+
+UsageProvider = ProviderType | Literal["all"]
 
 
 class UsagePeriod(StrEnum):
@@ -33,9 +38,20 @@ class UsageTotals(BaseModel):
     input_tokens: int | None
     output_tokens: int | None
     steps_without_tokens: int
+    input_bytes: int = 0
+    accounted_output_tokens: int = 0
+    blocked_steps: int = 0
 
 
-class ModelUsage(UsageTotals):
+class ProviderUsage(UsageTotals):
+    model_provider: ProviderType = ProviderType.OPENROUTER
+
+
+class ConnectionUsage(ProviderUsage):
+    provider_id: UUID
+
+
+class ModelUsage(ProviderUsage):
     model_name: str
 
 
@@ -43,10 +59,17 @@ class AgentUsage(UsageTotals):
     stage: Stage
 
 
-class UsageSummary(BaseModel):
-    period: UsagePeriod
-    start: AwareDatetime
-    end: AwareDatetime
+class UsageBreakdown(BaseModel):
     totals: UsageTotals
     by_model: list[ModelUsage]
     by_agent: list[AgentUsage]
+    by_provider: list[ProviderUsage] = Field(default_factory=list)
+    by_connection: list[ConnectionUsage] = Field(default_factory=list)
+
+
+class UsageSummary(UsageBreakdown):
+    period: UsagePeriod
+    start: AwareDatetime
+    end: AwareDatetime
+    provider: UsageProvider = ProviderType.OPENROUTER
+    provider_id: UUID | None = None

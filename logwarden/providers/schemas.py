@@ -5,11 +5,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationInfo, field_validator, model_validator
 
+from logwarden.providers.budgets import ProviderLimits
 from logwarden.providers.configuration import CompatibleOutputMode, ProviderType, normalize_base_url
 from logwarden.providers.contracts import MAX_MODEL_NAME_LENGTH
 
 
-class ProviderSettings(BaseModel):
+class ProviderSettings(ProviderLimits):
     model_config = ConfigDict(
         extra="forbid", frozen=True, from_attributes=True, str_strip_whitespace=True, hide_input_in_errors=True,
     )
@@ -52,12 +53,18 @@ class ProviderSettings(BaseModel):
             raise ValueError("Only OpenAI-compatible servers support configurable output modes")
         return None
 
+    @model_validator(mode="after")
+    def check_cost_support(self) -> Self:
+        if self.max_cost_per_run is not None and self.provider_type != ProviderType.OPENROUTER:
+            raise ValueError("Only OpenRouter supports a cost limit")
+        return self
+
 
 class ProviderCreate(ProviderSettings):
     api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
 
 
-class ProviderUpdate(BaseModel):
+class ProviderUpdate(ProviderLimits):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -73,7 +80,7 @@ class ProviderUpdate(BaseModel):
 
     @model_validator(mode="after")
     def check_changes(self) -> Self:
-        required = self.model_fields_set - {"api_key", "base_url", "output_mode"}
+        required = self.model_fields_set - {"api_key", "base_url", "output_mode"} - ProviderLimits.model_fields.keys()
         if not self.model_fields_set or any(getattr(self, key) is None for key in required):
             raise ValueError("Provide at least one field and omit unchanged fields")
         return self

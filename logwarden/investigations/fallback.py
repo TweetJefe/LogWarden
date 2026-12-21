@@ -8,6 +8,7 @@ from logwarden.logs.enums import LogLevel
 
 REASONS = {
     FallbackReason.INVESTIGATION_BUDGET: "Недостаточно бюджета расследования.",
+    FallbackReason.CONNECTION_BUDGET: "Недостаточно бюджета подключения.",
     FallbackReason.DAILY_BUDGET: "Недостаточно суточного бюджета.",
     FallbackReason.MONTHLY_BUDGET: "Недостаточно месячного бюджета.",
     FallbackReason.PROVIDER_CREDITS: "OpenRouter сообщил о нехватке средств (HTTP 402).",
@@ -20,6 +21,7 @@ def fallback_reason(error: CostLimitExceeded | ProviderQuotaError) -> FallbackRe
         return {402: FallbackReason.PROVIDER_CREDITS, 429: FallbackReason.PROVIDER_RATE_LIMIT}[error.status_code]
     return {
         "investigation": FallbackReason.INVESTIGATION_BUDGET,
+        "provider": FallbackReason.CONNECTION_BUDGET,
         "day": FallbackReason.DAILY_BUDGET,
         "month": FallbackReason.MONTHLY_BUDGET,
     }[error.scope]

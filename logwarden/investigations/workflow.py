@@ -154,8 +154,9 @@ async def run_investigation(
 
         async def synthesize(state: InvestigationState):
             with trace.measure(Stage.INVESTIGATOR) as step:
-                if local_fallback and trace.uses_openrouter(Stage.INVESTIGATOR) and any(
-                    result.quota_limited and trace.uses_openrouter(Stage(result.agent.value)) for result in state.results
+                if local_fallback and any(
+                    result.quota_limited and trace.shares_openrouter_quota(Stage(result.agent.value), Stage.INVESTIGATOR)
+                    for result in state.results
                 ):
                     analysis = RootCauseAnalysis(
                         investigation_id=state.context.investigation_id, status=AgentStatus.SKIPPED,

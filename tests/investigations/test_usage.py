@@ -39,7 +39,8 @@ async def record(
 
 async def usage(sessions):
     async with sessions() as session:
-        return await InvestigationRepository(session).usage(START, END)
+        result = await InvestigationRepository(session).usage(START, END)
+        return result.totals, result.by_model, result.by_agent
 
 
 async def test_usage_groups_by_agent_and_model_without_double_counting(sessions):
@@ -80,6 +81,22 @@ async def test_usage_excludes_local_unfinished_and_out_of_period(sessions):
     assert totals.investigations == totals.http_attempts == 0
     assert totals.reported_credits is None
     assert models == agents == []
+
+
+async def test_same_model_name_on_two_providers_is_grouped_separately(sessions):
+    await record(sessions, 1, [
+        {"stage": "log", "status": "completed", "http_attempts": 1, "model_provider": "ollama"},
+        {"stage": "git", "status": "completed", "http_attempts": 2, "model_provider": "openai_compatible"},
+        {"stage": "api", "status": "skipped", "http_attempts": 0, "limit_blocked": True, "model_provider": "ollama"},
+    ])
+    async with sessions() as session:
+        result = await InvestigationRepository(session).usage(START, END, "all")
+    assert result.totals.investigations == 1 and result.totals.http_attempts == 3
+    assert result.totals.blocked_steps == 1 and result.totals.reported_credits is None
+    assert result.by_connection == []
+    assert {(row.model_provider, row.model_name, row.http_attempts) for row in result.by_model} == {
+        ("ollama", "vendor/main", 1), ("openai-compatible", "vendor/main", 2),
+    }
 
 
 async def test_no_price_differs_from_reported_zero(sessions):

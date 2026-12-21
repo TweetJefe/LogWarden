@@ -8,6 +8,7 @@ from decimal import Decimal
 from enum import StrEnum
 from time import perf_counter_ns
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 
@@ -20,6 +21,7 @@ from logwarden.investigations.exceptions import (
     OutputTokenLimitExceeded,
     RunDeadlineExceeded,
 )
+from logwarden.providers.budgets import ConnectionLimits
 
 
 class Stage(StrEnum):
@@ -37,6 +39,7 @@ class ReportedCost(Contract):
 
 class StageMetrics(Contract):
     stage: Stage
+    provider_id: UUID | None = None
     model_provider: str | None = None
     model_name: str | None = None
     status: AgentStatus
@@ -47,7 +50,7 @@ class StageMetrics(Contract):
     input_bytes: int | None = Field(default=None, ge=0)
     blocked_input_bytes: int | None = Field(default=None, gt=0)
     blocked_cost: Decimal | None = Field(default=None, gt=0)
-    blocked_cost_scope: Literal["investigation", "day", "month"] | None = None
+    blocked_cost_scope: Literal["investigation", "provider", "day", "month"] | None = None
     limit_blocked: bool = False
     deadline_exceeded: bool = False
     output_limit_blocked: bool = False
@@ -90,18 +93,18 @@ class RunBudget:
         if self.max_input_bytes is not None and self.max_input_bytes < 1:
             raise ValueError("The input byte limit must be positive")
 
-    def reserve(self, requested: int, *, retry: bool) -> int:
+    def available_output(self, requested: int, *, retry: bool) -> int:
         available = requested if self.max_output_tokens is None else self.max_output_tokens - self.allocated
         if available < 1 or (retry and available < requested):
             raise OutputTokenLimitExceeded(retry=retry)
-        amount = min(requested, available)
-        self.allocated += amount
-        return amount
+        return min(requested, available)
 
 
 @dataclass(slots=True)
 class StepCounter:
     budget: RunBudget
+    connection: ConnectionLimits | None = None
+    connection_budget: RunBudget | None = None
     request_limit: int = 0
     accounted_output_tokens: int = 0
     deadline_exceeded: bool = False
@@ -120,6 +123,23 @@ class StepCounter:
     input_tokens: int | None = None
     output_tokens: int | None = None
 
+    @property
+    def budgets(self) -> tuple[RunBudget, ...]:
+        if self.connection_budget is None:
+            return (self.budget,)
+        return self.budget, self.connection_budget
+
+    @property
+    def cost_budget(self) -> CostBudget | None:
+        cost = self.budget.cost
+        if cost is not None and cost.connection_only and (self.connection is None or self.connection.max_cost_per_run is None):
+            return None
+        return cost
+
+    def adjust_output(self, delta: int) -> None:
+        for budget in self.budgets:
+            budget.allocated += delta
+
     def deadline_error(self) -> RunDeadlineExceeded:
         self.deadline_exceeded = True
         return RunDeadlineExceeded(attempted=self.http_attempts > 0)
@@ -133,13 +153,16 @@ class StepCounter:
         return remaining / 1_000_000_000
 
     def check_budget(self) -> None:
-        if self.budget.max_http_attempts is not None and self.budget.attempts >= self.budget.max_http_attempts:
+        if any(b.max_http_attempts is not None and b.attempts >= b.max_http_attempts for b in self.budgets):
             self.limit_blocked = True
             raise AttemptLimitExceeded(retry=self.http_attempts > 0)
 
     def reserve_output(self, requested: int) -> int:
         try:
-            self.request_limit = self.budget.reserve(requested, retry=self.http_attempts > 0)
+            self.request_limit = min(
+                budget.available_output(requested, retry=self.http_attempts > 0) for budget in self.budgets
+            )
+            self.adjust_output(self.request_limit)
         except OutputTokenLimitExceeded:
             self.output_limit_blocked = True
             raise
@@ -153,22 +176,22 @@ class StepCounter:
     async def _start_attempt(self, size: int) -> None:
         self.check_deadline()
         self.check_budget()
-        limit = self.budget.max_input_bytes
-        if limit is not None and self.budget.input_bytes + size > limit:
+        if any(b.max_input_bytes is not None and b.input_bytes + size > b.max_input_bytes for b in self.budgets):
             self.blocked_input_bytes = size
             raise InputSizeLimitExceeded(retry=self.http_attempts > 0)
         retry = self.http_attempts > 0
         if retry:
             self.reserve_output(self.request_limit)
-        if self.budget.cost is not None:
+        if self.cost_budget is not None:
             try:
-                await self._reserve_cost(self.budget.cost, size, retry)
+                await self._reserve_cost(self.cost_budget, size, retry)
             except (Exception, asyncio.CancelledError):
                 if retry:
-                    self.budget.allocated -= self.request_limit
+                    self.adjust_output(-self.request_limit)
                 raise
-        self.budget.attempts += 1
-        self.budget.input_bytes += size
+        for budget in self.budgets:
+            budget.attempts += 1
+            budget.input_bytes += size
         self.http_attempts += 1
         self.input_bytes += size
         self.accounted_output_tokens += self.request_limit
@@ -176,7 +199,7 @@ class StepCounter:
     async def _reserve_cost(self, cost: CostBudget, size: int, retry: bool) -> None:
         amount = cost.estimate(size, self.request_limit)
         try:
-            self.reserved_on = await cost.reserve(amount, retry=retry)
+            self.reserved_on = await cost.reserve(amount, retry=retry, connection=self.connection)
         except CostLimitExceeded as exc:
             self.blocked_cost_scope = exc.scope
             self.blocked_cost = amount
@@ -184,15 +207,15 @@ class StepCounter:
         try:
             self.check_deadline()
         except RunDeadlineExceeded:
-            await cost.settle(amount, Decimal(0), self.reserved_on)
+            await cost.settle(amount, Decimal(0), self.reserved_on, connection=self.connection)
             raise
         self.reserved_cost = amount
 
     async def record_cost(self, actual: Decimal) -> None:
         self.costs.append(actual)
-        if self.budget.cost is not None:
+        if self.cost_budget is not None:
             async with self.budget.lock:
-                await self.budget.cost.settle(self.reserved_cost, actual, self.reserved_on)
+                await self.cost_budget.settle(self.reserved_cost, actual, self.reserved_on, connection=self.connection)
             self.reserved_cost = Decimal(0)
 
     def record_tokens(self, input_tokens: int, output_tokens: int) -> None:
@@ -201,7 +224,7 @@ class StepCounter:
             self.output_tokens = output_tokens
             if self.http_attempts:
                 adjustment = output_tokens - self.request_limit
-                self.budget.allocated += adjustment
+                self.adjust_output(adjustment)
                 self.accounted_output_tokens += adjustment
 
 
@@ -218,6 +241,7 @@ class AnalysisTrace:
         max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
         cost_budget: CostBudget | None = None,
         stage_models: dict[Stage, tuple[str, str]] | None = None,
+        stage_connections: dict[Stage, ConnectionLimits] | None = None,
     ):
         if run_timeout_seconds is not None and run_timeout_seconds < 1:
             raise ValueError("The run timeout must be positive")
@@ -229,15 +253,36 @@ class AnalysisTrace:
         )
         self._steps: dict[Stage, StageMetrics] = {}
         self._stage_models = stage_models or {}
+        self._connections = stage_connections or {}
+        self._connection_budgets = {
+            limits.id: RunBudget(
+                limits.max_http_attempts_per_run, limits.max_output_tokens_per_run, limits.max_input_bytes_per_run,
+            )
+            for limits in self._connections.values()
+        }
 
     def uses_openrouter(self, stage: Stage) -> bool:
         route = self._stage_models.get(stage)
         return route is None or route[0] == "openrouter"
 
+    def shares_openrouter_quota(self, source: Stage, target: Stage) -> bool:
+        if not self.uses_openrouter(source) or not self.uses_openrouter(target):
+            return False
+        step = self._steps[source]
+        if step.blocked_cost_scope in ("day", "month", "investigation"):
+            return True
+        connection = self._connections.get(target)
+        return step.provider_id == (connection.id if connection else None)
+
     @contextmanager
     def measure(self, stage: Stage) -> Iterator[StepCounter]:
         provider, model = self._stage_models.get(stage, (None, None))
-        counter = StepCounter(self._budget if self.uses_openrouter(stage) else RunBudget(None, None))
+        connection = self._connections.get(stage)
+        budget = self._connection_budgets[connection.id] if connection else None
+        if self.uses_openrouter(stage):
+            counter = StepCounter(self._budget, connection=connection, connection_budget=budget)
+        else:
+            counter = StepCounter(budget or RunBudget(None, None), connection=connection)
         token = current_step.set(counter)
         start = perf_counter_ns()
         try:
@@ -245,9 +290,10 @@ class AnalysisTrace:
         finally:
             current_step.reset(token)
             if not counter.http_attempts:
-                counter.budget.allocated -= counter.request_limit
+                counter.adjust_output(-counter.request_limit)
             self._steps[stage] = StageMetrics(
                 stage=stage, status=counter.status, duration_ms=_elapsed_ms(start),
+                provider_id=connection.id if connection else None,
                 model_provider=provider, model_name=model,
                 prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
                 cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))

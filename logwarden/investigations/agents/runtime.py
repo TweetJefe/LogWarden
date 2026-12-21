@@ -9,6 +9,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from logwarden.investigations.agents.prompts import AgentSpec
 from logwarden.investigations.exceptions import ProviderQuotaError, ReportGenerationError, RunLimitExceeded
 from logwarden.investigations.metrics import current_step
+from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.contracts import ModelRequest, PriceLimits, ProviderConfigurationError
 from logwarden.providers.factory import ModelFactory
 
@@ -24,6 +25,7 @@ class AgentModel:
     trust_env: bool = True
     temperature: float | None = None
     max_output_tokens: int | None = None
+    connection: ConnectionLimits | None = None
 
 
 async def run_agent[Output: BaseModel](
@@ -42,10 +44,10 @@ async def run_agent[Output: BaseModel](
     limit = min(spec.max_tokens, model.max_output_tokens) if model.max_output_tokens is not None else spec.max_tokens
     max_tokens = step.reserve_output(limit) if step is not None else limit
     prices = None
-    if step is not None and step.budget.cost is not None:
+    if step is not None and step.cost_budget is not None:
         prices = PriceLimits(
-            prompt_per_million=step.budget.cost.prompt_price,
-            completion_per_million=step.budget.cost.completion_price,
+            prompt_per_million=step.cost_budget.prompt_price,
+            completion_per_million=step.cost_budget.completion_price,
         )
     run_limited = remaining is not None and remaining <= AGENT_TIMEOUT_SECONDS
     timeout = asyncio.timeout(remaining if run_limited else AGENT_TIMEOUT_SECONDS)

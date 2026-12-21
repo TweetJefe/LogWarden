@@ -86,6 +86,7 @@ class ClaimedRun(NamedTuple):
     accounted_cost: Decimal
     model_profile: dict | None = None
     agent_profiles: dict | None = None
+    provider_costs: dict[str, str] | None = None
 
 
 async def has_openrouter_capacity(session: AsyncSession, limit: int) -> bool:
@@ -162,7 +163,7 @@ async def claim_next(
             run.cost_limit = max_cost if run.cost_limit is None else min(max_cost, run.cost_limit)
         return ClaimedRun(
             run.id, run.lease_until, lease_deadline, run.model_provider, run.model_name, run.incident_id,
-            run.cost_limit, run.accounted_cost, run.model_profile, run.agent_profiles,
+            run.cost_limit, run.accounted_cost, run.model_profile, run.agent_profiles, run.provider_costs,
         )
 
 
@@ -170,6 +171,9 @@ async def save_cost(
     sessions: async_sessionmaker, claim: ClaimedRun, change: CostChange,
 ) -> date | None:
     async with sessions() as session:
+        values = {"accounted_cost": change.total}
+        if change.provider_costs is not None:
+            values["provider_costs"] = change.provider_costs
         saved = await session.scalar(
             update(Investigation)
             .where(
@@ -177,7 +181,7 @@ async def save_cost(
                 Investigation.lease_until == claim.lease_until,
                 Investigation.lease_until > func.clock_timestamp(),
             )
-            .values(accounted_cost=change.total)
+            .values(**values)
             .returning(Investigation.id)
         )
         if saved is None:
@@ -240,6 +244,7 @@ async def process_one(
             )
             if models:
                 routes = {stage: (model.provider.casefold(), model.model_name) for stage, model in models.items()}
+                connections = {stage: model.connection for stage, model in models.items() if model.connection is not None}
                 is_openrouter = any(provider == "openrouter" for provider, _ in routes.values())
                 analyze = partial(analyze_logs, model=models[Stage.LOG])
                 git_analyzer = None
@@ -253,17 +258,20 @@ async def process_one(
                 periods = PeriodLimits(
                     day=max_daily_cost, month=max_monthly_cost, warning_percent=budget_warning_percent,
                 )
-                if is_openrouter and (claim.cost_limit is not None or periods.enabled):
+                global_cost = claim.cost_limit is not None or periods.enabled
+                capped = any(connection.max_cost_per_run is not None for connection in connections.values())
+                if is_openrouter and (global_cost or capped):
                     cost_budget = CostBudget(
-                        limit=claim.cost_limit, accounted=claim.accounted_cost,
+                        limit=claim.cost_limit, accounted=claim.accounted_cost, connection_only=not global_cost,
+                        provider_costs=claim.provider_costs or {},
                         prompt_price=prompt_price, completion_price=completion_price,
                         save=partial(save_cost, sessions, claim), periods=periods,
                     )
                 trace = AnalysisTrace(
-                    cost_budget=cost_budget, stage_models=routes,
+                    cost_budget=cost_budget, stage_models=routes, stage_connections=connections,
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
                     max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
-                ) if is_openrouter else AnalysisTrace(stage_models=routes)
+                ) if is_openrouter else AnalysisTrace(stage_models=routes, stage_connections=connections)
                 if asyncio.get_running_loop().time() >= claim.lease_deadline:
                     raise ReportGenerationError("Срок выполнения задания истёк.")
                 lease_timeout = asyncio.timeout_at(claim.lease_deadline)

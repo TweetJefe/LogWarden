@@ -18,7 +18,7 @@ from logwarden.investigations.schemas import (
     InvestigationResponse,
     InvestigationUpdate,
 )
-from logwarden.investigations.usage import UsagePeriod, UsageSummary
+from logwarden.investigations.usage import UsagePeriod, UsageProvider, UsageSummary
 from logwarden.model_profiles.exceptions import ProfileConflictError
 from logwarden.model_profiles.repository import ProfileRepository
 from logwarden.model_profiles.schemas import ProfileSnapshot
@@ -102,13 +102,16 @@ class InvestigationService:
             raise ReportNotFoundError(investigation_id)
         return report
 
-    async def usage(self, period: UsagePeriod) -> UsageSummary:
+    async def usage(
+        self, period: UsagePeriod, provider: UsageProvider | None = None, provider_id: UUID | None = None,
+    ) -> UsageSummary:
+        provider = provider or ("all" if provider_id else "openrouter")
         end = datetime.now(timezone.utc)
         start = period.start(end)
         async with self.repository.session.begin():
-            totals, models, agents = await self.repository.usage(start, end)
+            usage = await self.repository.usage(start, end, provider, provider_id)
         return UsageSummary(
-            period=period, start=start, end=end, totals=totals, by_model=models, by_agent=agents,
+            period=period, start=start, end=end, provider=provider, provider_id=provider_id, **usage.model_dump(),
         )
 
     async def get_investigations(

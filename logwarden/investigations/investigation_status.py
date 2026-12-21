@@ -10,6 +10,7 @@ class InvestigationStatus(StrEnum):
 
 class FallbackReason(StrEnum):
     INVESTIGATION_BUDGET = "investigation_budget"
+    CONNECTION_BUDGET = "connection_budget"
     DAILY_BUDGET = "daily_budget"
     MONTHLY_BUDGET = "monthly_budget"
     PROVIDER_CREDITS = "openrouter_credits"

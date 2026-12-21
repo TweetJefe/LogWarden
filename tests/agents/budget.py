@@ -44,7 +44,7 @@ def configure_provider(monkeypatch, fail_on=()):
     return calls
 
 
-async def investigate(trace, *, git=True, api=True):
+async def investigate(trace, *, git=True, api=True, local_fallback=False):
     evidence = snapshot([("ERROR", "database timeout")])
     commit = GitEvidence(commit_sha=SHA, summary="Change pool size", committed_at=evidence.window_start)
     request = ApiEvidence(
@@ -53,7 +53,7 @@ async def investigate(trace, *, git=True, api=True):
     )
     model = agent_model()
     return await run_investigation(
-        evidence, partial(analyze_logs, model=model),
+        evidence, partial(analyze_logs, model=model), local_fallback=local_fallback,
         git_evidence=(commit,), git_analyzer=partial(analyze_git, model=model) if git else None,
         api_evidence=(request,), api_analyzer=partial(analyze_api, model=model) if api else None,
         root_cause_analyzer=partial(analyze_root_cause, model=model), trace=trace,
