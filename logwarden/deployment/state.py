@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from logwarden.deployment.bundle import Release
 from logwarden.deployment.diagnostics import DiagnosticIssue, ServerDiagnostics
 from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan
@@ -44,6 +45,9 @@ class FailureCode(StrEnum):
     UNSUPPORTED_SERVER = "unsupported_server"
     PERMISSION_DENIED = "permission_denied"
     COMMAND_FAILED = "command_failed"
+    BUNDLE_INVALID = "bundle_invalid"
+    CHECKSUM_MISMATCH = "checksum_mismatch"
+    RELEASE_CONFLICT = "release_conflict"
     TRANSFER_FAILED = "transfer_failed"
     NOT_READY = "not_ready"
     DOCKER_CONFIRMATION_REQUIRED = "docker_confirmation_required"
@@ -72,6 +76,7 @@ class DeploymentState(BaseModel):
     diagnostics: ServerDiagnostics | None = None
     docker: DockerRuntime | None = None
     configuration: ConfigurationStatus | None = None
+    release: Release | None = None
 
     @model_validator(mode="after")
     def check_state(self) -> Self:
@@ -98,6 +103,11 @@ class DeploymentState(BaseModel):
             raise ValueError("Unexpected Docker runtime before configuration")
         if (self.step in INSTALLATION_STEPS[2:]) != (self.configuration is not None):
             raise ValueError("A prepared configuration is required from the upload step onwards")
+        if self.step in STEPS[STEPS.index(DeploymentStep.START_SERVICES):]:
+            if self.release is None or self.release.version != self.plan.version:
+                raise ValueError("An uploaded release matching the requested version is required")
+        elif self.release is not None:
+            raise ValueError("Unexpected release before upload")
         if self.status == DeploymentStatus.SUCCEEDED and self.step != DeploymentStep.VERIFY:
             raise ValueError("Deployment must pass verification")
         return self
@@ -107,7 +117,7 @@ class DeploymentState(BaseModel):
     ) -> Self:
         return type(self)(
             id=self.id, plan=self.plan, status=status, step=step, failure=failure,
-            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration, release=self.release,
         )
 
     def _require(self, *allowed: DeploymentStatus) -> None:
@@ -128,6 +138,8 @@ class DeploymentState(BaseModel):
             raise InvalidDeploymentTransition("Use complete_docker with a verified runtime")
         if step == DeploymentStep.CONFIGURE:
             raise InvalidDeploymentTransition("Use complete_configuration with a configuration status")
+        if step == DeploymentStep.UPLOAD:
+            raise InvalidDeploymentTransition("Use complete_upload with a verified release")
         if step == DeploymentStep.VERIFY:
             return self._transition(DeploymentStatus.SUCCEEDED, step)
         return self._transition(DeploymentStatus.RUNNING, STEPS[STEPS.index(step) + 1])
@@ -170,6 +182,15 @@ class DeploymentState(BaseModel):
         return type(self)(
             id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.UPLOAD,
             diagnostics=self.diagnostics, docker=self.docker, configuration=result,
+        )
+
+    def complete_upload(self, release: Release) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.UPLOAD or release.version != self.plan.version:
+            raise InvalidDeploymentTransition("Release does not match the current step or version")
+        return type(self)(
+            id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.START_SERVICES,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration, release=release,
         )
 
     def fail(self, code: FailureCode) -> Self:

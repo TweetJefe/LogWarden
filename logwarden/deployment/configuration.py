@@ -22,7 +22,11 @@ settings=$3
 uid=$(id -u)
 [ "$(realpath -m -- "$dir")" = "$dir" ] || exit 20
 [ "$(realpath -m -- "$logs")" = "$logs" ] || exit 20
-mkdir -p -- "$dir" || exit 21
+if [ "${4:-prepare}" = verify ]; then
+    [ -d "$dir" ] || exit 20
+else
+    mkdir -p -- "$dir" || exit 21
+fi
 cd -- "$dir" || exit 21
 [ "$(pwd -P)" = "$dir" ] || exit 20
 [ "$(stat -c %u .)" = "$uid" ] || exit 21
@@ -49,7 +53,9 @@ if [ -e .env ] || [ -L .env ]; then
     echo reused
     exit 0
 fi
+[ "${4:-prepare}" = prepare ] || exit 20
 [ ! -e compose.yaml ] && [ ! -L compose.yaml ] || exit 20
+[ ! -e releases ] && [ ! -L releases ] || exit 20
 tmp=$(mktemp .logwarden-env.XXXXXXXX)
 trap 'rm -f -- "$tmp"' EXIT
 {
@@ -65,7 +71,7 @@ echo created
 """.strip()
 
 
-def configuration_command(report: ServerDiagnostics) -> tuple[str, ...]:
+def configuration_command(report: ServerDiagnostics, *, verify_only: bool = False) -> tuple[str, ...]:
     plan = report.plan
     logs = report.log_source_root or str(PurePosixPath(report.install_dir) / "data" / "log-sources")
     quoted_logs = logs.replace("'", "\\'")
@@ -76,7 +82,8 @@ def configuration_command(report: ServerDiagnostics) -> tuple[str, ...]:
         f"LOGWARDEN_REDIS_PORT={plan.redis_port}",
         f"LOG_SOURCE_ROOT='{quoted_logs}'",
     ))
-    return "/bin/sh", "-eu", "-c", PREPARE_ENVIRONMENT, "logwarden", report.install_dir, logs, settings
+    args = ("/bin/sh", "-eu", "-c", PREPARE_ENVIRONMENT, "logwarden", report.install_dir, logs, settings)
+    return (*args, "verify") if verify_only else args
 
 
 class ServerConfiguration:
