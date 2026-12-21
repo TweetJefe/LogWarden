@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from logwarden.deployment.diagnostics import DiagnosticIssue, ServerDiagnostics
 from logwarden.deployment.schemas import DeploymentPlan
 
 
@@ -46,6 +47,7 @@ class InvalidDeploymentTransition(ValueError):
 
 
 STEPS = tuple(DeploymentStep)
+INSTALLATION_STEPS = STEPS[STEPS.index(DeploymentStep.PREPARE_DOCKER):]
 
 
 class DeploymentState(BaseModel):
@@ -56,6 +58,7 @@ class DeploymentState(BaseModel):
     status: DeploymentStatus = DeploymentStatus.PENDING
     step: DeploymentStep | None = None
     failure: FailureCode | None = None
+    diagnostics: ServerDiagnostics | None = None
 
     @model_validator(mode="after")
     def check_state(self) -> Self:
@@ -67,6 +70,14 @@ class DeploymentState(BaseModel):
             raise ValueError("Deployment step required")
         if self.status == DeploymentStatus.AWAITING_CONFIRMATION and self.step != DeploymentStep.DIAGNOSTICS:
             raise ValueError("Confirmation follows diagnostics")
+        reviewed = self.status == DeploymentStatus.AWAITING_CONFIRMATION or self.step in INSTALLATION_STEPS
+        if self.diagnostics is not None:
+            if self.diagnostics.plan != self.plan or self.step in (None, DeploymentStep.CONNECT):
+                raise ValueError("Diagnostics must match the active deployment")
+            if self.diagnostics.blockers and self.status != DeploymentStatus.FAILED:
+                raise ValueError("Blocking issues prevent installation")
+        if reviewed and (self.diagnostics is None or self.diagnostics.blockers):
+            raise ValueError("A successful server check is required")
         if self.status == DeploymentStatus.SUCCEEDED and self.step != DeploymentStep.VERIFY:
             raise ValueError("Deployment must pass verification")
         return self
@@ -74,7 +85,9 @@ class DeploymentState(BaseModel):
     def _transition(
         self, status: DeploymentStatus, step: DeploymentStep | None, failure: FailureCode | None = None,
     ) -> Self:
-        return type(self)(id=self.id, plan=self.plan, status=status, step=step, failure=failure)
+        return type(self)(
+            id=self.id, plan=self.plan, status=status, step=step, failure=failure, diagnostics=self.diagnostics,
+        )
 
     def _require(self, *allowed: DeploymentStatus) -> None:
         if self.status not in allowed:
@@ -89,10 +102,28 @@ class DeploymentState(BaseModel):
         if step != self.step:
             raise InvalidDeploymentTransition("Only the active step can be completed")
         if step == DeploymentStep.DIAGNOSTICS:
-            return self._transition(DeploymentStatus.AWAITING_CONFIRMATION, step)
+            raise InvalidDeploymentTransition("Use complete_diagnostics with a server report")
         if step == DeploymentStep.VERIFY:
             return self._transition(DeploymentStatus.SUCCEEDED, step)
         return self._transition(DeploymentStatus.RUNNING, STEPS[STEPS.index(step) + 1])
+
+    def complete_diagnostics(self, report: ServerDiagnostics) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.DIAGNOSTICS or report.plan != self.plan:
+            raise InvalidDeploymentTransition("Diagnostics do not match the current step or plan")
+        failure = None
+        if report.blockers:
+            issue = report.blockers[0]
+            if issue in (DiagnosticIssue.UNSUPPORTED_OS, DiagnosticIssue.UNSUPPORTED_ARCHITECTURE):
+                failure = FailureCode.UNSUPPORTED_SERVER
+            elif issue in (DiagnosticIssue.INSTALL_NOT_WRITABLE, DiagnosticIssue.LOGS_NOT_READABLE):
+                failure = FailureCode.PERMISSION_DENIED
+            else:
+                failure = FailureCode.NOT_READY
+        return type(self)(
+            id=self.id, plan=self.plan, step=self.step, diagnostics=report, failure=failure,
+            status=DeploymentStatus.FAILED if failure else DeploymentStatus.AWAITING_CONFIRMATION,
+        )
 
     def confirm(self) -> Self:
         self._require(DeploymentStatus.AWAITING_CONFIRMATION)

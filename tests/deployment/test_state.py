@@ -1,6 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
+from logwarden.deployment.diagnostics import ServerDiagnostics
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import (
     DeploymentState,
@@ -19,7 +20,12 @@ def pending():
 
 def awaiting_confirmation(pending):
     connected = pending.start().complete_step(DeploymentStep.CONNECT)
-    return connected.complete_step(DeploymentStep.DIAGNOSTICS)
+    report = ServerDiagnostics(
+        plan=pending.plan, distribution="ubuntu", version="24.04", architecture="x86_64",
+        memory_bytes=4 * 1024**3, memory_available_bytes=1024**3, disk_free_bytes=12 * 1024**3, uid=1000,
+        install_dir=pending.plan.install_dir, install_writable=True, busy_ports=(),
+    )
+    return connected.complete_diagnostics(report)
 
 
 def test_installation_requires_confirmation_and_verification(pending):
@@ -51,6 +57,8 @@ def test_reject_duplicate_and_out_of_order_steps(pending):
         inspecting.complete_step(DeploymentStep.CONNECT)
     with pytest.raises(InvalidDeploymentTransition):
         inspecting.complete_step(DeploymentStep.PREPARE_DOCKER)
+    with pytest.raises(InvalidDeploymentTransition):
+        inspecting.complete_step(DeploymentStep.DIAGNOSTICS)
     with pytest.raises(InvalidDeploymentTransition):
         inspecting.confirm()
     with pytest.raises(InvalidDeploymentTransition):
@@ -85,6 +93,8 @@ def test_cancel_before_or_during_installation(pending):
 
 @pytest.mark.parametrize("changes", [
     {"status": "succeeded", "step": "upload"},
+    {"status": "awaiting_confirmation", "step": "diagnostics"},
+    {"status": "running", "step": "prepare_docker"},
     {"status": "running"},
     {"status": "pending", "step": "connect"},
     {"status": "awaiting_confirmation", "step": "start_services"},

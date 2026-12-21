@@ -39,6 +39,12 @@ class DeploymentPlan(BaseModel):
     install_dir: str = "/opt/logwarden"
     log_source_root: str | None = None
     api_port: Port = 8000
+    postgres_port: Port = 15432
+    redis_port: Port = 16379
+
+    @property
+    def service_ports(self) -> tuple[int, int, int]:
+        return self.api_port, self.postgres_port, self.redis_port
 
     @field_validator("install_dir", "log_source_root")
     @classmethod
@@ -54,8 +60,8 @@ class DeploymentPlan(BaseModel):
 
     @model_validator(mode="after")
     def check_layout(self) -> Self:
-        if self.server.port == self.api_port:
-            raise ValueError("SSH and API must use distinct ports")
+        if len({self.server.port, *self.service_ports}) != 4:
+            raise ValueError("SSH, API, PostgreSQL and Redis must use distinct ports")
         if self.log_source_root and PurePosixPath(self.install_dir).is_relative_to(self.log_source_root):
             raise ValueError("The log source must not expose the installation directory")
         return self
