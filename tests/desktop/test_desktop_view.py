@@ -1,6 +1,7 @@
 import time
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -15,6 +16,35 @@ def widgets(parent):
     for child in parent.winfo_children():
         yield child
         yield from widgets(child)
+
+
+def test_new_run_switches_models_and_keeps_plain_local_mode(monkeypatch, desktop_root):
+    ui = Desktop(desktop_root)
+    incident = SimpleNamespace(service_name="payments", id=uuid4())
+    created = []
+    ui.api = SimpleNamespace(create_run=created.append)
+    monkeypatch.setattr(ui, "request", lambda action, callback: action())
+    try:
+        ui.new_run(incident, ui.connection)
+        modes = {w.cget("value"): w for w in widgets(ui.content) if isinstance(w, ttk.Radiobutton)}
+        field, = [w for w in widgets(ui.content) if isinstance(w, ttk.Entry)]
+        submit = next(w for w in widgets(ui.content) if isinstance(w, ttk.Button) and w.cget("text") == "Создать расследование")
+        assert field.instate(["disabled"])
+        submit.invoke()
+        modes["ollama"].invoke()
+        submit.invoke()
+        assert len(created) == 1 and "Ollama" in ui.notice.get()
+        field.insert(0, " qwen2.5:7b ")
+        submit.invoke()
+        modes["openrouter"].invoke()
+        assert field.get() == ""
+        field.insert(0, "vendor/model")
+        submit.invoke()
+        assert [(run.model_provider, run.model_name) for run in created] == [
+            ("local", "log-errors"), ("ollama", "qwen2.5:7b"), ("openrouter", "vendor/model"),
+        ]
+    finally:
+        ui.close()
 
 
 def test_report_reference_opens_matching_snapshot_line(monkeypatch, desktop_root):

@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import update
@@ -27,6 +28,7 @@ from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
 from logwarden.workers.runner import process_one
 from logwarden.workers.spend import notify_budget
+from tests.support.reports import draft
 
 pytestmark = pytest.mark.anyio
 NOTICES = "/api/v1/notifications"
@@ -166,6 +168,56 @@ async def test_capture_and_worker_use_registered_path(api, tmp_path, session):
     evidence = (await api.get(run + "/evidence")).json()
     assert evidence["source_path"] == "new.jsonl"
     assert "new.jsonl" in evidence["lines"][0]["raw_line"]
+
+
+@pytest.mark.parametrize("status", [200, 429])
+async def test_manual_ollama_run_is_independent_of_openrouter(api, tmp_path, worker_sessions, monkeypatch, status):
+    service = await create(api, SERVICES, PRODUCTION)
+    incident = await create(api, INCIDENTS, {**INCIDENT, "service_id": service["id"]})
+    write_log(tmp_path / service["log_path"], incident)
+    run = await create(api, RUNS, {
+        "incident_id": incident["id"], "model_provider": "Ollama", "model_name": "qwen2.5:7b",
+    })
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    calls = []
+
+    async def send(self, request):
+        calls.append(request)
+        if status != 200:
+            return httpx.Response(status, json={"error": {"message": "private provider data"}})
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 1720000000, "model": "qwen2.5:7b",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": draft(1).model_dump_json(),
+            }}],
+            "usage": {"prompt_tokens": 25, "completion_tokens": 18, "total_tokens": 43},
+        })
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    await process_one(
+        worker_sessions, LogSourceClient(settings), ollama_base_url="http://local-model:11434/v1",
+        max_cost=Decimal(0), max_daily_cost=Decimal(0), max_monthly_cost=Decimal(0),
+        max_concurrent=0, max_input_bytes=1, max_output_tokens=1, local_fallback=True,
+    )
+    request, = calls
+    assert str(request.url) == "http://local-model:11434/v1/chat/completions"
+    body = json.loads(request.content)
+    assert body["model"] == "qwen2.5:7b" and "provider" not in body
+    detail = (await api.get(url)).json()
+    result = detail["result"]
+    metrics = result["agent_metrics"]
+    assert metrics["cost"] is None and metrics["accounted_cost"] is None
+    assert metrics["max_cost"] is None and metrics["max_daily_cost"] is None and metrics["max_monthly_cost"] is None
+    assert result["fallback_reason"] is None
+    if status == 200:
+        assert detail["status"] == "completed", detail["error_message"]
+        assert result["report"]["analyzed_line_numbers"] == [1]
+        assert metrics["steps"][0]["output_tokens"] == 18
+        assert (await api.get(url + "/report")).status_code == 200
+    else:
+        assert detail["status"] == "failed"
+        assert detail["error_message"] == "Ollama request failed (HTTP 429)"
 
 
 async def test_unbound_incident_uses_legacy_mapping_or_unique_registration(api, tmp_path, monkeypatch):

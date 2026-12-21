@@ -30,6 +30,7 @@ def process_next_investigation() -> None:
     with asyncio.Runner(loop_factory=loop_factory) as runner:
         runner.run(process_one(
             sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key,
+            ollama_base_url=settings.ollama_base_url,
             git_client=GitClient(settings) if settings.git_sources else None,
             git_analysis_enabled=settings.git_analysis_enabled,
             api_analysis_enabled=settings.api_analysis_enabled,

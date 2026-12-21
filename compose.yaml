@@ -95,9 +95,12 @@ services:
 
   worker:
     <<: *celery
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       <<: *log-environment
       REDIS_URL: redis://redis:6379/0
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
       OPENROUTER_API_KEY:
       OPENROUTER_LOCAL_FALLBACK: ${OPENROUTER_LOCAL_FALLBACK:-true}
       OPENROUTER_MAX_CONCURRENT_INVESTIGATIONS: ${OPENROUTER_MAX_CONCURRENT_INVESTIGATIONS:-3}

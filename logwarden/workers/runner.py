@@ -10,7 +10,9 @@ from pydantic import SecretStr
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from logwarden.core.config import DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, DEFAULT_CONCURRENT_INVESTIGATIONS
+from logwarden.core.config import (
+    DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, DEFAULT_CONCURRENT_INVESTIGATIONS, DEFAULT_OLLAMA_BASE_URL,
+)
 from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.repository import EvidenceRepository
@@ -18,6 +20,7 @@ from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.integrations.ollama import OllamaAdapter
 from logwarden.integrations.openrouter import OpenRouterAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
 from logwarden.investigations.agents.contracts import Analyst
@@ -173,6 +176,7 @@ async def save_cost(
 
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
@@ -199,9 +203,14 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
-            if claim.provider.casefold() == "openrouter":
-                adapter = OpenRouterAdapter(api_key=openrouter_api_key)
-                model = AgentModel(factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name)
+            provider = claim.provider.casefold()
+            if provider in ("openrouter", "ollama"):
+                is_openrouter = provider == "openrouter"
+                adapter = OpenRouterAdapter(api_key=openrouter_api_key) if is_openrouter else OllamaAdapter(ollama_base_url)
+                model = AgentModel(
+                    factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name,
+                    trust_env=is_openrouter,
+                )
                 analyze = partial(analyze_logs, model=model)
                 git_analyzer = None
                 if git_analysis_enabled and analysis.git is not None:
@@ -216,7 +225,7 @@ async def process_one(
                 periods = PeriodLimits(
                     day=max_daily_cost, month=max_monthly_cost, warning_percent=budget_warning_percent,
                 )
-                if claim.cost_limit is not None or periods.enabled:
+                if is_openrouter and (claim.cost_limit is not None or periods.enabled):
                     cost_budget = CostBudget(
                         limit=claim.cost_limit, accounted=claim.accounted_cost,
                         prompt_price=prompt_price, completion_price=completion_price,
@@ -226,7 +235,7 @@ async def process_one(
                     cost_budget=cost_budget,
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
                     max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
-                )
+                ) if is_openrouter else AnalysisTrace()
                 if asyncio.get_running_loop().time() >= claim.lease_deadline:
                     raise ReportGenerationError("Срок выполнения задания истёк.")
                 lease_timeout = asyncio.timeout_at(claim.lease_deadline)
@@ -236,7 +245,8 @@ async def process_one(
                             snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                             git_evidence=analysis.git.commits if analysis.git else (),
                             api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
-                            root_cause_analyzer=root_cause_analyzer, trace=trace, local_fallback=local_fallback,
+                            root_cause_analyzer=root_cause_analyzer, trace=trace,
+                            local_fallback=is_openrouter and local_fallback,
                         )
                 except TimeoutError:
                     if not lease_timeout.expired():

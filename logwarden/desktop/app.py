@@ -39,7 +39,8 @@ def format_cost(cost: ReportedCost | None, attempts: int) -> str:
     return f"{amount} кред."
 
 
-def format_agent_metrics(metrics: AnalysisMetrics) -> str:
+def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter") -> str:
+    ollama = provider.casefold() == "ollama"
     names = {
         "log": "Логи", "git": "Git", "api": "API",
         "investigator": "Сопоставление гипотез", "report": "Сборка отчёта",
@@ -49,7 +50,7 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
     usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
     if attempts:
-        lines.append(f"OpenRouter · {format_cost(metrics.cost, attempts)}")
+        lines.append("Ollama · локальная модель" if ollama else f"OpenRouter · {format_cost(metrics.cost, attempts)}")
     if metrics.max_cost is not None and metrics.accounted_cost is not None:
         used = f"{metrics.accounted_cost.normalize():f}".replace(".", ",")
         limit = f"{metrics.max_cost.normalize():f}".replace(".", ",")
@@ -61,7 +62,8 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
             amount = f"{cap.normalize():f}".replace(".", ",")
             lines.append(f"{name} бюджет установки (UTC) · {amount} кред.")
     if metrics.run_timeout_seconds is not None:
-        lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
+        name = "Ollama" if ollama else "OpenRouter"
+        lines.append(f"Общий лимит времени {name} {metrics.run_timeout_seconds} с")
     if metrics.max_input_bytes is not None:
         used = sum(step.input_bytes or 0 for step in metrics.steps)
         lines.append(f"Объём запросов {used} из {metrics.max_input_bytes} байт")
@@ -88,7 +90,8 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
             parts.append(step.prompt_version)
         if step.http_attempts:
             parts.append(f"HTTP-попыток {step.http_attempts}")
-            parts.append(format_cost(step.cost, step.http_attempts))
+            if not ollama:
+                parts.append(format_cost(step.cost, step.http_attempts))
             if step.input_bytes is not None:
                 parts.append(f"{step.input_bytes} байт")
             if step.input_tokens is None or step.output_tokens is None:
@@ -396,24 +399,36 @@ class Desktop:
         mode = tk.StringVar(value="local")
         ttk.Radiobutton(self.content, text="Локальный разбор ошибок", variable=mode, value="local").pack(anchor="w")
         ttk.Radiobutton(self.content, text="ИИ-отчёт через OpenRouter", variable=mode, value="openrouter").pack(anchor="w")
-        ttk.Label(
-            self.content, style="Muted.TLabel", wraplength=700,
-            text="OpenRouter получает фрагменты логов. Если на сервере включён анализ Git, "
-                 "отдельным запросом передаются резюме сбоя, SHA, время и заголовки коммитов. "
-                 "При анализе API передаются методы, маршруты и статистика HTTP-ошибок.",
-        ).pack(anchor="w")
-        model = self.entry("Модель OpenRouter")
+        ttk.Radiobutton(self.content, text="ИИ-отчёт через Ollama", variable=mode, value="ollama").pack(anchor="w")
+        hint = ttk.Label(self.content, style="Muted.TLabel", wraplength=700)
+        hint.pack(anchor="w")
+        model = self.entry("Идентификатор модели")
+        names = {"openrouter": "OpenRouter", "ollama": "Ollama"}
+        examples = {"openrouter": "openai/gpt-4o-mini", "ollama": "qwen2.5:7b"}
 
         def update_model(*_):
-            model.configure(state="normal" if mode.get() == "openrouter" else "disabled")
+            provider = mode.get()
+            model.configure(state="normal")
+            model.delete(0, "end")
+            self.notice.set("")
+            if provider == "local":
+                model.configure(state="disabled")
+                hint.configure(text="Ошибки будут собраны из логов без обращения к языковой модели.")
+                return
+            target = "Сервер Ollama, заданный в настройках воркера" if provider == "ollama" else "OpenRouter"
+            hint.configure(text=(
+                f"{target} получит фрагменты логов. При включённом анализе Git и API также передаются "
+                "резюме сбоя, SHA, время и заголовки коммитов, методы, маршруты и статистика HTTP-ошибок. "
+                f"Пример модели — {examples[provider]}."
+            ))
 
         mode.trace_add("write", update_model)
         update_model()
 
         def create():
-            model_name = model.get().strip() if mode.get() == "openrouter" else "log-errors"
+            model_name = "log-errors" if mode.get() == "local" else model.get().strip()
             if not model_name:
-                self.notice.set("Введите идентификатор модели OpenRouter.")
+                self.notice.set(f"Введите идентификатор модели {names[mode.get()]}.")
                 return
             data = InvestigationCreate(incident_id=incident.id, model_provider=mode.get(), model_name=model_name)
             self.request(partial(self.api.create_run, data), lambda run: self.run(run.id, back))
@@ -578,7 +593,7 @@ class Desktop:
                 show_legacy_report(result)
             if result.agent_metrics:
                 text.insert("end", "Выполнение агентов\n", "heading")
-                text.insert("end", format_agent_metrics(result.agent_metrics))
+                text.insert("end", format_agent_metrics(result.agent_metrics, run.model_provider))
             if result.api_errors:
                 text.insert("end", "HTTP-ошибки по маршрутам в снимке\n", "heading")
                 for group in group_api_errors(result.api_errors):

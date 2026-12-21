@@ -1,10 +1,11 @@
 from decimal import Decimal
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR = 10
 DEFAULT_CONCURRENT_INVESTIGATIONS = 3
 
@@ -26,6 +27,7 @@ class Settings(BaseSettings):
     git_lookback_hours: int = Field(default=24, ge=1, le=168)
 
     redis_url: str = "redis://127.0.0.1:16379/0"
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL
     openrouter_api_key: SecretStr | None = None
     openrouter_local_fallback: bool = True
     openrouter_max_attempts_per_run: int = Field(default=12, ge=1)
@@ -54,3 +56,13 @@ class Settings(BaseSettings):
         default=15,
         gt=0,
     )
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def validate_ollama_base_url(cls, value: str) -> str:
+        url = AnyHttpUrl(value)
+        if url.username or url.password or url.query is not None or url.fragment is not None:
+            raise ValueError("Ollama URL must not contain credentials, query or fragment")
+        if url.path not in ("/", "/v1", "/v1/"):
+            raise ValueError("Use the Ollama server URL or its /v1 endpoint")
+        return str(url).rstrip("/") + ("/v1" if url.path == "/" else "")

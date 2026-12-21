@@ -21,6 +21,7 @@ class AgentModel:
     factory: ModelFactory = field(repr=False)
     provider: str
     model_name: str
+    trust_env: bool = True
 
 
 async def run_agent[Output: BaseModel](
@@ -48,7 +49,7 @@ async def run_agent[Output: BaseModel](
     try:
         async with (
             timeout,
-            httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client,
+            httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS, trust_env=model.trust_env) as client,
         ):
             request = ModelRequest(
                 provider=model.provider, model_name=model.model_name, max_tokens=max_tokens, price_limits=prices,
