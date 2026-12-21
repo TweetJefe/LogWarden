@@ -33,6 +33,8 @@ class Investigation(Base):
             "AND trigger_offset IS NOT NULL AND trigger_offset > 0 AND trigger_anchor IS NOT NULL)",
             name="ck_investigations_automatic_trigger",
         ),
+        Index("ix_investigations_auto_started_at", "started_at",
+              postgresql_where=text("triggered_at IS NOT NULL AND started_at IS NOT NULL")),
         Index("ix_investigations_work_queue", "queued_at", "id",
               postgresql_where=text("queued_at IS NOT NULL AND status IN ('pending', 'running')")),
     )

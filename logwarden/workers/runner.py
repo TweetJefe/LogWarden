@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from logwarden.core.config import DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR
 from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.repository import EvidenceRepository
@@ -37,6 +38,11 @@ from logwarden.workers.spend import apply_period_cost
 
 logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
+AUTO_RATE_LOCK = int.from_bytes(b"LWAIRate", "big")
+AUTOMATIC_OPENROUTER = and_(
+    Investigation.triggered_at.is_not(None),
+    func.lower(Investigation.model_provider) == "openrouter",
+)
 
 
 def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
@@ -64,10 +70,27 @@ class ClaimedRun(NamedTuple):
     accounted_cost: Decimal
 
 
-async def claim_next(session: AsyncSession, max_cost: Decimal | None = None) -> ClaimedRun | None:
+async def has_auto_capacity(session: AsyncSession, limit: int) -> bool:
+    if limit <= 0:
+        return False
+    await session.execute(select(func.pg_advisory_xact_lock(AUTO_RATE_LOCK)))
+    starts = await session.scalar(
+        select(func.count()).select_from(Investigation).where(
+            AUTOMATIC_OPENROUTER,
+            Investigation.started_at > func.statement_timestamp() - timedelta(hours=1),
+        )
+    )
+    return starts < limit
+
+
+async def claim_next(
+    session: AsyncSession, max_cost: Decimal | None = None, *,
+    max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
+) -> ClaimedRun | None:
     async with session.begin():
+        needs_slot = and_(AUTOMATIC_OPENROUTER, Investigation.status == Status.PENDING)
         statement = (
-            select(Investigation)
+            select(Investigation, needs_slot)
             .where(
                 Investigation.queued_at.is_not(None),
                 or_(
@@ -79,10 +102,15 @@ async def claim_next(session: AsyncSession, max_cost: Decimal | None = None) -> 
             .limit(1)
             .with_for_update(skip_locked=True)
         )
-        run = await session.scalar(statement)
-        if run is None:
+        candidate = (await session.execute(statement)).one_or_none()
+        if candidate is None:
             return None
-        now = await session.scalar(select(func.now()))
+        run, limited = candidate
+        if limited and not await has_auto_capacity(session, max_auto_per_hour):
+            run = await session.scalar(statement.where(~needs_slot))
+            if run is None:
+                return None
+        now = await session.scalar(select(func.clock_timestamp()))
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
         run.lease_until = now + LEASE_DURATION
@@ -123,9 +151,10 @@ async def process_one(
     max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
     max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
     max_daily_cost: Decimal | None = None, max_monthly_cost: Decimal | None = None,
+    max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
 ) -> None:
     async with sessions() as session:
-        claim = await claim_next(session, max_cost)
+        claim = await claim_next(session, max_cost, max_auto_per_hour=max_auto_per_hour)
         if claim is None:
             return
         investigation_id, lease_until = claim.investigation_id, claim.lease_until
@@ -191,7 +220,7 @@ async def process_one(
                 update(Investigation)
                 .where(Investigation.id == investigation_id, Investigation.lease_until == lease_until)
                 .values(
-                    status=Status.FAILED if error else Status.COMPLETED, finished_at=func.now(),
+                    status=Status.FAILED if error else Status.COMPLETED, finished_at=func.clock_timestamp(),
                     lease_until=None, error_message=error,
                     result=analysis.model_dump(mode="json") if analysis is not None else None,
                 )

@@ -5,6 +5,9 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR = 10
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -27,6 +30,7 @@ class Settings(BaseSettings):
     openrouter_max_output_tokens_per_run: int = Field(default=21600, ge=1)
     openrouter_max_input_bytes_per_run: int = Field(default=262144, ge=1)
     openrouter_run_timeout_seconds: int = Field(default=120, ge=1)
+    openrouter_max_auto_investigations_per_hour: int = Field(default=DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, ge=0)
     openrouter_max_cost_per_run: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     openrouter_max_cost_per_day: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     openrouter_max_cost_per_month: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)

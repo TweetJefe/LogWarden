@@ -1,17 +1,12 @@
 import asyncio
-import os
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.schema import CreateSchema, DropSchema
 
-from logwarden.db.base import Base
 from logwarden.desktop.app import format_agent_metrics
 from logwarden.incidents.models import Incident
 from logwarden.investigations.cost_budget import CostBudget, PeriodLimits
@@ -27,26 +22,6 @@ from logwarden.workers.runner import claim_next, save_cost
 from tests.agents.budget import configure_provider, investigate
 
 pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture
-async def sessions():
-    url = os.getenv("LOGWARDEN_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to test concurrent cost reservations")
-    schema = "test_spend_" + uuid4().hex
-    engine = create_async_engine(url, connect_args={"options": f"-csearch_path={schema},pg_catalog"})
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(CreateSchema(schema))
-            await conn.run_sync(Base.metadata.create_all)
-        try:
-            yield async_sessionmaker(engine, expire_on_commit=False)
-        finally:
-            async with engine.begin() as conn:
-                await conn.execute(DropSchema(schema, cascade=True))
-    finally:
-        await engine.dispose()
 
 
 async def new_claim(sessions):
