@@ -2,7 +2,9 @@ import base64
 import json
 import logging
 import os
+from uuid import uuid4
 
+import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -149,6 +151,86 @@ async def test_missing_master_key_rolls_back_creation_and_changes(api, monkeypat
     failed = await api.patch(path, json={"api_key": KEY, "name": "Updated"})
     assert failed.status_code == 503 and KEY not in failed.text
     assert (await api.get(path)).json()["name"] == "Cloud"
+
+
+@pytest.fixture
+def provider_requests(monkeypatch):
+    calls = []
+
+    async def send(self, request):
+        calls.append(request)
+        if request.url.host == "openrouter.ai":
+            return httpx.Response(200, json={"data": {"label": KEY, "usage": 123.45}})
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(settings, "openrouter_api_key", None)
+    monkeypatch.setattr(settings, "openai_compatible_base_url", None)
+    monkeypatch.setattr(settings, "openai_compatible_api_key", None)
+    return calls
+
+
+@pytest.mark.parametrize("body, url, key", [
+    (CLOUD, "https://openrouter.ai/api/v1/key", KEY),
+    ({**GATEWAY, "base_url": "https://gateway.invalid/team/v1/"}, "https://gateway.invalid/team/v1/models", KEY),
+    ({"name": "Local", "provider_type": "ollama", "base_url": "http://gpu:11434"}, "http://gpu:11434/v1/models", None),
+])
+async def test_probe_saved_connection(api, provider_requests, body, url, key, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error.logwarden.auth")
+    monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("other-key"))
+    path = await create(api, {**body, "api_key": key})
+    before = (await api.get(path)).json()
+    response = await api.post(path + "/test")
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    result = response.json()
+    assert set(result) == {"status", "latency_ms"}
+    assert result["status"] == "ok" and result["latency_ms"] >= 0
+    assert (await api.get(path)).json() == before
+    request, = provider_requests
+    assert request.method == "GET" and str(request.url) == url and request.content == b""
+    assert request.headers.get_list("authorization") == ([f"Bearer {key}"] if key else [])
+    assert KEY not in response.text + caplog.text
+    assert "provider.tested" in caplog.text
+
+
+async def test_probe_environment_keys_are_scoped_to_the_configured_endpoint(api, provider_requests, monkeypatch):
+    monkeypatch.setattr(settings, "openai_compatible_base_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "openai_compatible_api_key", SecretStr("env-compatible"))
+    monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("env-router"))
+    for body, expected in [
+        (CLOUD, "Bearer env-router"), (GATEWAY, "Bearer env-compatible"),
+        ({**GATEWAY, "name": "Other", "base_url": "https://gateway.invalid/other/v1"}, None),
+    ]:
+        path = await create(api, body)
+        assert (await api.post(path + "/test")).json()["status"] == "ok"
+        request, = provider_requests
+        assert request.headers.get("authorization") == expected
+        provider_requests.clear()
+
+
+async def test_provider_rejection_returns_only_diagnostics(api, monkeypatch):
+    async def reject(self, request):
+        return httpx.Response(401, json={"error": KEY})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", reject)
+    path = await create(api, {**CLOUD, "api_key": KEY})
+    response = await api.post(path + "/test")
+    assert response.status_code == 200 and response.json()["status"] == "invalid_key"
+    assert KEY not in response.text
+
+
+async def test_probe_skips_network_on_local_failures(api, provider_requests, monkeypatch):
+    assert (await api.post(f"{BASE}/{uuid4()}/test")).status_code == 404
+    path = await create(api, CLOUD)
+    assert (await api.post(path + "/test")).json() == {"status": "missing_key", "latency_ms": None}
+    assert (await api.patch(path, json={"api_key": KEY})).status_code == 200
+    monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("must-not-fall-back"))
+    monkeypatch.setattr(settings, "provider_encryption_key", SecretStr(base64.urlsafe_b64encode(os.urandom(32)).decode()))
+    failed = await api.post(path + "/test")
+    assert failed.status_code == 503 and KEY not in failed.text
+    assert (await api.patch(path, json={"is_enabled": False})).status_code == 200
+    assert (await api.post(path + "/test")).json() == {"status": "disabled", "latency_ms": None}
+    assert not provider_requests
 
 
 async def test_openapi_response_excludes_credentials(client):

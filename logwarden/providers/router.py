@@ -5,15 +5,19 @@ from fastapi import APIRouter, Query, status
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES
 from logwarden.providers.dependencies import ProviderServiceDependency
-from logwarden.providers.schemas import ProviderCreate, ProviderFilters, ProviderResponse, ProviderUpdate
+from logwarden.providers.schemas import (
+    ProviderCheckResponse,
+    ProviderCreate,
+    ProviderFilters,
+    ProviderResponse,
+    ProviderUpdate,
+)
 
 router = APIRouter(prefix="/providers", tags=["providers"], responses=AUTHORIZATION_RESPONSES)
 
 NOT_FOUND = {404: {"description": "Provider connection not found"}}
-WRITE_ERRORS = {
-    409: {"description": "Conflicting name, default connection or stored key"},
-    503: {"description": "Provider key storage unavailable"},
-}
+KEY_UNAVAILABLE = {503: {"description": "Provider key storage unavailable"}}
+WRITE_ERRORS = KEY_UNAVAILABLE | {409: {"description": "Conflicting name, default connection or stored key"}}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, responses=WRITE_ERRORS)
@@ -31,6 +35,15 @@ async def list_providers(
 @router.get("/{provider_id}", responses=NOT_FOUND)
 async def get_provider(provider_id: UUID, service: ProviderServiceDependency) -> ProviderResponse:
     return await service.get(provider_id)
+
+
+@router.post(
+    "/{provider_id}/test",
+    responses=NOT_FOUND | KEY_UNAVAILABLE,
+    description="Check the saved connection without generating text. Inspect status even when HTTP returns 200.",
+)
+async def test_provider_connection(provider_id: UUID, service: ProviderServiceDependency) -> ProviderCheckResponse:
+    return await service.test_connection(provider_id)
 
 
 @router.patch(

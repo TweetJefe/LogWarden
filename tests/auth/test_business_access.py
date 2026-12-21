@@ -40,6 +40,7 @@ ROUTES = [
     ("GET", PROVIDER_PATH, Permission.PROVIDER_MANAGE, None, 200),
     ("POST", "/providers", Permission.PROVIDER_MANAGE, PROVIDER, 201),
     ("PATCH", PROVIDER_PATH, Permission.PROVIDER_MANAGE, {"is_enabled": False}, 200),
+    ("POST", PROVIDER_PATH + "/test", Permission.PROVIDER_MANAGE, None, 200),
     ("DELETE", PROVIDER_PATH, Permission.PROVIDER_MANAGE, None, 204),
     ("GET", "/notifications", Permission.NOTIFICATION_READ, None, 200),
     ("GET", "/notifications/unread-count", Permission.NOTIFICATION_READ, None, 200),

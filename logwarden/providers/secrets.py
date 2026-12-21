@@ -1,11 +1,13 @@
 import base64
 import os
+from dataclasses import dataclass
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import SecretStr, ValidationError
 
+from logwarden.providers.configuration import ProviderType
 from logwarden.providers.models import ProviderConfiguration
 from logwarden.providers.repository import ProviderRepository
 from logwarden.providers.schemas import ProviderSettings
@@ -64,6 +66,23 @@ def decrypt_api_key(
         return SecretStr(value.decode("ascii"))
     except (InvalidTag, UnicodeDecodeError):
         raise ProviderSecretError("Cannot decrypt stored provider key") from None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ProviderKeys:
+    master_key: SecretStr | None
+    openrouter_api_key: SecretStr | None
+    compatible_base_url: str | None
+    compatible_api_key: SecretStr | None
+
+    def resolve(self, connection: ProviderConfiguration, config: ProviderSettings) -> SecretStr | None:
+        if connection.encrypted_api_key is not None:
+            return decrypt_api_key(self.master_key, connection.id, config, connection.encrypted_api_key)
+        if config.provider_type == ProviderType.OPENROUTER:
+            return self.openrouter_api_key
+        if config.provider_type == ProviderType.OPENAI_COMPATIBLE and config.base_url == self.compatible_base_url:
+            return self.compatible_api_key
+        return None
 
 
 class ProviderSecretService:

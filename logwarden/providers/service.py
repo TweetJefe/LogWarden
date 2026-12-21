@@ -1,22 +1,31 @@
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from logwarden.auth.audit import audit
 from logwarden.providers.contracts import ProviderConfigurationError
 from logwarden.providers.exceptions import InvalidProviderError, ProviderConflictError, ProviderNotFoundError
 from logwarden.providers.models import ProviderConfiguration
+from logwarden.providers.probe import check_connection
 from logwarden.providers.repository import ProviderRepository
-from logwarden.providers.schemas import ProviderCreate, ProviderFilters, ProviderResponse, ProviderSettings, ProviderUpdate
-from logwarden.providers.secrets import InvalidProviderKeyError, ProviderSecretService
+from logwarden.providers.schemas import (
+    ProviderCheckResponse,
+    ProviderCreate,
+    ProviderFilters,
+    ProviderResponse,
+    ProviderSettings,
+    ProviderUpdate,
+)
+from logwarden.providers.secrets import InvalidProviderKeyError, ProviderKeys, ProviderSecretService
 
 
 class ProviderService:
-    def __init__(self, repository: ProviderRepository, master_key: SecretStr | None, actor_id: UUID):
+    def __init__(self, repository: ProviderRepository, keys: ProviderKeys, actor_id: UUID):
         self.repository = repository
-        self.secrets = ProviderSecretService(repository, master_key)
+        self.keys = keys
+        self.secrets = ProviderSecretService(repository, keys.master_key)
         self.actor_id = actor_id
 
     @asynccontextmanager
@@ -36,8 +45,10 @@ class ProviderService:
         except (InvalidProviderKeyError, ValidationError):
             raise InvalidProviderError() from None
 
-    async def _get(self, provider_id: UUID, *, lock: bool = False) -> ProviderConfiguration:
-        connection = await self.repository.get(provider_id, lock=lock)
+    async def _get(
+        self, provider_id: UUID, *, lock: bool = False, include_secret: bool = False,
+    ) -> ProviderConfiguration:
+        connection = await self.repository.get(provider_id, lock=lock, include_secret=include_secret)
         if connection is None:
             raise ProviderNotFoundError()
         return connection
@@ -54,6 +65,15 @@ class ProviderService:
     async def get(self, provider_id: UUID) -> ProviderResponse:
         async with self.repository.session.begin():
             return ProviderResponse.model_validate(await self._get(provider_id))
+
+    async def test_connection(self, provider_id: UUID) -> ProviderCheckResponse:
+        async with self.repository.session.begin():
+            connection = await self._get(provider_id, include_secret=True)
+            config = ProviderSettings.model_validate(connection)
+            key = self.keys.resolve(connection, config) if config.is_enabled else None
+        result = await check_connection(config, key)
+        audit("provider.tested", user_id=self.actor_id, provider_id=provider_id)
+        return result
 
     async def list_providers(self, filters: ProviderFilters) -> list[ProviderResponse]:
         async with self.repository.session.begin():

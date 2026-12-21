@@ -14,8 +14,13 @@ class ProviderRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get(self, provider_id: UUID, *, lock: bool = False) -> ProviderConfiguration | None:
-        return await self.session.get(ProviderConfiguration, provider_id, with_for_update=lock, populate_existing=True)
+    async def get(
+        self, provider_id: UUID, *, lock: bool = False, include_secret: bool = False,
+    ) -> ProviderConfiguration | None:
+        return await self.session.get(
+            ProviderConfiguration, provider_id, with_for_update=lock, populate_existing=True,
+            options=[undefer(ProviderConfiguration.encrypted_api_key)] if include_secret else [],
+        )
 
     async def get_default(
         self, provider_type: ProviderType, *, include_secret: bool = False,

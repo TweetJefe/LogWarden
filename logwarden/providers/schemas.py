@@ -1,4 +1,5 @@
 from datetime import datetime
+from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
@@ -89,6 +90,26 @@ class ProviderResponse(ProviderSettings):
     created_at: datetime
     updated_at: datetime
     has_api_key: bool = Field(description="Whether a key is stored in PostgreSQL for this connection.")
+
+
+class ConnectionStatus(StrEnum):
+    OK = "ok"
+    DISABLED = "disabled"
+    MISSING_KEY = "missing_key"
+    INVALID_KEY = "invalid_key"
+    FORBIDDEN = "forbidden"
+    INSUFFICIENT_CREDITS = "insufficient_credits"
+    ENDPOINT_NOT_FOUND = "endpoint_not_found"
+    RATE_LIMITED = "rate_limited"
+    TIMEOUT = "timeout"
+    UNREACHABLE = "unreachable"
+    INVALID_RESPONSE = "invalid_response"
+    PROVIDER_ERROR = "provider_error"
+
+
+class ProviderCheckResponse(BaseModel):
+    status: ConnectionStatus
+    latency_ms: int | None = Field(default=None, ge=0, description="Null if no HTTP request was attempted.")
 
 
 class ProviderFilters(BaseModel):
