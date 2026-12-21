@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationInfo, field_validator, model_validator
 
 from logwarden.providers.configuration import CompatibleOutputMode, ProviderType, normalize_base_url
+from logwarden.providers.contracts import MAX_MODEL_NAME_LENGTH
 
 
 class ProviderSettings(BaseModel):
@@ -110,6 +111,16 @@ class ConnectionStatus(StrEnum):
 class ProviderCheckResponse(BaseModel):
     status: ConnectionStatus
     latency_ms: int | None = Field(default=None, ge=0, description="Null if no HTTP request was attempted.")
+
+
+class ProviderModel(BaseModel):
+    id: str = Field(min_length=1, max_length=MAX_MODEL_NAME_LENGTH)
+    name: str = Field(min_length=1, max_length=256)
+    context_length: int | None = Field(default=None, gt=0)
+
+
+class ProviderModelsResponse(ProviderCheckResponse):
+    models: list[ProviderModel] = Field(default_factory=list)
 
 
 class ProviderFilters(BaseModel):

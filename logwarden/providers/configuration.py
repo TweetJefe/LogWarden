@@ -13,6 +13,10 @@ class ProviderType(StrEnum):
 CompatibleOutputMode = Literal["native", "tool", "prompted"]
 
 
+def is_local_ollama_model(model_name: str) -> bool:
+    return not model_name.casefold().endswith((":cloud", "-cloud")) and "://" not in model_name
+
+
 def normalize_base_url(value: str, provider_type: ProviderType) -> str:
     if provider_type == ProviderType.OPENROUTER:
         raise ValueError("OpenRouter uses a fixed endpoint")

@@ -7,6 +7,7 @@ from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.ollama import OllamaProvider
 
 from logwarden.integrations.openai_compatible import CompatibleClient
+from logwarden.providers.configuration import is_local_ollama_model
 from logwarden.providers.contracts import PriceLimits, ProviderConfigurationError
 
 
@@ -21,7 +22,7 @@ class OllamaAdapter:
     def create_model(
         self, model_name: str, *, client: httpx.AsyncClient, price_limits: PriceLimits | None,
     ) -> OpenAIChatModel:
-        if model_name.casefold().endswith((":cloud", "-cloud")) or "://" in model_name:
+        if not is_local_ollama_model(model_name):
             raise ProviderConfigurationError("Choose a local Ollama model installed on the worker's Ollama server")
         key = self.api_key.get_secret_value() if self.api_key else "ollama"
         sdk = CompatibleClient(base_url=self.base_url, api_key=key, http_client=client, max_retries=0)

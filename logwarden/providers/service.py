@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from logwarden.auth.audit import audit
 from logwarden.providers.contracts import ProviderConfigurationError
+from logwarden.providers.discovery import discover_models
 from logwarden.providers.exceptions import InvalidProviderError, ProviderConflictError, ProviderNotFoundError
 from logwarden.providers.models import ProviderConfiguration
 from logwarden.providers.probe import check_connection
@@ -14,6 +15,7 @@ from logwarden.providers.schemas import (
     ProviderCheckResponse,
     ProviderCreate,
     ProviderFilters,
+    ProviderModelsResponse,
     ProviderResponse,
     ProviderSettings,
     ProviderUpdate,
@@ -66,11 +68,21 @@ class ProviderService:
         async with self.repository.session.begin():
             return ProviderResponse.model_validate(await self._get(provider_id))
 
-    async def test_connection(self, provider_id: UUID) -> ProviderCheckResponse:
+    async def _connection_settings(self, provider_id: UUID) -> tuple[ProviderSettings, SecretStr | None]:
         async with self.repository.session.begin():
             connection = await self._get(provider_id, include_secret=True)
             config = ProviderSettings.model_validate(connection)
             key = self.keys.resolve(connection, config) if config.is_enabled else None
+        return config, key
+
+    async def list_models(self, provider_id: UUID) -> ProviderModelsResponse:
+        config, key = await self._connection_settings(provider_id)
+        result = await discover_models(config, key)
+        audit("provider.models.listed", user_id=self.actor_id, provider_id=provider_id)
+        return result
+
+    async def test_connection(self, provider_id: UUID) -> ProviderCheckResponse:
+        config, key = await self._connection_settings(provider_id)
         result = await check_connection(config, key)
         audit("provider.tested", user_id=self.actor_id, provider_id=provider_id)
         return result

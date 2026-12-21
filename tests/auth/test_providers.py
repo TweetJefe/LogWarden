@@ -233,6 +233,52 @@ async def test_probe_skips_network_on_local_failures(api, provider_requests, mon
     assert not provider_requests
 
 
+@pytest.mark.parametrize("body, url, key", [
+    (CLOUD, "https://openrouter.ai/api/v1/models/user", KEY),
+    ({**GATEWAY, "base_url": "https://gateway.invalid/team/v1/"}, "https://gateway.invalid/team/v1/models", KEY),
+    ({"name": "Local", "provider_type": "ollama", "base_url": "http://gpu:11434"}, "http://gpu:11434/v1/models", None),
+])
+async def test_list_models_uses_selected_connection(api, monkeypatch, caplog, body, url, key):
+    calls = []
+
+    async def send(self, request):
+        calls.append(request)
+        return httpx.Response(200, json={"data": [{"id": "test/model", "metadata": KEY}]})
+
+    caplog.set_level(logging.INFO, logger="uvicorn.error.logwarden.auth")
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("other-key"))
+    await create(api, {**body, "name": "Default", "is_default": True, "api_key": "default-key"})
+    path = await create(api, {**body, "api_key": key})
+    before = (await api.get(path)).json()
+    response = await api.get(path + "/models")
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    result = response.json()
+    assert result["status"] == "ok" and result["latency_ms"] >= 0
+    assert result["models"] == [{"id": "test/model", "name": "test/model", "context_length": None}]
+    assert (await api.get(path)).json() == before
+    request, = calls
+    assert request.method == "GET" and str(request.url) == url and request.content == b""
+    assert request.headers.get_list("authorization") == ([f"Bearer {key}"] if key else [])
+    assert KEY not in response.text + caplog.text
+    assert "provider.models.listed" in caplog.text
+
+
+async def test_catalog_does_not_contact_provider_for_unusable_settings(api, provider_requests, monkeypatch):
+    assert (await api.get(f"{BASE}/{uuid4()}/models")).status_code == 404
+    path = await create(api, CLOUD)
+    missing = await api.get(path + "/models")
+    assert missing.json() == {"status": "missing_key", "latency_ms": None, "models": []}
+    assert (await api.patch(path, json={"api_key": KEY})).status_code == 200
+    monkeypatch.setattr(settings, "provider_encryption_key", None)
+    failed = await api.get(path + "/models")
+    assert failed.status_code == 503 and KEY not in failed.text
+    assert (await api.patch(path, json={"is_enabled": False})).status_code == 200
+    disabled = await api.get(path + "/models")
+    assert disabled.json() == {"status": "disabled", "latency_ms": None, "models": []}
+    assert not provider_requests
+
+
 async def test_openapi_response_excludes_credentials(client):
     schemas = (await client.get("/openapi.json")).json()["components"]["schemas"]
     fields = schemas["ProviderResponse"]["properties"]

@@ -9,6 +9,8 @@ if TYPE_CHECKING:
     import httpx
     from pydantic_ai.models import Model
 
+MAX_MODEL_NAME_LENGTH = 200
+
 ProviderName = Annotated[
     str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"),
 ]
@@ -25,7 +27,7 @@ class ModelRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True, hide_input_in_errors=True)
 
     provider: ProviderName
-    model_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    model_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MODEL_NAME_LENGTH)]
     max_tokens: int = Field(gt=0)
     price_limits: PriceLimits | None = None
 

@@ -9,6 +9,7 @@ from logwarden.providers.schemas import (
     ProviderCheckResponse,
     ProviderCreate,
     ProviderFilters,
+    ProviderModelsResponse,
     ProviderResponse,
     ProviderUpdate,
 )
@@ -35,6 +36,15 @@ async def list_providers(
 @router.get("/{provider_id}", responses=NOT_FOUND)
 async def get_provider(provider_id: UUID, service: ProviderServiceDependency) -> ProviderResponse:
     return await service.get(provider_id)
+
+
+@router.get(
+    "/{provider_id}/models",
+    responses=NOT_FOUND | KEY_UNAVAILABLE,
+    description="List models from this saved connection without generating text. Check status before using models.",
+)
+async def list_provider_models(provider_id: UUID, service: ProviderServiceDependency) -> ProviderModelsResponse:
+    return await service.list_models(provider_id)
 
 
 @router.post(
