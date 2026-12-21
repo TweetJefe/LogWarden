@@ -1,4 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -6,12 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from logwarden.notifications.enums import NotificationKind
 
 
+class BudgetDetails(BaseModel):
+    period: Literal["day", "month"]
+    starts_on: date
+    limit: Decimal
+    used: Decimal
+    requested: Decimal | None
+
+
 class NotificationResponse(BaseModel):
     id: UUID
     kind: NotificationKind
-    incident_id: UUID
+    incident_id: UUID | None
     investigation_id: UUID | None
-    service_name: str
+    service_name: str | None
+    budget: BudgetDetails | None = None
     error_code: int | None
     created_at: datetime
     read_at: datetime | None

@@ -4,6 +4,7 @@ from sqlalchemy import and_, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
 from logwarden.incidents.models import Incident
 from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.notifications.schemas import NotificationFilters
@@ -15,7 +16,14 @@ class NotificationRepository:
         self.session = session
 
     @staticmethod
-    def _visible(user: UserResponse, *columns):
+    def _visibility(user: UserResponse):
+        condition = Notification.created_at >= user.created_at
+        if Permission.AI_USAGE_READ not in ROLE_PERMISSIONS.get(user.role, ()):
+            condition = and_(condition, Notification.budget_period.is_(None))
+        return condition
+
+    @classmethod
+    def _visible(cls, user: UserResponse, *columns):
         return (
             select(*columns)
             .select_from(Notification)
@@ -23,7 +31,7 @@ class NotificationRepository:
                 NotificationRead.notification_id == Notification.id,
                 NotificationRead.user_id == user.id,
             ))
-            .where(Notification.created_at >= user.created_at)
+            .where(cls._visibility(user))
         )
 
     async def list_for(self, user: UserResponse, filters: NotificationFilters):
@@ -31,9 +39,10 @@ class NotificationRepository:
             self._visible(
                 user, Notification.id, Notification.kind, Notification.incident_id,
                 Notification.investigation_id, Notification.created_at, NotificationRead.read_at,
-                Incident.service_name, Incident.error_code,
+                Incident.service_name, Incident.error_code, Notification.budget_period, Notification.budget_start,
+                Notification.budget_limit, Notification.budget_used, Notification.budget_requested,
             )
-            .join(Incident, Incident.id == Notification.incident_id)
+            .outerjoin(Incident, Incident.id == Notification.incident_id)
             .order_by(Notification.created_at.desc(), Notification.id.desc())
             .limit(filters.limit)
             .offset(filters.offset)
@@ -49,7 +58,7 @@ class NotificationRepository:
     async def mark_read(self, user: UserResponse, ids: list[UUID]) -> None:
         visible = (
             select(Notification.id, literal(user.id))
-            .where(Notification.id.in_(ids), Notification.created_at >= user.created_at)
+            .where(Notification.id.in_(ids), self._visibility(user))
             .order_by(Notification.id)
             .with_for_update(read=True, key_share=True)
         )

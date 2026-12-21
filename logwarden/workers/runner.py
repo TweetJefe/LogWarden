@@ -34,7 +34,7 @@ from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
-from logwarden.workers.spend import apply_period_cost
+from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_budget
 
 logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
@@ -143,7 +143,7 @@ async def claim_next(
 async def save_cost(
     sessions: async_sessionmaker, claim: ClaimedRun, change: CostChange,
 ) -> date | None:
-    async with sessions.begin() as session:
+    async with sessions() as session:
         saved = await session.scalar(
             update(Investigation)
             .where(
@@ -156,9 +156,16 @@ async def save_cost(
         )
         if saved is None:
             raise ReportGenerationError("Срок выполнения задания истёк.")
-        if change.periods.enabled:
-            return await apply_period_cost(session, change)
-        return None
+        result = await apply_period_cost(session, change) if change.periods.enabled else None
+        if isinstance(result, BudgetRefusal):
+            await session.rollback()
+            async with session.begin():
+                await notify_budget(
+                    session, result.error.scope, result.start, result.limit, result.used, requested=result.requested,
+                )
+            raise result.error
+        await session.commit()
+        return result
 
 
 async def process_one(
@@ -168,6 +175,7 @@ async def process_one(
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
     max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
     max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
+    budget_warning_percent: int = 80,
     max_daily_cost: Decimal | None = None, max_monthly_cost: Decimal | None = None,
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
     max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
@@ -202,7 +210,9 @@ async def process_one(
                         analyze_root_cause, model_name=claim.model_name, api_key=openrouter_api_key,
                     )
                 cost_budget = None
-                periods = PeriodLimits(day=max_daily_cost, month=max_monthly_cost)
+                periods = PeriodLimits(
+                    day=max_daily_cost, month=max_monthly_cost, warning_percent=budget_warning_percent,
+                )
                 if claim.cost_limit is not None or periods.enabled:
                     cost_budget = CostBudget(
                         limit=claim.cost_limit, accounted=claim.accounted_cost,

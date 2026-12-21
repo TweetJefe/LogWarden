@@ -13,7 +13,7 @@ router = APIRouter(prefix="/notifications", tags=["notifications"], responses=AU
 Recipient = Annotated[UserResponse, Depends(require_permission(Permission.NOTIFICATION_READ))]
 
 
-@router.get("")
+@router.get("", response_model_exclude_unset=True)
 async def list_notifications(
     user: Recipient, filters: Annotated[NotificationFilters, Query()],
     service: NotificationServiceDependency, response: Response,

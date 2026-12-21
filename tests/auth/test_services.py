@@ -1,5 +1,6 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -25,6 +26,7 @@ from logwarden.reports.schemas import ReportDraft
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
 from logwarden.workers.runner import process_one
+from logwarden.workers.spend import notify_budget
 
 pytestmark = pytest.mark.anyio
 NOTICES = "/api/v1/notifications"
@@ -485,6 +487,35 @@ async def test_queue_failure_rolls_back_incident_and_cursor(api, worker_sessions
     assert (await api.get(NOTICES)).json() == []
     await poll_logs(worker_sessions, tmp_path)
     assert len((await api.get(INCIDENTS)).json()) == len((await api.get(RUNS)).json()) == 1
+
+
+@pytest.mark.parametrize("role", ["engineer", "viewer"])
+async def test_budget_notifications_are_private_to_admins(api, session, role):
+    credentials = {"username": "recipient", "password": "ExamplePassword123!"}
+    user = await create(api, "/api/v1/users", credentials)
+    if user["role"] != role:
+        changed = await api.patch(f"/api/v1/users/{user['id']}/role", json={"role": role})
+        assert changed.status_code == 200 and changed.json()["role"] == role
+    login = await api.post("/api/v1/auth/login", json=credentials)
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    async with session.begin():
+        await notify_budget(session, "day", date(2027, 1, 1), Decimal("1"), Decimal("0.82"))
+    item, = (await api.get(NOTICES)).json()
+    assert item["incident_id"] is item["investigation_id"] is item["service_name"] is None
+    assert item["kind"] == "budget.warning"
+    assert item["budget"] == {
+        "period": "day", "starts_on": "2027-01-01", "used": "0.82", "limit": "1", "requested": None,
+    }
+    count = NOTICES + "/unread-count"
+    assert (await api.get(count)).json() == {"count": 1}
+    assert (await api.get(count, headers=headers)).json() == {"count": 0}
+    assert (await api.get(NOTICES, headers=headers)).json() == []
+    ids = {"ids": [item["id"]]}
+    assert (await api.put(NOTICES + "/read", headers=headers, json=ids)).status_code == 204
+    async with session.begin():
+        assert await session.get(NotificationRead, (UUID(item["id"]), UUID(user["id"]))) is None
+    assert (await api.put(NOTICES + "/read", json=ids)).status_code == 204
+    assert (await api.get(count)).json() == {"count": 0}
 
 
 async def test_personal_notification_inbox(api, admin_headers):

@@ -3,11 +3,16 @@ from tkinter import ttk
 
 from logwarden.auth.permissions import Permission
 from logwarden.desktop.api import PAGE_SIZE, ApiError, SessionExpired
-from logwarden.desktop.widgets import local_time, table
+from logwarden.desktop.usage_view import show_usage
+from logwarden.desktop.widgets import local_time, table, text_panel
+from logwarden.investigations.usage import UsagePeriod
 from logwarden.notifications.enums import NotificationKind
 
 POLL_MS = 15_000
 LABELS = {
+    NotificationKind.BUDGET_WARNING: "Бюджет близок к лимиту",
+    NotificationKind.BUDGET_EXHAUSTED: "Бюджет исчерпан",
+    NotificationKind.BUDGET_BLOCKED: "Недостаточно бюджета",
     NotificationKind.INCIDENT_CREATED: "Новый инцидент",
     NotificationKind.INCIDENT_ACKNOWLEDGED: "Инцидент принят в работу",
     NotificationKind.INCIDENT_RESOLVED: "Инцидент закрыт",
@@ -15,6 +20,27 @@ LABELS = {
     NotificationKind.INVESTIGATION_COMPLETED: "Расследование завершено",
     NotificationKind.INVESTIGATION_FAILED: "Ошибка расследования",
 }
+
+
+def budget_scope(budget):
+    return "Суточный" if budget.period == "day" else "Месячный"
+
+
+def show_budget(ui, item, back):
+    budget = item.budget
+    ui.screen(LABELS[item.kind], back, section="Уведомления")
+    period = UsagePeriod.TODAY if budget.period == "day" else UsagePeriod.MONTH
+    label = "Расходы AI за сегодня" if period == UsagePeriod.TODAY else "Расходы AI за текущий месяц"
+    ui.button(label, partial(ui.refresh_view, partial(show_usage, ui, period)), primary=True)
+    text = text_panel(ui.content, ui.family)
+    start = budget.starts_on.strftime("%d.%m.%Y" if budget.period == "day" else "%m.%Y")
+    text.insert("end", f"{budget_scope(budget)} бюджет OpenRouter · {start} UTC\n", "heading")
+    text.insert("end", f"На момент события занято {budget.used:f} из {budget.limit:f} кред. с учётом резервов.\n")
+    if budget.requested is not None:
+        text.insert("end", f"Для запроса требовалось {budget.requested:f} кред. Запрос не отправлен.\n")
+    text.insert("end", "После ответа модели резерв может уменьшиться. В расходах AI видны подтверждённые суммы.\n")
+    text.insert("end", f"Время уведомления · {local_time(item.created_at)}")
+    text.configure(state="disabled")
 
 
 class NotificationCenter:
@@ -92,11 +118,12 @@ class NotificationCenter:
 
                 ui.button("Прочитать страницу", mark_page, bar)
             rows = [
-                ("Новое" if item.read_at is None else "", LABELS[item.kind], item.service_name,
+                ("Новое" if item.read_at is None else "", LABELS[item.kind],
+                 budget_scope(item.budget) if item.budget else item.service_name,
                  item.error_code or "—", local_time(item.created_at))
                 for item in page
             ]
-            columns = [("Статус", 78), ("Событие", 245), ("Сервис", 155), ("HTTP", 65), ("Время", 145)]
+            columns = [("Статус", 78), ("Событие", 245), ("Сервис / бюджет", 155), ("HTTP", 65), ("Время", 145)]
             action = table(ui.content, columns, rows, lambda n: self.open(page[n], reload))
             ui.pager(items, offset, partial(self.show, unread_only=unread_only), action)
 
@@ -109,14 +136,25 @@ class NotificationCenter:
         show_run = item.investigation_id is not None and api.allows(Permission.INVESTIGATION_READ)
 
         def load():
-            target = api.detail(item.investigation_id) if show_run else api.incident(item.incident_id)
+            if item.budget:
+                api.refresh_profile()
+                if not api.allows(Permission.AI_USAGE_READ):
+                    return None
+                target = item
+            else:
+                target = api.detail(item.investigation_id) if show_run else api.incident(item.incident_id)
             if item.read_at is None:
                 api.mark_read([item.id])
             return target
 
         def loaded(target):
             self.refresh_count()
-            if show_run:
+            if item.budget:
+                ui.show_profile(api.profile)
+                if target is None:
+                    return back()
+                show_budget(ui, item, back)
+            elif show_run:
                 ui.run(target.id, back, target)
             else:
                 ui.incident(target, parent=back)

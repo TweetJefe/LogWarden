@@ -41,6 +41,7 @@ def process_next_investigation() -> None:
             max_concurrent=settings.openrouter_max_concurrent_investigations,
             max_auto_per_hour=settings.openrouter_max_auto_investigations_per_hour,
             max_cost=settings.openrouter_max_cost_per_run,
+            budget_warning_percent=settings.openrouter_budget_warning_percent,
             max_daily_cost=settings.openrouter_max_cost_per_day,
             max_monthly_cost=settings.openrouter_max_cost_per_month,
             prompt_price=settings.openrouter_max_prompt_price_per_million,

@@ -10,6 +10,7 @@ from logwarden.investigations.exceptions import CostLimitExceeded, ReportGenerat
 class PeriodLimits:
     day: Decimal | None = None
     month: Decimal | None = None
+    warning_percent: int = 80
 
     @property
     def enabled(self) -> bool:

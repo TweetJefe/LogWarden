@@ -5,7 +5,10 @@ from functools import partial
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select, update
+
+from logwarden.core.config import Settings
 
 from logwarden.desktop.app import format_agent_metrics
 from logwarden.incidents.models import Incident
@@ -17,6 +20,8 @@ from logwarden.investigations.exceptions import (
 )
 from logwarden.investigations.metrics import AnalysisMetrics, AnalysisTrace
 from logwarden.investigations.models import Investigation, OpenRouterSpend
+from logwarden.notifications.enums import NotificationKind as Kind
+from logwarden.notifications.models import Notification
 from logwarden.workers import spend
 from logwarden.workers.runner import claim_next, save_cost
 from tests.agents.budget import configure_provider, investigate
@@ -48,6 +53,72 @@ async def totals(sessions):
     async with sessions() as session:
         rows = await session.scalars(select(OpenRouterSpend))
         return {(row.period, row.starts_on): row.accounted_cost for row in rows}
+
+
+async def alerts(sessions):
+    async with sessions() as session:
+        return list(await session.scalars(select(Notification).order_by(Notification.created_at, Notification.id)))
+
+
+def test_warning_threshold_settings(monkeypatch):
+    key = "OPENROUTER_BUDGET_WARNING_PERCENT"
+    monkeypatch.delenv(key, raising=False)
+    assert Settings(_env_file=None, database_url="test").openrouter_budget_warning_percent == 80
+    monkeypatch.setenv(key, "65")
+    assert Settings(_env_file=None, database_url="test").openrouter_budget_warning_percent == 65
+    for invalid in ("0", "100"):
+        monkeypatch.setenv(key, invalid)
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, database_url="test")
+
+
+async def test_workers_share_warning_and_exhaustion_per_period(sessions):
+    limits = PeriodLimits(day=Decimal("1"), month=Decimal("1"), warning_percent=60)
+    workers = [budget(sessions, await new_claim(sessions), limits) for _ in range(2)]
+    await workers[0].reserve(Decimal("0.59"), retry=False)
+    assert not await alerts(sessions)
+    async with asyncio.timeout(10):
+        await asyncio.gather(*(worker.reserve(Decimal("0.01"), retry=False) for worker in workers))
+    notices = await alerts(sessions)
+    assert {row.budget_period for row in notices} == {"day", "month"}
+    assert len(notices) == 2 and all(row.kind == Kind.BUDGET_WARNING for row in notices)
+    assert all(row.budget_used == Decimal("0.60") and row.budget_limit == 1 for row in notices)
+    day = await workers[0].reserve(Decimal("0.39"), retry=False)
+    with pytest.raises(MonthlyCostLimitExceeded):
+        await workers[1].reserve(Decimal("0.01"), retry=False)
+    await workers[0].settle(Decimal("0.39"), Decimal("0.41"), day)
+    notices = await alerts(sessions)
+    assert len(notices) == 4
+    assert {row.budget_period for row in notices if row.kind == Kind.BUDGET_EXHAUSTED} == {"day", "month"}
+
+
+async def test_rejected_day_reservation_rolls_back_month_warning_and_notifies_once(sessions):
+    limits = PeriodLimits(day=Decimal("0.5"), month=Decimal("1"))
+    worker = budget(sessions, await new_claim(sessions), limits)
+    for _ in range(2):
+        with pytest.raises(DailyCostLimitExceeded):
+            await worker.reserve(Decimal("0.9"), retry=False)
+    assert worker.accounted == 0 and not await totals(sessions)
+    blocked, = await alerts(sessions)
+    assert blocked.kind == Kind.BUDGET_BLOCKED and blocked.budget_period == "day"
+    assert blocked.budget_requested == Decimal("0.9") and blocked.budget_used == 0
+    day = await worker.reserve(Decimal("0.1"), retry=False)
+    await worker.settle(Decimal("0.1"), Decimal("0.52"), day)
+    _, exhausted = await alerts(sessions)
+    assert exhausted.kind == Kind.BUDGET_EXHAUSTED and exhausted.budget_used == Decimal("0.52")
+
+
+async def test_alerts_reset_by_utc_period_and_refunds_do_not_repeat(sessions, monkeypatch):
+    clock = AsyncMock(return_value=date(2026, 12, 31))
+    monkeypatch.setattr(spend, "utc_day", clock)
+    worker = budget(sessions, await new_claim(sessions), PeriodLimits(day=Decimal("1")))
+    day = await worker.reserve(Decimal("1"), retry=False)
+    clock.return_value = date(2027, 1, 1)
+    await worker.settle(Decimal("1"), Decimal("0.85"), day)
+    await worker.reserve(Decimal("0.8"), retry=False)
+    first, second = await alerts(sessions)
+    assert first.kind == Kind.BUDGET_EXHAUSTED and first.budget_start == day
+    assert second.kind == Kind.BUDGET_WARNING and second.budget_start == clock.return_value
 
 
 @pytest.mark.parametrize("scope, error", [("day", DailyCostLimitExceeded), ("month", MonthlyCostLimitExceeded)])
@@ -104,6 +175,8 @@ async def test_zero_limit_rejects_log_before_network(sessions, monkeypatch):
     with pytest.raises(DailyCostLimitExceeded):
         await investigate(trace)
     assert not calls and not await totals(sessions)
+    item, = await alerts(sessions)
+    assert item.kind == Kind.BUDGET_EXHAUSTED and item.budget_limit == 0
     assert trace.snapshot().steps[0].blocked_cost_scope == "day"
 
 

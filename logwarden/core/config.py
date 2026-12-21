@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     openrouter_max_concurrent_investigations: int = Field(default=DEFAULT_CONCURRENT_INVESTIGATIONS, ge=0)
     openrouter_max_auto_investigations_per_hour: int = Field(default=DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, ge=0)
     openrouter_max_cost_per_run: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    openrouter_budget_warning_percent: int = Field(default=80, ge=1, le=99)
     openrouter_max_cost_per_day: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     openrouter_max_cost_per_month: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     openrouter_max_prompt_price_per_million: int = Field(default=1, ge=1)

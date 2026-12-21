@@ -202,6 +202,40 @@ def window(client, monkeypatch, desktop_root):
         ui.close()
 
 
+def test_admin_opens_budget_notification_and_usage(window, client):
+    ui, controls, click = window
+    api, calls, _ = client
+    previous = api.transport
+    event = {
+        "id": str(uuid4()), "kind": "budget.blocked", "incident_id": None, "investigation_id": None,
+        "service_name": None, "error_code": None, "created_at": NOW, "read_at": None,
+        "budget": {"period": "day", "starts_on": "2026-01-02", "limit": "1", "used": "0.91", "requested": "0.15"},
+    }
+
+    def serve(request):
+        path = request.url.path.removeprefix("/prefix/api/v1/")
+        if path == "notifications/unread-count":
+            return httpx.Response(200, json={"count": int(event["read_at"] is None)})
+        if path == "notifications":
+            return httpx.Response(200, json=[event])
+        if path == "notifications/read":
+            assert json.loads(request.content)["ids"] == [event["id"]]
+            event["read_at"] = NOW
+            return httpx.Response(204)
+        return previous.handle_request(request)
+
+    api.transport = httpx.MockTransport(serve)
+    ui.notifications.show()
+    click()
+    assert controls(ttk.Treeview)[0].item("0", "values")[1:3] == ("Недостаточно бюджета", "Суточный")
+    click("Открыть")
+    assert event["read_at"] == NOW
+    text = controls(tk.Text)[0].get("1.0", "end")
+    assert "0.91 из 1" in text and "0.15" in text and "02.01.2026 UTC" in text
+    click("Расходы AI за сегодня")
+    assert any(path == "investigations/usage" and params == {"period": "today"} for _, path, _, params in calls)
+
+
 def test_admin_usage_periods_and_breakdowns(window, client):
     ui, controls, click = window
     _, calls, _ = client

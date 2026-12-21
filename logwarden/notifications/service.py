@@ -1,5 +1,5 @@
 from logwarden.notifications.repository import NotificationRepository
-from logwarden.notifications.schemas import MarkRead, NotificationFilters, NotificationResponse, UnreadCount
+from logwarden.notifications.schemas import BudgetDetails, MarkRead, NotificationFilters, NotificationResponse, UnreadCount
 from logwarden.users.schemas import UserResponse
 
 
@@ -10,7 +10,16 @@ class NotificationService:
     async def list_for(self, user: UserResponse, filters: NotificationFilters) -> list[NotificationResponse]:
         async with self.repository.session.begin():
             rows = await self.repository.list_for(user, filters)
-            return [NotificationResponse.model_validate(row) for row in rows]
+            items = []
+            for row in rows:
+                item = NotificationResponse.model_validate(row)
+                if row["budget_period"] is not None:
+                    item.budget = BudgetDetails(
+                        period=row["budget_period"], starts_on=row["budget_start"], limit=row["budget_limit"],
+                        used=row["budget_used"], requested=row["budget_requested"],
+                    )
+                items.append(item)
+            return items
 
     async def unread_count(self, user: UserResponse) -> UnreadCount:
         async with self.repository.session.begin():
