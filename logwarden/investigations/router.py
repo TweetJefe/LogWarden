@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
 from logwarden.auth.permissions import Permission
+from logwarden.auth.router import AUTH_HEADERS
 from logwarden.investigations.dependencies import InvestigationServiceDependency
 from logwarden.investigations.investigation_status import InvestigationSource
 from logwarden.investigations.schemas import (
@@ -13,6 +14,7 @@ from logwarden.investigations.schemas import (
     InvestigationResponse,
     InvestigationUpdate,
 )
+from logwarden.investigations.usage import UsagePeriod, UsageSummary
 from logwarden.reports.export import ReportFormat, render_report
 from logwarden.reports.models import Report
 
@@ -41,6 +43,18 @@ async def get_investigations(
     source: InvestigationSource | None = None,
 ) -> list[InvestigationResponse]:
     return await service.get_investigations(limit, offset, incident_id, source)
+
+
+@router.get(
+    "/usage", response_model=UsageSummary,
+    dependencies=[Depends(require_permission(Permission.AI_USAGE_READ))],
+    description="OpenRouter usage by finish time in UTC. Includes failed runs and only reported costs and tokens.",
+)
+async def get_usage(
+    service: InvestigationServiceDependency, response: Response, period: UsagePeriod = UsagePeriod.MONTH,
+) -> UsageSummary:
+    response.headers.update(AUTH_HEADERS)
+    return await service.usage(period)
 
 
 @router.post(

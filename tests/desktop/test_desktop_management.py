@@ -55,6 +55,20 @@ def client():
             return httpx.Response(200, json=[])
         if path == "users":
             return httpx.Response(200, json=[member]) if request.method == "GET" else httpx.Response(201, json=member)
+        if path == "investigations/usage":
+            period = request.url.params["period"]
+            count = 0 if period == "today" else 1
+            totals = {
+                "investigations": count, "automatic": count, "failed": 0, "missing_metrics": 0,
+                "http_attempts": 2 * count, "priced_attempts": count, "steps_without_tokens": 0,
+                "reported_credits": "0.001" if count else None,
+                "input_tokens": 1000 if count else None, "output_tokens": 60 if count else None,
+            }
+            return httpx.Response(200, json={
+                "start": "2026-01-01T00:00:00Z", "end": NOW, "period": period, "totals": totals,
+                "by_model": [{**totals, "model_name": "vendor/main"}] if count else [],
+                "by_agent": [{**totals, "stage": "log"}] if count else [],
+            })
         if path == "audit-logs":
             return httpx.Response(200, json=[EVENT])
         if path.endswith("/password"):
@@ -188,6 +202,25 @@ def window(client, monkeypatch, desktop_root):
         ui.close()
 
 
+def test_admin_usage_periods_and_breakdowns(window, client):
+    ui, controls, click = window
+    _, calls, _ = client
+    click("Расходы AI")
+    assert calls[-1][1:] == ("investigations/usage", {}, {"period": "month"})
+    models, agents = controls(ttk.Treeview)
+    assert models.item("0", "values") == ("vendor/main", "1", "2", "1 000", "60", "0,001")
+    assert agents.item("0", "values")[0] == "Логи"
+    assert any("1 из 2" in label.cget("text") for label in controls(ttk.Label))
+    click("Сегодня")
+    assert calls[-1][3] == {"period": "today"}
+    assert not controls(ttk.Treeview)
+    assert any("расследований с OpenRouter нет" in label.cget("text") for label in controls(ttk.Label))
+    click("7 дней")
+    click("Обновить")
+    assert calls[-1][3] == {"period": "7d"}
+    assert len(controls(ttk.Treeview)) == 2
+
+
 def test_team_actions_and_filtered_history(window, client):
     ui, controls, click = window
     _, calls, _ = client
@@ -227,7 +260,7 @@ def test_viewer_navigation_and_current_session(window, client):
     owner["role"] = "viewer"
     click("Команда")
     links = {button.cget("text") for button in controls()}
-    assert {"Команда", "Журнал действий"}.isdisjoint(links)
+    assert {"Команда", "Журнал действий", "Расходы AI"}.isdisjoint(links)
     click("Мой профиль")
     click("Мои сессии")
     tree = controls(ttk.Treeview)[0]

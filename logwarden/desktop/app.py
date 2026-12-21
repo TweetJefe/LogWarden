@@ -13,6 +13,7 @@ from logwarden.desktop.api import PAGE_SIZE, AccessDenied, ApiError, DesktopApi,
 from logwarden.desktop.management import Management
 from logwarden.desktop.monitoring import Monitoring
 from logwarden.desktop.notifications import NotificationCenter
+from logwarden.desktop.usage_view import show_usage
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.evidence.api import group_api_errors
 from logwarden.incidents.schemas import IncidentCreate
@@ -149,6 +150,8 @@ class Desktop:
             pages.append(("Команда", self.management.team))
         if self.api.allows(Permission.AUDIT_READ):
             pages.append(("Журнал действий", self.management.audit))
+        if self.api.allows(Permission.AI_USAGE_READ):
+            pages.append(("Расходы AI", partial(show_usage, self)))
         pages.append(("Мой профиль", self.management.profile))
         for label, open_page in pages:
             style = "Selected.Nav.TButton" if label == section else "Nav.TButton"

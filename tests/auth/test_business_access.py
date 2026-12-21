@@ -69,6 +69,7 @@ ROUTES = [
     ("POST", "/incidents", Permission.INCIDENT_CREATE, INCIDENT, 201),
     ("PATCH", "/incidents/{incident_id}", Permission.INCIDENT_UPDATE, {"description": "Changed"}, 200),
     ("GET", "/investigations", Permission.INVESTIGATION_LIST, None, 200),
+    ("GET", "/investigations/usage", Permission.AI_USAGE_READ, None, 200),
     ("GET", "/investigations/{investigation_id}", Permission.INVESTIGATION_READ, None, 200),
     ("GET", "/investigations/{investigation_id}/report", Permission.INVESTIGATION_READ, None, 404),
     ("POST", "/investigations", Permission.INVESTIGATION_CREATE, {**MODEL, "incident_id": str(INCIDENT_ID)}, 201),
@@ -171,6 +172,20 @@ async def test_business_permissions(
             assert response.json() == {"detail": "Insufficient permissions"}
             assert response.headers["cache-control"] == "no-store"
             assert "www-authenticate" not in response.headers
+
+
+async def test_usage_empty_period_and_cache_policy(client, pair, user, business_data, session):
+    headers = {"Authorization": f"Bearer {pair['access_token']}"}
+    async with session.begin():
+        await session.execute(update(User).where(User.id == user.id).values(role=UserRole.ADMIN))
+    path = "/api/v1/investigations/usage"
+    response = await client.get(path, headers=headers)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    summary = response.json()
+    assert summary["period"] == "month"
+    assert summary["totals"]["investigations"] == 0
+    assert summary["by_model"] == summary["by_agent"] == []
+    assert (await client.get(path, params={"period": "invalid"}, headers=headers)).status_code == 422
 
 
 async def test_business_access_changes_with_role_and_logout(

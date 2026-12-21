@@ -12,6 +12,7 @@ from logwarden.detection.schemas import DetectionGroupResponse, DetectionRespons
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
+from logwarden.investigations.usage import UsagePeriod, UsageSummary
 from logwarden.notifications.schemas import MarkRead, NotificationResponse, UnreadCount
 from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
 from logwarden.users.enums import UserRole
@@ -281,6 +282,9 @@ class DesktopApi:
             self._authorized("DELETE", self._session_path(user_id), None)
             if user_id is None or user_id == self.profile.id:
                 self._clear()
+
+    def ai_usage(self, period: UsagePeriod = UsagePeriod.MONTH) -> UsageSummary:
+        return self.request("GET", "investigations/usage", UsageSummary, params={"period": period.value})
 
     def audit_events(self, filters: AuditFilters) -> list[AuditEventResponse]:
         params = filters.model_dump(mode="json", exclude_none=True)

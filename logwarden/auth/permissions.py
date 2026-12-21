@@ -27,6 +27,7 @@ class Permission(StrEnum):
     USER_RESET_PASSWORD = "user:reset_password"
     USER_SESSION_READ = "user:session_read"
     USER_SESSION_REVOKE = "user:session_revoke"
+    AI_USAGE_READ = "ai_usage:read"
     AUDIT_READ = "audit:read"
     SERVICE_READ = "service:read"
     SERVICE_MANAGE = "service:manage"
@@ -61,6 +62,7 @@ _ADMIN = _ENGINEER | {
     Permission.USER_RESET_PASSWORD,
     Permission.USER_SESSION_READ,
     Permission.USER_SESSION_REVOKE,
+    Permission.AI_USAGE_READ,
     Permission.AUDIT_READ,
     Permission.SERVICE_MANAGE,
 }

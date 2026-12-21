@@ -7,6 +7,7 @@ import pytest
 
 from logwarden.desktop.api import DesktopApi
 from logwarden.detection.schemas import RuleCreate
+from logwarden.investigations.usage import UsagePeriod
 from logwarden.notifications.enums import NotificationKind
 from logwarden.services.schemas import ServiceCreate
 from tests.e2e.runtime import INVALID_CITATION_MODEL, REPORT_MODEL
@@ -131,6 +132,14 @@ def test_from_log_to_report_and_inbox(stack, completed):
         assert all(req["provider"]["max_price"] == {"prompt": 2, "completion": 6, "request": 0} for req in requests)
         assert metrics.run_timeout_seconds == 90 and not any(step.deadline_exceeded for step in metrics.steps)
         assert metrics.cost.credits == Decimal("0.001") and metrics.cost.attempts == 4
+        usage = client.ai_usage(UsagePeriod.WEEK)
+        model, = [row for row in usage.by_model if row.model_name == run.model_name]
+        assert model.investigations == model.automatic == 1 and model.failed == 0
+        assert model.reported_credits == metrics.cost.credits
+        assert model.input_tokens == 1000 and model.output_tokens == 60
+        assert model.http_attempts == model.priced_attempts == 4
+        assert {row.stage for row in usage.by_agent} == {"log", "api", "git", "investigator"}
+        assert "database timeout" not in usage.model_dump_json()
         assert [step.cost.credits if step.cost else None for step in metrics.steps] == [
             Decimal("0.0001"), Decimal("0.0002"), Decimal("0.0003"), Decimal("0.0004"), None,
         ]

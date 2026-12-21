@@ -17,6 +17,7 @@ from logwarden.investigations.schemas import (
     InvestigationResponse,
     InvestigationUpdate,
 )
+from logwarden.investigations.usage import UsagePeriod, UsageSummary
 from logwarden.reports.models import Report
 
 
@@ -60,6 +61,15 @@ class InvestigationService:
         if report is None:
             raise ReportNotFoundError(investigation_id)
         return report
+
+    async def usage(self, period: UsagePeriod) -> UsageSummary:
+        end = datetime.now(timezone.utc)
+        start = period.start(end)
+        async with self.repository.session.begin():
+            totals, models, agents = await self.repository.usage(start, end)
+        return UsageSummary(
+            period=period, start=start, end=end, totals=totals, by_model=models, by_agent=agents,
+        )
 
     async def get_investigations(
         self, limit: int, offset: int, incident_id: UUID | None = None,
