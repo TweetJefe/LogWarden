@@ -3,7 +3,7 @@ x-api-build: &api-build
   target: api
 
 x-database: &database
-  DATABASE_URL: postgresql+psycopg://logwarden:logwarden@postgres:5432/logwarden
+  DATABASE_URL: postgresql+psycopg://logwarden:${LOGWARDEN_POSTGRES_PASSWORD:-logwarden}@postgres:5432/logwarden
 
 x-log-environment: &log-environment
   <<: *database
@@ -51,7 +51,7 @@ services:
     environment:
       POSTGRES_DB: logwarden
       POSTGRES_USER: logwarden
-      POSTGRES_PASSWORD: logwarden
+      POSTGRES_PASSWORD: ${LOGWARDEN_POSTGRES_PASSWORD:-logwarden}
     ports:
       - "127.0.0.1:${LOGWARDEN_POSTGRES_PORT:-15432}:5432"
     volumes:

@@ -5,6 +5,7 @@ from logwarden.deployment.diagnostics import ServerDiagnostics
 from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import (
+    ConfigurationStatus,
     DeploymentState,
     DeploymentStatus,
     DeploymentStep,
@@ -42,8 +43,11 @@ def test_installation_requires_confirmation_and_verification(pending):
         plan=state.plan, client_version="28.0.0", engine_version="28.0.0", compose_version="2.20.0", use_sudo=False,
     )
     state = state.complete_docker(runtime)
+    with pytest.raises(InvalidDeploymentTransition):
+        state.complete_step(DeploymentStep.CONFIGURE)
+    state = state.complete_configuration(ConfigurationStatus.CREATED)
     for step in (
-        DeploymentStep.CONFIGURE, DeploymentStep.UPLOAD,
+        DeploymentStep.UPLOAD,
         DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY,
     ):
         assert state.status == DeploymentStatus.RUNNING and state.step == step

@@ -12,6 +12,7 @@ from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import (
+    ConfigurationStatus,
     DeploymentState,
     DeploymentStatus,
     DeploymentStep,
@@ -91,7 +92,7 @@ async def test_ready_docker_is_reused_and_preserved():
     assert ready.docker.engine_version == "29.5.3" and ready.docker.compose_version == "v2.29.2"
     assert ready.docker.command == DOCKER
     assert ready.id == state.id and ready.diagnostics == state.diagnostics
-    assert ready.complete_step(DeploymentStep.CONFIGURE).docker == ready.docker
+    assert ready.complete_configuration(ConfigurationStatus.REUSED).docker == ready.docker
     assert DeploymentState.model_validate_json(ready.model_dump_json()) == ready
     assert not remote.installs and all(cmd[0] != "/usr/bin/sudo" for cmd in remote.commands)
     confirm.assert_not_awaited()

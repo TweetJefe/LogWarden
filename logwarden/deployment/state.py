@@ -29,6 +29,11 @@ class DeploymentStep(StrEnum):
     VERIFY = "verify"
 
 
+class ConfigurationStatus(StrEnum):
+    CREATED = "created"
+    REUSED = "reused"
+
+
 class FailureCode(StrEnum):
     CONNECTION = "connection"
     HOST_KEY = "host_key"
@@ -45,6 +50,7 @@ class FailureCode(StrEnum):
     DOCKER_UNAVAILABLE = "docker_unavailable"
     DOCKER_INCOMPATIBLE = "docker_incompatible"
     DOCKER_INSTALL_FAILED = "docker_install_failed"
+    CONFIGURATION_CONFLICT = "configuration_conflict"
 
 
 class InvalidDeploymentTransition(ValueError):
@@ -65,6 +71,7 @@ class DeploymentState(BaseModel):
     failure: FailureCode | None = None
     diagnostics: ServerDiagnostics | None = None
     docker: DockerRuntime | None = None
+    configuration: ConfigurationStatus | None = None
 
     @model_validator(mode="after")
     def check_state(self) -> Self:
@@ -89,6 +96,8 @@ class DeploymentState(BaseModel):
                 raise ValueError("A verified Docker runtime for this plan is required")
         elif self.docker is not None:
             raise ValueError("Unexpected Docker runtime before configuration")
+        if (self.step in INSTALLATION_STEPS[2:]) != (self.configuration is not None):
+            raise ValueError("A prepared configuration is required from the upload step onwards")
         if self.status == DeploymentStatus.SUCCEEDED and self.step != DeploymentStep.VERIFY:
             raise ValueError("Deployment must pass verification")
         return self
@@ -98,7 +107,7 @@ class DeploymentState(BaseModel):
     ) -> Self:
         return type(self)(
             id=self.id, plan=self.plan, status=status, step=step, failure=failure,
-            diagnostics=self.diagnostics, docker=self.docker,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration,
         )
 
     def _require(self, *allowed: DeploymentStatus) -> None:
@@ -117,6 +126,8 @@ class DeploymentState(BaseModel):
             raise InvalidDeploymentTransition("Use complete_diagnostics with a server report")
         if step == DeploymentStep.PREPARE_DOCKER:
             raise InvalidDeploymentTransition("Use complete_docker with a verified runtime")
+        if step == DeploymentStep.CONFIGURE:
+            raise InvalidDeploymentTransition("Use complete_configuration with a configuration status")
         if step == DeploymentStep.VERIFY:
             return self._transition(DeploymentStatus.SUCCEEDED, step)
         return self._transition(DeploymentStatus.RUNNING, STEPS[STEPS.index(step) + 1])
@@ -150,6 +161,15 @@ class DeploymentState(BaseModel):
         return type(self)(
             id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.CONFIGURE,
             diagnostics=self.diagnostics, docker=runtime,
+        )
+
+    def complete_configuration(self, result: ConfigurationStatus) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.CONFIGURE:
+            raise InvalidDeploymentTransition("Configuration requires a verified Docker runtime")
+        return type(self)(
+            id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.UPLOAD,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=result,
         )
 
     def fail(self, code: FailureCode) -> Self:
