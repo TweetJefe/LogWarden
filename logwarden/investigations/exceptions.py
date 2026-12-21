@@ -23,6 +23,12 @@ class ReportGenerationError(Exception):
     pass
 
 
+class ProviderUnavailableError(ReportGenerationError):
+    def __init__(self, message: str, reason: str):
+        self.reason = reason
+        super().__init__(message)
+
+
 class RunLimitExceeded(ReportGenerationError):
     quota_limited = False
 

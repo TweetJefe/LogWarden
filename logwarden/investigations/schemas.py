@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from logwarden.evidence.items import ApiEvidence
 from logwarden.evidence.schemas import GitSnapshot
@@ -16,11 +16,21 @@ from logwarden.reports.schemas import ReportResponse
 AgentProfileIds = dict[Literal["log", "git", "api", "investigator"], UUID]
 
 
+def unique_profiles(ids: list[UUID]) -> list[UUID]:
+    if len(set(ids)) != len(ids):
+        raise ValueError("Fallback profiles must be distinct")
+    return ids
+
+
+FallbackProfileIds = Annotated[list[UUID], Field(max_length=3), AfterValidator(unique_profiles)]
+
+
 class InvestigationCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     incident_id: UUID
     agent_profile_ids: AgentProfileIds = Field(default_factory=dict)
+    fallback_profile_ids: FallbackProfileIds = Field(default_factory=list)
     model_profile_id: UUID | None = None
     model_provider: str | None = Field(default=None, min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
@@ -41,6 +51,9 @@ class InvestigationUpdate(BaseModel):
     model_provider: str | None = Field(default=None, min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
     model_profile_id: UUID | None = None
+    fallback_profile_ids: FallbackProfileIds | None = Field(
+        default=None, description="Ordered fallback profiles for all agents. An empty list disables fallback.",
+    )
     agent_profile_ids: AgentProfileIds | None = Field(
         default=None, description="Replace all per-agent assignments. An empty object clears all overrides.",
     )
@@ -69,6 +82,7 @@ class InvestigationResponse(BaseModel):
     finished_at: datetime | None
     model_profile_id: UUID | None = None
     agent_profile_ids: AgentProfileIds = Field(default_factory=dict)
+    fallback_profile_ids: FallbackProfileIds = Field(default_factory=list)
     model_provider: str
     model_name: str
     error_message: str | None

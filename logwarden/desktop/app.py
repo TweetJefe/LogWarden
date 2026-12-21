@@ -93,6 +93,11 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
         lines.append(f"{prefix}Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
     for step in metrics.steps:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        if step.fallback_index:
+            reason = {"network": "ошибка сети", "timeout": "таймаут"}.get(step.fallback_trigger)
+            if reason is None:
+                reason = (step.fallback_trigger or "").replace("http_", "HTTP ")
+            parts.append(f"Резервная модель №{step.fallback_index} · {reason}")
         if step.model_provider and step.model_name:
             kind = provider_of(step)
             parts.append(f"{MODEL_PROVIDERS.get(kind, kind)} · {step.model_name}")

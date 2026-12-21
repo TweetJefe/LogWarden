@@ -403,3 +403,111 @@ async def test_default_connection_cost_limit_alone_triggers_local_analysis(api, 
     step = result["agent_metrics"]["steps"][0]
     assert step["provider_id"] == cloud["id"] and step["blocked_cost_scope"] == "provider"
     assert step["http_attempts"] == 0
+
+
+async def test_manage_fallbacks_before_queue(api, profiled_run):
+    payload, _, _ = profiled_run
+    provider = await create(api, PROVIDERS, {"name": "Cloud", "provider_type": "openrouter"})
+    backup = await new_profile(api, provider, "vendor/backup", 200)
+    for ids, status in (
+        ([backup, backup], 422), ([str(uuid4()) for _ in range(4)], 422), (None, 422),
+        ([payload["model_profile_id"]], 409), ([str(uuid4())], 404),
+    ):
+        assert (await api.post(RUNS, json={**payload, "fallback_profile_ids": ids})).status_code == status
+    run = await create(api, RUNS, payload)
+    assert run["fallback_profile_ids"] == []
+    url = f"{RUNS}/{run['id']}"
+    settings_patch = {"fallback_profile_ids": [backup]}
+    assert (await api.patch(url, json=settings_patch)).json()["fallback_profile_ids"] == [backup]
+    assert (await api.patch(url, json={"agent_profile_ids": {"git": backup}})).status_code == 409
+    assert (await api.patch(url, json={"model_provider": "local", "model_name": "log-errors"})).status_code == 409
+    assert (await api.patch(url, json={"fallback_profile_ids": None})).status_code == 422
+    assert (await api.patch(f"{PROFILES}/{backup}", json={"is_enabled": False})).status_code == 200
+    assert (await api.post(url + "/start")).status_code == 409
+    cleared = await api.patch(url, json={"fallback_profile_ids": []})
+    assert cleared.json()["fallback_profile_ids"] == []
+    assert (await api.post(url + "/start")).status_code == 202
+    assert (await api.patch(url, json=settings_patch)).status_code == 409
+
+
+async def test_ordered_fallbacks_use_snapshots_budgets_and_separate_usage(api, profiled_run, worker_sessions, monkeypatch):
+    payload, _, _ = profiled_run
+    gpu = await create(api, PROVIDERS, {
+        "name": "GPU", "provider_type": "ollama", "base_url": "http://gpu:11434",
+    })
+    cloud = await create(api, PROVIDERS, {
+        "name": "Cloud", "provider_type": "openrouter", "api_key": "test-key",
+        "max_output_tokens_per_run": 123, "max_cost_per_run": "1",
+    })
+    ids = [await new_profile(api, gpu, "qwen", 200), await new_profile(api, cloud, "vendor/cloud", 500)]
+    run = await create(api, RUNS, {**payload, "fallback_profile_ids": ids})
+    assert run["fallback_profile_ids"] == ids
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    assert (await api.patch(f"{PROFILES}/{ids[1]}", json={"model_name": "changed"})).status_code == 200
+    calls = []
+
+    async def send(self, request):
+        body = json.loads(request.content)
+        calls.append((request.url.host, body["model"]))
+        if request.url.host == "team.invalid":
+            return httpx.Response(503, json={"error": {"message": "private provider failure"}})
+        if request.url.host == "gpu":
+            raise httpx.ConnectError("private connection failure", request=request)
+        assert request.headers["authorization"] == "Bearer test-key"
+        assert body.get("max_completion_tokens", body.get("max_tokens")) == 123
+        assert "max_price" in body["provider"]
+        result = responded(request, draft(1).model_dump(), 10).json()
+        result["usage"]["cost"] = 0.0002
+        return httpx.Response(200, json=result)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    options = dict(provider_encryption_key=settings.provider_encryption_key, max_http_attempts=1)
+    await process_one(worker_sessions, LogSourceClient(settings), max_concurrent=0, **options)
+    assert not calls and (await api.get(url)).json()["status"] == "pending"
+    await process_one(worker_sessions, LogSourceClient(settings), **options)
+    response = await api.get(url)
+    assert response.json()["status"] == "completed", response.json()["error_message"]
+    assert calls == [("team.invalid", "team-model"), ("gpu", "qwen"), ("openrouter.ai", "vendor/cloud")]
+    for private in ("team.invalid", "http://gpu", "test-key", "private provider failure", "private connection failure"):
+        assert private not in response.text
+    result = response.json()["result"]
+    assert result["fallback_reason"] is None and result["final_report"]
+    steps = result["agent_metrics"]["steps"]
+    assert [(s["stage"], s["fallback_index"], s["fallback_trigger"], s["status"]) for s in steps] == [
+        ("log", 0, None, "failed"), ("log", 1, "http_503", "failed"),
+        ("log", 2, "network", "completed"), ("report", 0, None, "completed"),
+    ]
+    summary = (await api.get(RUNS + "/usage?provider=all")).json()
+    assert summary["totals"]["investigations"] == 1 and summary["totals"]["http_attempts"] == 3
+    assert summary["totals"]["local_fallbacks"] == 0 and len(summary["by_connection"]) == 3
+    assert Decimal(summary["totals"]["reported_credits"]) == Decimal("0.0002")
+    assert (await api.get(RUNS + "/usage")).json()["totals"]["http_attempts"] == 1
+
+
+async def test_stale_backup_is_skipped_and_cloud_limit_still_applies(api, profiled_run, worker_sessions, monkeypatch):
+    payload, _, _ = profiled_run
+    gpu = await create(api, PROVIDERS, {"name": "GPU", "provider_type": "ollama", "base_url": "http://gpu:11434"})
+    cloud = await create(api, PROVIDERS, {
+        "name": "Cloud", "provider_type": "openrouter", "api_key": "test-key", "max_cost_per_run": 0,
+    })
+    ids = [await new_profile(api, gpu, "qwen", 200), await new_profile(api, cloud, "vendor/cloud", 500)]
+    run = await create(api, RUNS, {**payload, "fallback_profile_ids": ids})
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    changed = await api.patch(f"{PROVIDERS}/{gpu['id']}", json={"base_url": "http://other:11434"})
+    assert changed.status_code == 200
+    calls = []
+
+    async def send(self, request):
+        calls.append(request.url.host)
+        return httpx.Response(429, json={"error": {"message": "rate limited"}})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    await process_one(worker_sessions, LogSourceClient(settings), provider_encryption_key=settings.provider_encryption_key)
+    result = (await api.get(url)).json()["result"]
+    assert calls == ["team.invalid"]
+    assert result["fallback_reason"] == "connection_budget"
+    step = result["agent_metrics"]["steps"][1]
+    assert step["fallback_trigger"] == "http_429" and step["blocked_cost_scope"] == "provider"
+    assert step["http_attempts"] == 0 and step["provider_id"] == cloud["id"]

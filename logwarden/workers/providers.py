@@ -18,6 +18,10 @@ from logwarden.providers.schemas import ProviderSettings
 from logwarden.providers.secrets import ProviderKeys, ProviderSecretError
 
 
+class InactiveProfileError(ReportGenerationError):
+    pass
+
+
 async def resolve_provider(
     session: AsyncSession, provider: str, *, openrouter_api_key: SecretStr | None,
     ollama_base_url: str, openai_compatible: OpenAICompatibleAdapter | None,
@@ -48,7 +52,7 @@ async def _resolve_connection(
         if profile is not None:
             connection = await ProfileRepository(session).active_provider(profile, include_secret=True)
             if connection is None or profile.provider_type != kind:
-                raise ReportGenerationError("Model profile or provider is no longer available")
+                raise InactiveProfileError("Model profile or provider is no longer available")
         else:
             connection = await ProviderRepository(session).get_default(kind, include_secret=True)
         if connection is not None and not connection.is_enabled:
@@ -84,28 +88,45 @@ async def resolve_agent_models(
     model_profile: dict | None, agent_profiles: dict | None,
     openrouter_api_key: SecretStr | None, ollama_base_url: str,
     openai_compatible: OpenAICompatibleAdapter | None, provider_encryption_key: SecretStr | None,
-) -> dict[Stage, AgentModel]:
-    models = {}
+    fallback_profiles: list[dict] | None = None,
+) -> tuple[dict[Stage, AgentModel], tuple[AgentModel, ...]]:
     resolved: dict[ProfileSnapshot | None, AgentModel] = {}
+
+    async def resolve(profile: ProfileSnapshot | None) -> AgentModel | None:
+        if profile in resolved:
+            return resolved[profile]
+        adapter, connection = await _resolve_connection(
+            session, profile.provider_type if profile else provider,
+            openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
+            openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
+        )
+        if adapter is None:
+            return None
+        resolved[profile] = AgentModel(
+            factory=ModelFactory([adapter]), provider=adapter.name, connection=connection,
+            model_name=profile.model_name if profile else model_name,
+            trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
+            temperature=profile.temperature if profile else None,
+            max_output_tokens=profile.max_output_tokens if profile else None,
+        )
+        return resolved[profile]
+
+    models = {}
     for stage in stages:
         selected = (agent_profiles or {}).get(stage, model_profile)
-        profile = ProfileSnapshot.model_validate(selected) if selected is not None else None
-        if profile not in resolved:
-            adapter, connection = await _resolve_connection(
-                session, profile.provider_type if profile else provider,
-                openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
-                openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
-            )
-            if adapter is None:
-                if agent_profiles:
-                    raise ReportGenerationError("Agent profiles require an LLM provider")
-                return {}
-            resolved[profile] = AgentModel(
-                factory=ModelFactory([adapter]), provider=adapter.name, connection=connection,
-                model_name=profile.model_name if profile else model_name,
-                trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
-                temperature=profile.temperature if profile else None,
-                max_output_tokens=profile.max_output_tokens if profile else None,
-            )
-        models[stage] = resolved[profile]
-    return models
+        model = await resolve(ProfileSnapshot.model_validate(selected) if selected is not None else None)
+        if model is None:
+            if agent_profiles or fallback_profiles:
+                raise ReportGenerationError("Agent profiles require an LLM provider")
+            return {}, ()
+        models[stage] = model
+
+    fallbacks = []
+    for item in fallback_profiles or ():
+        try:
+            model = await resolve(ProfileSnapshot.model_validate(item))
+        except InactiveProfileError:
+            continue
+        if model is not None:
+            fallbacks.append(model)
+    return models, tuple(fallbacks)

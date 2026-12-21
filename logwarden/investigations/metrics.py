@@ -39,6 +39,8 @@ class ReportedCost(Contract):
 
 class StageMetrics(Contract):
     stage: Stage
+    fallback_index: int = Field(default=0, ge=0)
+    fallback_trigger: str | None = None
     provider_id: UUID | None = None
     model_provider: str | None = None
     model_name: str | None = None
@@ -103,6 +105,8 @@ class RunBudget:
 @dataclass(slots=True)
 class StepCounter:
     budget: RunBudget
+    started_ns: int = field(default_factory=lambda: perf_counter_ns())
+    fallback_trigger: str | None = None
     connection: ConnectionLimits | None = None
     connection_budget: RunBudget | None = None
     request_limit: int = 0
@@ -251,15 +255,10 @@ class AnalysisTrace:
         self._budget = RunBudget(
             max_http_attempts, max_output_tokens, max_input_bytes, deadline_ns=deadline, cost=cost_budget,
         )
-        self._steps: dict[Stage, StageMetrics] = {}
-        self._stage_models = stage_models or {}
-        self._connections = stage_connections or {}
-        self._connection_budgets = {
-            limits.id: RunBudget(
-                limits.max_http_attempts_per_run, limits.max_output_tokens_per_run, limits.max_input_bytes_per_run,
-            )
-            for limits in self._connections.values()
-        }
+        self._steps: dict[Stage, list[StageMetrics]] = {}
+        self._stage_models = dict(stage_models or {})
+        self._connections = dict(stage_connections or {})
+        self._connection_budgets: dict[UUID, RunBudget] = {}
 
     def uses_openrouter(self, stage: Stage) -> bool:
         route = self._stage_models.get(stage)
@@ -268,46 +267,75 @@ class AnalysisTrace:
     def shares_openrouter_quota(self, source: Stage, target: Stage) -> bool:
         if not self.uses_openrouter(source) or not self.uses_openrouter(target):
             return False
-        step = self._steps[source]
+        step = self._steps[source][-1]
         if step.blocked_cost_scope in ("day", "month", "investigation"):
             return True
         connection = self._connections.get(target)
         return step.provider_id == (connection.id if connection else None)
 
+    def _counter(self, stage: Stage) -> StepCounter:
+        connection = self._connections.get(stage)
+        budget = None
+        if connection is not None:
+            if connection.id not in self._connection_budgets:
+                self._connection_budgets[connection.id] = RunBudget(
+                    connection.max_http_attempts_per_run, connection.max_output_tokens_per_run,
+                    connection.max_input_bytes_per_run,
+                )
+            budget = self._connection_budgets[connection.id]
+        if self.uses_openrouter(stage):
+            return StepCounter(self._budget, connection=connection, connection_budget=budget)
+        return StepCounter(budget or RunBudget(None, None), connection=connection)
+
+    def advance(
+        self, stage: Stage, provider: str, model_name: str, connection: ConnectionLimits, trigger: str,
+    ) -> None:
+        previous = current_step.get()
+        if previous is None:
+            raise RuntimeError("Fallback requires an active stage")
+        previous.check_deadline()
+        self._record(stage, previous, AgentStatus.FAILED)
+        self._stage_models[stage] = (provider.casefold(), model_name)
+        self._connections[stage] = connection
+        counter = self._counter(stage)
+        counter.fallback_trigger = trigger
+        current_step.set(counter)
+
     @contextmanager
     def measure(self, stage: Stage) -> Iterator[StepCounter]:
-        provider, model = self._stage_models.get(stage, (None, None))
-        connection = self._connections.get(stage)
-        budget = self._connection_budgets[connection.id] if connection else None
-        if self.uses_openrouter(stage):
-            counter = StepCounter(self._budget, connection=connection, connection_budget=budget)
-        else:
-            counter = StepCounter(budget or RunBudget(None, None), connection=connection)
-        token = current_step.set(counter)
-        start = perf_counter_ns()
+        self._steps[stage] = []
+        first = self._counter(stage)
+        token = current_step.set(first)
         try:
-            yield counter
+            yield first
         finally:
+            last = current_step.get()
             current_step.reset(token)
-            if not counter.http_attempts:
-                counter.adjust_output(-counter.request_limit)
-            self._steps[stage] = StageMetrics(
-                stage=stage, status=counter.status, duration_ms=_elapsed_ms(start),
-                provider_id=connection.id if connection else None,
-                model_provider=provider, model_name=model,
-                prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
-                cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
-                if counter.costs else None,
-                input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,
-                blocked_cost=counter.blocked_cost, blocked_cost_scope=counter.blocked_cost_scope,
-                deadline_exceeded=counter.deadline_exceeded,
-                limit_blocked=counter.limit_blocked, output_limit_blocked=counter.output_limit_blocked,
-                accounted_output_tokens=counter.accounted_output_tokens,
-                input_tokens=counter.input_tokens, output_tokens=counter.output_tokens,
-            )
+            if last is not None:
+                self._record(stage, last, first.status)
+
+    def _record(self, stage: Stage, counter: StepCounter, status: AgentStatus) -> None:
+        if not counter.http_attempts:
+            counter.adjust_output(-counter.request_limit)
+        provider, model = self._stage_models.get(stage, (None, None))
+        self._steps[stage].append(StageMetrics(
+            stage=stage, status=status, duration_ms=_elapsed_ms(counter.started_ns),
+            fallback_index=len(self._steps[stage]), fallback_trigger=counter.fallback_trigger,
+            provider_id=counter.connection.id if counter.connection else None,
+            model_provider=provider, model_name=model,
+            prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
+            cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
+            if counter.costs else None,
+            input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,
+            blocked_cost=counter.blocked_cost, blocked_cost_scope=counter.blocked_cost_scope,
+            deadline_exceeded=counter.deadline_exceeded,
+            limit_blocked=counter.limit_blocked, output_limit_blocked=counter.output_limit_blocked,
+            accounted_output_tokens=counter.accounted_output_tokens,
+            input_tokens=counter.input_tokens, output_tokens=counter.output_tokens,
+        ))
 
     def snapshot(self) -> AnalysisMetrics:
-        steps = tuple(self._steps[stage] for stage in Stage if stage in self._steps)
+        steps = tuple(step for stage in Stage for step in self._steps.get(stage, ()))
         costs = [step.cost for step in steps if step.cost is not None]
         total = None
         if costs:

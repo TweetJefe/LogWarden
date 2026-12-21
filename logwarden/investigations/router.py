@@ -25,7 +25,8 @@ router = APIRouter(prefix="/investigations", tags=["investigations"], responses=
     "", response_model=InvestigationResponse, status_code=201,
     description=(
         "Select model_profile_id or supply both model_provider and model_name. "
-        "Override individual stages with agent_profile_ids (log, git, api, investigator)."
+        "Override individual stages with agent_profile_ids (log, git, api, investigator). "
+        "Optionally allow all stages to send their inputs to up to three ordered fallback_profile_ids."
     ),
     responses={404: {"description": "Incident or profile not found"}, 409: {"description": "Profile unavailable"}},
     dependencies=[Depends(require_permission(Permission.INVESTIGATION_CREATE))],

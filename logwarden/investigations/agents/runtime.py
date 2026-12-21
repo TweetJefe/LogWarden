@@ -7,7 +7,9 @@ from pydantic_ai import Agent, ModelAPIError, ModelHTTPError
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from logwarden.investigations.agents.prompts import AgentSpec
-from logwarden.investigations.exceptions import ProviderQuotaError, ReportGenerationError, RunLimitExceeded
+from logwarden.investigations.exceptions import (
+    ProviderQuotaError, ProviderUnavailableError, ReportGenerationError, RunLimitExceeded,
+)
 from logwarden.investigations.metrics import current_step
 from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.contracts import ModelRequest, PriceLimits, ProviderConfigurationError
@@ -26,6 +28,7 @@ class AgentModel:
     temperature: float | None = None
     max_output_tokens: int | None = None
     connection: ConnectionLimits | None = None
+    timeout_seconds: float | None = None
 
 
 async def run_agent[Output: BaseModel](
@@ -49,8 +52,9 @@ async def run_agent[Output: BaseModel](
             prompt_per_million=step.cost_budget.prompt_price,
             completion_per_million=step.cost_budget.completion_price,
         )
-    run_limited = remaining is not None and remaining <= AGENT_TIMEOUT_SECONDS
-    timeout = asyncio.timeout(remaining if run_limited else AGENT_TIMEOUT_SECONDS)
+    timeout_seconds = model.timeout_seconds or AGENT_TIMEOUT_SECONDS
+    run_limited = remaining is not None and remaining <= timeout_seconds
+    timeout = asyncio.timeout(remaining if run_limited else timeout_seconds)
     try:
         async with (
             timeout,
@@ -95,12 +99,21 @@ async def run_agent[Output: BaseModel](
     except TimeoutError:
         if run_limited and timeout.expired() and step is not None:
             raise step.deadline_error() from None
-        raise ReportGenerationError(f"{model.provider} analysis timed out") from None
+        raise ProviderUnavailableError(f"{model.provider} analysis timed out", "timeout") from None
     except ModelHTTPError as exc:
         if exc.status_code in (402, 429):
             raise ProviderQuotaError(exc.status_code, provider=model.provider) from None
-        raise ReportGenerationError(f"{model.provider} request failed (HTTP {exc.status_code})") from None
-    except ModelAPIError:
+        message = f"{model.provider} request failed (HTTP {exc.status_code})"
+        if exc.status_code == 408 or 500 <= exc.status_code < 600:
+            raise ProviderUnavailableError(message, f"http_{exc.status_code}") from None
+        raise ReportGenerationError(message) from None
+    except (ModelAPIError, httpx.TransportError) as exc:
+        cause = exc
+        while cause is not None:
+            if isinstance(cause, httpx.TransportError):
+                reason = "timeout" if isinstance(cause, httpx.TimeoutException) else "network"
+                raise ProviderUnavailableError(f"{model.provider} request failed", reason) from None
+            cause = cause.__cause__
         raise ReportGenerationError(f"{model.provider} request failed") from None
     except Exception:
         raise ReportGenerationError(f"{model.provider} could not produce a valid incident report") from None

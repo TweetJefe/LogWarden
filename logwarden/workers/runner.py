@@ -37,6 +37,7 @@ from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
+from logwarden.workers.fallback import route_analyzer
 from logwarden.workers.providers import resolve_agent_models
 from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_budget
 
@@ -47,7 +48,8 @@ MODEL_STAGES = (Stage.LOG, Stage.GIT, Stage.API, Stage.INVESTIGATOR)
 
 
 def openrouter_run(stages: tuple[Stage, ...]):
-    return or_(*(
+    backup = Investigation.fallback_profiles.contains([{"provider_type": "openrouter"}])
+    return or_(func.coalesce(backup, False), *(
         func.coalesce(
             Investigation.agent_profiles[stage.value]["provider_type"].as_string(),
             func.lower(Investigation.model_provider),
@@ -87,6 +89,7 @@ class ClaimedRun(NamedTuple):
     model_profile: dict | None = None
     agent_profiles: dict | None = None
     provider_costs: dict[str, str] | None = None
+    fallback_profiles: list[dict] | None = None
 
 
 async def has_openrouter_capacity(session: AsyncSession, limit: int) -> bool:
@@ -164,6 +167,7 @@ async def claim_next(
         return ClaimedRun(
             run.id, run.lease_until, lease_deadline, run.model_provider, run.model_name, run.incident_id,
             run.cost_limit, run.accounted_cost, run.model_profile, run.agent_profiles, run.provider_costs,
+            run.fallback_profiles,
         )
 
 
@@ -236,30 +240,26 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
-            models = await resolve_agent_models(
+            models, fallbacks = await resolve_agent_models(
                 session, stages=stages, provider=claim.provider, model_name=claim.model_name,
                 model_profile=claim.model_profile, agent_profiles=claim.agent_profiles,
+                fallback_profiles=claim.fallback_profiles,
                 openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
                 openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key,
             )
             if models:
                 routes = {stage: (model.provider.casefold(), model.model_name) for stage, model in models.items()}
                 connections = {stage: model.connection for stage, model in models.items() if model.connection is not None}
-                is_openrouter = any(provider == "openrouter" for provider, _ in routes.values())
-                analyze = partial(analyze_logs, model=models[Stage.LOG])
-                git_analyzer = None
-                if Stage.GIT in models and analysis.git is not None:
-                    git_analyzer = partial(analyze_git, model=models[Stage.GIT])
-                api_analyzer = partial(analyze_api, model=models[Stage.API]) if Stage.API in models else None
-                root_cause_analyzer = None
-                if Stage.INVESTIGATOR in models:
-                    root_cause_analyzer = partial(analyze_root_cause, model=models[Stage.INVESTIGATOR])
+                candidates = (*models.values(), *fallbacks)
+                is_openrouter = any(model.provider.casefold() == "openrouter" for model in candidates)
                 cost_budget = None
                 periods = PeriodLimits(
                     day=max_daily_cost, month=max_monthly_cost, warning_percent=budget_warning_percent,
                 )
                 global_cost = claim.cost_limit is not None or periods.enabled
-                capped = any(connection.max_cost_per_run is not None for connection in connections.values())
+                capped = any(
+                    model.connection is not None and model.connection.max_cost_per_run is not None for model in candidates
+                )
                 if is_openrouter and (global_cost or capped):
                     cost_budget = CostBudget(
                         limit=claim.cost_limit, accounted=claim.accounted_cost, connection_only=not global_cost,
@@ -272,6 +272,14 @@ async def process_one(
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
                     max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
                 ) if is_openrouter else AnalysisTrace(stage_models=routes, stage_connections=connections)
+
+                def route(analyzer, stage: Stage):
+                    return route_analyzer(analyzer, stage, trace, models[stage], fallbacks) if stage in models else None
+
+                analyze = route(analyze_logs, Stage.LOG)
+                git_analyzer = route(analyze_git, Stage.GIT) if analysis.git is not None else None
+                api_analyzer = route(analyze_api, Stage.API)
+                root_cause_analyzer = route(analyze_root_cause, Stage.INVESTIGATOR)
                 if asyncio.get_running_loop().time() >= claim.lease_deadline:
                     raise ReportGenerationError("Срок выполнения задания истёк.")
                 lease_timeout = asyncio.timeout_at(claim.lease_deadline)

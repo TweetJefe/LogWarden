@@ -2,6 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, Numeric, String, Text, Uuid, func, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
 from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
@@ -50,6 +51,7 @@ class Investigation(Base):
     accounted_cost: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
     model_profile: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     agent_profiles: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    fallback_profiles: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
     uses_openrouter: Mapped[bool | None]
     result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
@@ -113,6 +115,10 @@ class Investigation(Base):
     @property
     def agent_profile_ids(self) -> dict[str, UUID]:
         return {stage: UUID(profile["id"]) for stage, profile in (self.agent_profiles or {}).items()}
+
+    @property
+    def fallback_profile_ids(self) -> list[UUID]:
+        return [UUID(profile["id"]) for profile in self.fallback_profiles or ()]
 
     @property
     def source(self) -> InvestigationSource:
