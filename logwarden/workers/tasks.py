@@ -31,6 +31,7 @@ def process_next_investigation() -> None:
     with asyncio.Runner(loop_factory=loop_factory) as runner:
         runner.run(process_one(
             sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key,
+            provider_encryption_key=settings.provider_encryption_key,
             ollama_base_url=settings.ollama_base_url,
             openai_compatible=OpenAICompatibleAdapter(
                 base_url=settings.openai_compatible_base_url,

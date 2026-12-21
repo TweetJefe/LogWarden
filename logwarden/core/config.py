@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     openai_compatible_base_url: str | None = None
     openai_compatible_api_key: SecretStr | None = None
     openai_compatible_output_mode: CompatibleOutputMode = "native"
+    provider_encryption_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
     openrouter_api_key: SecretStr | None = None
     openrouter_local_fallback: bool = True
     openrouter_max_attempts_per_run: int = Field(default=12, ge=1)

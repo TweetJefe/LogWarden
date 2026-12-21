@@ -176,6 +176,7 @@ async def save_cost(
 
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
+    provider_encryption_key: SecretStr | None = None,
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
     openai_compatible: OpenAICompatibleAdapter | None = None,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
@@ -207,6 +208,7 @@ async def process_one(
             adapter = await resolve_provider(
                 session, claim.provider, openrouter_api_key=openrouter_api_key,
                 ollama_base_url=ollama_base_url, openai_compatible=openai_compatible,
+                provider_encryption_key=provider_encryption_key,
             )
             if adapter is not None:
                 is_openrouter = adapter.name.casefold() == "openrouter"

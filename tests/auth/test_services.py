@@ -1,4 +1,6 @@
+import base64
 import json
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -25,6 +27,8 @@ from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.watcher import poll_logs
 from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.providers.models import ProviderConfiguration
+from logwarden.providers.repository import ProviderRepository
+from logwarden.providers.secrets import ProviderSecretService
 from logwarden.reports.schemas import ReportDraft
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
@@ -256,7 +260,7 @@ async def test_worker_honors_stored_provider_and_disable_switch(api, tmp_path, w
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
 
-    async def investigate():
+    async def investigate(master_key=None):
         run = await create(api, RUNS, {
             "incident_id": incident["id"], "model_provider": "openai-compatible", "model_name": "team-model",
         })
@@ -264,6 +268,7 @@ async def test_worker_honors_stored_provider_and_disable_switch(api, tmp_path, w
         assert (await api.post(url + "/start")).status_code == 202
         await process_one(
             worker_sessions, LogSourceClient(settings),
+            provider_encryption_key=master_key,
             openai_compatible=OpenAICompatibleAdapter("https://old.invalid/v1", SecretStr("old-key")),
         )
         return (await api.get(url)).json()
@@ -273,12 +278,24 @@ async def test_worker_honors_stored_provider_and_disable_switch(api, tmp_path, w
     request, = calls
     assert str(request.url) == "https://team.invalid/v1/chat/completions"
     assert "authorization" not in request.headers and "response_format" not in json.loads(request.content)
+    master_key = SecretStr(base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"))
+    async with worker_sessions.begin() as session:
+        keys = ProviderSecretService(ProviderRepository(session), master_key)
+        await keys.set_api_key(config.id, SecretStr("stored-token"))
+    missing = await investigate()
+    assert missing["status"] == "failed" and "PROVIDER_ENCRYPTION_KEY" in missing["error_message"]
+    assert len(calls) == 1
+    authorized = await investigate(master_key)
+    assert authorized["status"] == "completed", authorized["error_message"]
+    assert calls[-1].headers["authorization"] == "Bearer stored-token"
+    for private in ("stored-token", "old-key", master_key.get_secret_value()):
+        assert private not in json.dumps([missing, authorized]) + calls[-1].content.decode()
     async with worker_sessions.begin() as session:
         stored = await session.get(ProviderConfiguration, config.id)
         stored.is_enabled = False
-    second = await investigate()
-    assert second["status"] == "failed" and "disabled" in second["error_message"]
-    assert len(calls) == 1
+    disabled = await investigate(master_key)
+    assert disabled["status"] == "failed" and "disabled" in disabled["error_message"]
+    assert len(calls) == 2
 
 
 async def test_unbound_incident_uses_legacy_mapping_or_unique_registration(api, tmp_path, monkeypatch):
