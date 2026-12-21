@@ -9,6 +9,7 @@ from logwarden.providers.contracts import ProviderConfigurationError
 from logwarden.providers.discovery import discover_models
 from logwarden.providers.exceptions import InvalidProviderError, ProviderConflictError, ProviderNotFoundError
 from logwarden.providers.models import ProviderConfiguration
+from logwarden.providers.privacy import ProviderPrivacy
 from logwarden.providers.probe import check_connection
 from logwarden.providers.repository import ProviderRepository
 from logwarden.providers.schemas import (
@@ -24,7 +25,11 @@ from logwarden.providers.secrets import InvalidProviderKeyError, ProviderKeys, P
 
 
 class ProviderService:
-    def __init__(self, repository: ProviderRepository, keys: ProviderKeys, actor_id: UUID):
+    def __init__(
+        self, repository: ProviderRepository, keys: ProviderKeys, actor_id: UUID,
+        privacy: ProviderPrivacy = ProviderPrivacy(),
+    ):
+        self.privacy = privacy
         self.repository = repository
         self.keys = keys
         self.secrets = ProviderSecretService(repository, keys.master_key)
@@ -74,7 +79,10 @@ class ProviderService:
         async with self.repository.session.begin():
             connection = await self._get(provider_id, include_secret=True)
             config = ProviderSettings.model_validate(connection)
+            url = self.privacy.endpoint(config.provider_type, config.base_url)
             key = self.keys.resolve(connection, config) if config.is_enabled else None
+            if url != config.base_url:
+                config = config.model_copy(update={"base_url": url})
         return config, key
 
     async def list_models(self, provider_id: UUID) -> ProviderModelsResponse:

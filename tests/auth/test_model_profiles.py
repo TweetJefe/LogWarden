@@ -511,3 +511,119 @@ async def test_stale_backup_is_skipped_and_cloud_limit_still_applies(api, profil
     step = result["agent_metrics"]["steps"][1]
     assert step["fallback_trigger"] == "http_429" and step["blocked_cost_scope"] == "provider"
     assert step["http_attempts"] == 0 and step["provider_id"] == cloud["id"]
+
+
+async def test_local_only_checks_primary_agent_and_backup_profiles(api, profiled_run, monkeypatch):
+    payload, _, _ = profiled_run
+    external = payload["model_profile_id"]
+    local = {"incident_id": payload["incident_id"], "model_provider": "ollama", "model_name": "qwen"}
+    for selection in (
+        payload,
+        {**local, "model_provider": "OpenRouter"},
+        {**local, "model_provider": "openai_compatible"},
+        {**local, "model_name": "qwen:cloud"},
+        {**local, "agent_profile_ids": {"git": external}},
+        {**local, "fallback_profile_ids": [external]},
+    ):
+        result = await api.post(RUNS, json={**selection, "local_only": True})
+        assert result.status_code == 409 and "local-only" in result.json()["detail"]
+        assert "team.invalid" not in result.text
+    assert (await api.post(RUNS, json={**local, "local_only": "false"})).status_code == 422
+    run = await create(api, RUNS, local)
+    url = f"{RUNS}/{run['id']}"
+    assert not run["local_only"]
+    assert (await api.patch(url, json={"local_only": True})).json()["local_only"]
+    for change in ({"local_only": False}, {"model_profile_id": external}, {"fallback_profile_ids": [external]}):
+        assert (await api.patch(url, json=change)).status_code == 409
+    stored = (await api.get(url)).json()
+    assert stored["local_only"] and not stored["fallback_profile_ids"] and stored["model_provider"] == "ollama"
+    pending = await create(api, RUNS, payload)
+    monkeypatch.setattr(settings, "llm_local_only", True)
+    assert (await api.post(f"{RUNS}/{pending['id']}/start")).status_code == 409
+    assert (await api.post(RUNS, json={**payload, "local_only": False})).status_code == 409
+    assert (await create(api, RUNS, {**local, "local_only": False}))["local_only"]
+
+
+async def test_worker_rechecks_default_endpoint_after_queue(api, profiled_run, worker_sessions, monkeypatch):
+    payload, _, _ = profiled_run
+    provider = await create(api, PROVIDERS, {
+        "name": "GPU", "provider_type": "ollama", "base_url": "http://localhost:11434", "is_default": True,
+    })
+    run = await create(api, RUNS, {
+        "incident_id": payload["incident_id"], "model_provider": "ollama", "model_name": "qwen", "local_only": True,
+    })
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    change = await api.patch(f"{PROVIDERS}/{provider['id']}", json={"base_url": "https://remote.invalid"})
+    assert change.status_code == 200
+
+    async def unexpected(self, request):
+        pytest.fail("No network call expected")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    await process_one(worker_sessions, LogSourceClient(settings))
+    detail = (await api.get(url)).json()
+    assert detail["status"] == "failed" and "local-only" in detail["error_message"]
+    assert "remote.invalid" not in detail["error_message"]
+
+
+async def test_restricted_worker_skips_cloud_backup_and_preserves_local_route(
+    api, profiled_run, worker_sessions, monkeypatch,
+):
+    payload, _, _ = profiled_run
+    gpu = await create(api, PROVIDERS, {
+        "name": "GPU", "provider_type": "ollama", "base_url": "http://localhost:11434",
+    })
+    backup = await create(api, PROVIDERS, {
+        "name": "Backup", "provider_type": "openai-compatible", "base_url": "http://127.0.0.1:8080/v1",
+    })
+    cloud = await create(api, PROVIDERS, {"name": "Cloud", "provider_type": "openrouter"})
+    run = await create(api, RUNS, {
+        "incident_id": payload["incident_id"], "model_profile_id": await new_profile(api, gpu, "qwen", 200),
+        "fallback_profile_ids": [
+            await new_profile(api, cloud, "vendor/remote", 100), payload["model_profile_id"],
+            await new_profile(api, backup, "local-model", 300),
+        ],
+    })
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    monkeypatch.setattr(settings, "llm_local_only", True)
+    calls = []
+
+    async def send(self, request):
+        calls.append((request.url.host, request.url.port))
+        if request.url.port == 11434:
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 1720000000, "model": "local-model",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps(draft(1).model_dump()),
+            }}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    await process_one(worker_sessions, LogSourceClient(settings), privacy=settings.provider_privacy, max_concurrent=0)
+    detail = (await api.get(url)).json()
+    assert calls == [("127.0.0.1", 11434), ("127.0.0.1", 8080)]
+    assert detail["status"] == "completed" and detail["local_only"]
+    assert detail["result"]["agent_metrics"]["steps"][1]["model_name"] == "local-model"
+
+
+async def test_restricted_worker_rejects_queued_openrouter_even_when_slots_are_disabled(
+    api, profiled_run, worker_sessions, monkeypatch,
+):
+    payload, _, _ = profiled_run
+    run = await create(api, RUNS, {
+        "incident_id": payload["incident_id"], "model_provider": "openrouter", "model_name": "vendor/model",
+    })
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    monkeypatch.setattr(settings, "llm_local_only", True)
+
+    async def unexpected(self, request):
+        pytest.fail("Unexpected external request")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    await process_one(worker_sessions, LogSourceClient(settings), privacy=settings.provider_privacy, max_concurrent=0)
+    detail = (await api.get(url)).json()
+    assert detail["status"] == "failed" and "local-only" in detail["error_message"] and detail["local_only"]

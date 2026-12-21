@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
+from logwarden.core.config import DEFAULT_OLLAMA_BASE_URL, Settings
 from logwarden.incidents.exceptions import IncidentNotFoundError
 from logwarden.incidents.repository import IncidentRepository
 from logwarden.investigations.exceptions import (
@@ -24,6 +25,8 @@ from logwarden.model_profiles.repository import ProfileRepository
 from logwarden.model_profiles.schemas import ProfileSnapshot
 from logwarden.model_profiles.service import snapshot_profile
 from logwarden.providers.configuration import ProviderType
+from logwarden.providers.privacy import ProviderPrivacy
+from logwarden.providers.repository import ProviderRepository
 from logwarden.reports.models import Report
 
 
@@ -32,10 +35,17 @@ class InvestigationService:
         self, repository: InvestigationRepository,
         incident_repository: IncidentRepository,
         profiles: ProfileRepository,
+        *, providers: ProviderRepository | None = None, settings: Settings | None = None,
     ):
         self.repository = repository
         self.incident_repository = incident_repository
         self.profiles = profiles
+        self.providers = providers or ProviderRepository(repository.session)
+        self.privacy = settings.provider_privacy if settings else ProviderPrivacy()
+        self.default_urls = {
+            ProviderType.OLLAMA: settings.ollama_base_url if settings else DEFAULT_OLLAMA_BASE_URL,
+            ProviderType.OPENAI_COMPATIBLE: settings.openai_compatible_base_url if settings else None,
+        }
 
     async def _profile_settings(self, profile_id: UUID) -> dict:
         profile = await snapshot_profile(self.profiles, profile_id)
@@ -58,17 +68,30 @@ class InvestigationService:
             for profile_id in ids
         ] or None
 
-    @staticmethod
-    def _validate_routes(
-        provider: str, primary: dict | None, agents: dict | None, fallbacks: list[dict] | None,
-    ) -> None:
-        if (agents or fallbacks) and provider.casefold().replace("_", "-") not in ProviderType:
+    async def _validate_routes(self, run: Investigation) -> set[ProfileSnapshot]:
+        provider = run.model_provider.casefold().replace("_", "-")
+        if (run.agent_profiles or run.fallback_profiles) and provider not in ProviderType:
             raise ProfileConflictError("Agent profiles require an LLM provider or a default model profile")
-        selected = {profile["id"] for profile in (agents or {}).values()}
-        if primary:
-            selected.add(primary["id"])
-        if any(profile["id"] in selected for profile in fallbacks or ()):
+        profiles = list((run.agent_profiles or {}).values())
+        if run.model_profile:
+            profiles.append(run.model_profile)
+        selected = {profile["id"] for profile in profiles}
+        if any(profile["id"] in selected for profile in run.fallback_profiles or ()):
             raise ProfileConflictError("A primary profile cannot also be a fallback")
+        profiles.extend(run.fallback_profiles or ())
+        snapshots = {ProfileSnapshot.model_validate(item) for item in profiles}
+        policy = self.privacy.for_run(run.local_only)
+        if policy.local_only:
+            policy.check_model(provider, run.model_name)
+            if not run.model_profile and provider != "local":
+                kind = ProviderType(provider)
+                default = await self.providers.get_default(kind)
+                policy.endpoint(kind, default.base_url if default else self.default_urls[kind])
+            for profile in snapshots:
+                policy.check_model(profile.provider_type, profile.model_name)
+                policy.endpoint(profile.provider_type, profile.base_url)
+            run.local_only = True
+        return snapshots
 
     async def create(self, data: InvestigationCreate) -> InvestigationResponse:
         async with self.repository.session.begin():
@@ -81,10 +104,8 @@ class InvestigationService:
                 values = {"model_provider": data.model_provider, "model_name": data.model_name}
             values["agent_profiles"] = await self._agent_profiles(data.agent_profile_ids)
             values["fallback_profiles"] = await self._fallback_profiles(data.fallback_profile_ids)
-            self._validate_routes(
-                values["model_provider"], values.get("model_profile"), values["agent_profiles"], values["fallback_profiles"],
-            )
-            entity = Investigation(incident_id=data.incident_id, **values)
+            entity = Investigation(incident_id=data.incident_id, local_only=data.local_only, **values)
+            await self._validate_routes(entity)
             created = await self.repository.create(entity)
             response = InvestigationResponse.model_validate(created)
         return response
@@ -95,11 +116,7 @@ class InvestigationService:
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
             if entity.status == InvestigationStatus.PENDING and entity.queued_at is None:
-                snapshots = list((entity.agent_profiles or {}).values())
-                snapshots.extend(entity.fallback_profiles or ())
-                if entity.model_profile is not None:
-                    snapshots.append(entity.model_profile)
-                for profile in {ProfileSnapshot.model_validate(item) for item in snapshots}:
+                for profile in await self._validate_routes(entity):
                     if await self.profiles.active_provider(profile) is None:
                         raise ProfileConflictError("Model profile or provider is no longer available")
                 entity.queued_at = datetime.now(timezone.utc)
@@ -151,7 +168,7 @@ class InvestigationService:
             if data.model_profile_id is not None:
                 changes = await self._profile_settings(data.model_profile_id)
             else:
-                changes = data.model_dump(exclude_unset=True, exclude={"agent_profile_ids", "fallback_profile_ids"})
+                changes = data.model_dump(exclude_unset=True, include={"model_provider", "model_name"})
                 if entity.model_profile is not None and changes:
                     if data.model_provider is None or data.model_name is None:
                         raise ProfileConflictError("Specify both provider and model to replace a profile")
@@ -160,11 +177,12 @@ class InvestigationService:
                 changes["agent_profiles"] = await self._agent_profiles(data.agent_profile_ids)
             if data.fallback_profile_ids is not None:
                 changes["fallback_profiles"] = await self._fallback_profiles(data.fallback_profile_ids)
-            self._validate_routes(
-                changes.get("model_provider", entity.model_provider), changes.get("model_profile", entity.model_profile),
-                changes.get("agent_profiles", entity.agent_profiles), changes.get("fallback_profiles", entity.fallback_profiles),
-            )
+            if data.local_only is False and entity.local_only:
+                raise ProfileConflictError("Local-only mode cannot be disabled for this investigation")
+            if data.local_only is not None:
+                changes["local_only"] = data.local_only
             updated = await self.repository.update(entity, changes)
+            await self._validate_routes(updated)
             response = InvestigationResponse.model_validate(updated)
         return response
 

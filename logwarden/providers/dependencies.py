@@ -32,7 +32,7 @@ def get_provider_service(
         compatible_base_url=settings.openai_compatible_base_url,
         compatible_api_key=settings.openai_compatible_api_key,
     )
-    return ProviderService(repository, keys, admin.id)
+    return ProviderService(repository, keys, admin.id, settings.provider_privacy)
 
 
 ProviderServiceDependency = Annotated[ProviderService, Depends(get_provider_service)]

@@ -8,6 +8,8 @@ x-database: &database
 x-log-environment: &log-environment
   <<: *database
   LOG_SOURCE_ROOT: /logs
+  LLM_LOCAL_ONLY: ${LLM_LOCAL_ONLY:-false}
+  LLM_TRUST_DOCKER_HOST: ${LLM_TRUST_DOCKER_HOST:-false}
   LOG_SOURCES:
 
 x-log-volume: &log-volume
@@ -75,6 +77,7 @@ services:
     restart: unless-stopped
     environment:
       <<: *log-environment
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
       LOGIN_ACCOUNT_LIMIT: ${LOGIN_ACCOUNT_LIMIT:-5}
       LOGIN_IP_LIMIT: ${LOGIN_IP_LIMIT:-30}
       LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-60}

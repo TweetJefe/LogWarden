@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
+from logwarden.providers.privacy import ExternalProviderBlocked
 from logwarden.services.exceptions import InvalidLogPathError, ServiceConflictError, ServiceNotFoundError
 from logwarden.services.models import Service
 from logwarden.services.repository import ServiceRepository
@@ -12,7 +13,8 @@ from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceF
 
 
 class ServiceRegistry:
-    def __init__(self, repository: ServiceRepository, root: Path):
+    def __init__(self, repository: ServiceRepository, root: Path, *, local_only: bool = False):
+        self.local_only = local_only
         self.repository = repository
         self.root = root
 
@@ -45,6 +47,8 @@ class ServiceRegistry:
         return service
 
     async def create(self, data: ServiceCreate) -> ServiceResponse:
+        if self.local_only and data.auto_openrouter_model:
+            raise ExternalProviderBlocked()
         await run_in_threadpool(self._check_path, data.log_path)
         async with self._write():
             service = Service(**data.model_dump())
@@ -74,6 +78,8 @@ class ServiceRegistry:
             return [ServiceResponse.model_validate(service) for service in services]
 
     async def update(self, service_id: UUID, data: ServiceUpdate) -> ServiceResponse:
+        if self.local_only and data.auto_openrouter_model:
+            raise ExternalProviderBlocked()
         if data.log_path is not None:
             await run_in_threadpool(self._check_path, data.log_path)
         async with self._write():

@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, Numeric, String, Text, Uuid, func, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, Numeric, String, Text, Uuid, false, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
@@ -52,6 +52,7 @@ class Investigation(Base):
     model_profile: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     agent_profiles: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     fallback_profiles: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    local_only: Mapped[bool] = mapped_column(server_default=false())
     uses_openrouter: Mapped[bool | None]
     result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 

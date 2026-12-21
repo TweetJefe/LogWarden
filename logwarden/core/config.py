@@ -5,6 +5,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from logwarden.providers.configuration import CompatibleOutputMode, ProviderType, normalize_base_url
+from logwarden.providers.privacy import ProviderPrivacy
 
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
@@ -29,6 +30,8 @@ class Settings(BaseSettings):
     git_lookback_hours: int = Field(default=24, ge=1, le=168)
 
     redis_url: str = "redis://127.0.0.1:16379/0"
+    llm_local_only: bool = False
+    llm_trust_docker_host: bool = False
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL
     openai_compatible_base_url: str | None = None
     openai_compatible_api_key: SecretStr | None = None
@@ -62,6 +65,10 @@ class Settings(BaseSettings):
         default=15,
         gt=0,
     )
+
+    @property
+    def provider_privacy(self) -> ProviderPrivacy:
+        return ProviderPrivacy(self.llm_local_only, self.llm_trust_docker_host)
 
     @field_validator("ollama_base_url")
     @classmethod

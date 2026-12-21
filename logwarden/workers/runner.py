@@ -7,7 +7,7 @@ from typing import NamedTuple
 from uuid import UUID
 
 from pydantic import SecretStr
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from logwarden.core.config import (
@@ -37,6 +37,7 @@ from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
+from logwarden.providers.privacy import ExternalProviderBlocked, ProviderPrivacy
 from logwarden.workers.fallback import route_analyzer
 from logwarden.workers.providers import resolve_agent_models
 from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_budget
@@ -90,6 +91,7 @@ class ClaimedRun(NamedTuple):
     agent_profiles: dict | None = None
     provider_costs: dict[str, str] | None = None
     fallback_profiles: list[dict] | None = None
+    local_only: bool = False
 
 
 async def has_openrouter_capacity(session: AsyncSession, limit: int) -> bool:
@@ -123,10 +125,10 @@ async def claim_next(
     session: AsyncSession, max_cost: Decimal | None = None, *,
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
     max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
-    stages: tuple[Stage, ...] = MODEL_STAGES,
+    stages: tuple[Stage, ...] = MODEL_STAGES, local_only: bool = False,
 ) -> ClaimedRun | None:
     async with session.begin():
-        uses_router = openrouter_run(stages)
+        uses_router = false() if local_only else and_(~Investigation.local_only, openrouter_run(stages))
         statement = (
             select(Investigation, uses_router)
             .where(
@@ -160,6 +162,7 @@ async def claim_next(
         now = await session.scalar(select(func.clock_timestamp()))
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
+        run.local_only = run.local_only or local_only
         run.uses_openrouter = is_openrouter
         run.lease_until = now + LEASE_DURATION
         if is_openrouter and max_cost is not None:
@@ -167,7 +170,7 @@ async def claim_next(
         return ClaimedRun(
             run.id, run.lease_until, lease_deadline, run.model_provider, run.model_name, run.incident_id,
             run.cost_limit, run.accounted_cost, run.model_profile, run.agent_profiles, run.provider_costs,
-            run.fallback_profiles,
+            run.fallback_profiles, run.local_only,
         )
 
 
@@ -204,7 +207,7 @@ async def save_cost(
 
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
-    provider_encryption_key: SecretStr | None = None,
+    provider_encryption_key: SecretStr | None = None, privacy: ProviderPrivacy = ProviderPrivacy(),
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
     openai_compatible: OpenAICompatibleAdapter | None = None,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
@@ -227,6 +230,7 @@ async def process_one(
     async with sessions() as session:
         claim = await claim_next(
             session, max_cost, max_auto_per_hour=max_auto_per_hour, max_concurrent=max_concurrent, stages=stages,
+            local_only=privacy.local_only,
         )
         if claim is None:
             return
@@ -243,7 +247,7 @@ async def process_one(
             models, fallbacks = await resolve_agent_models(
                 session, stages=stages, provider=claim.provider, model_name=claim.model_name,
                 model_profile=claim.model_profile, agent_profiles=claim.agent_profiles,
-                fallback_profiles=claim.fallback_profiles,
+                fallback_profiles=claim.fallback_profiles, privacy=privacy.for_run(claim.local_only),
                 openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
                 openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key,
             )
@@ -305,7 +309,7 @@ async def process_one(
                 results = {item.agent: item for item in state.results}
                 analysis.git_analysis = results.get(Analyst.GIT)
                 analysis.api_analysis = results.get(Analyst.API)
-        except (EvidenceConflictError, ReportGenerationError) as exc:
+        except (EvidenceConflictError, ReportGenerationError, ExternalProviderBlocked) as exc:
             error = str(exc)
         except Exception:
             logger.exception("Could not process investigation %s", investigation_id)

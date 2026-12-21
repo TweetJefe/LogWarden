@@ -305,3 +305,21 @@ async def test_provider_limits_are_optional_and_reset_independently(api):
     assert (await api.patch(path, json=GATEWAY)).status_code == 422
     assert (await api.patch(path, json={**GATEWAY, "max_cost_per_run": None})).status_code == 200
     assert (await api.patch(path, json={"max_cost_per_run": "1"})).status_code == 422
+
+
+async def test_local_policy_blocks_remote_probes_and_catalog_before_accessing_keys(api, provider_requests, monkeypatch):
+    paths = [await create(api, {**body, "api_key": KEY}) for body in (CLOUD, GATEWAY)]
+    local = await create(api, {
+        "name": "Local", "provider_type": "ollama", "base_url": "http://localhost:11434",
+    })
+    monkeypatch.setattr(settings, "llm_local_only", True)
+    monkeypatch.setattr(settings, "provider_encryption_key", None)
+    for path in paths:
+        assert (await api.get(path)).status_code == 200
+        for response in (await api.get(path + "/models"), await api.post(path + "/test")):
+            assert response.status_code == 409 and "local-only" in response.json()["detail"]
+            assert KEY not in response.text and "gateway.invalid" not in response.text
+    assert not provider_requests
+    assert (await api.post(local + "/test")).status_code == 200
+    assert (await api.get(local + "/models")).status_code == 200
+    assert [r.url.host for r in provider_requests] == ["127.0.0.1", "127.0.0.1"]

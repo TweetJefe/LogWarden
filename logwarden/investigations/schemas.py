@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from logwarden.evidence.items import ApiEvidence
 from logwarden.evidence.schemas import GitSnapshot
@@ -29,6 +29,7 @@ class InvestigationCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     incident_id: UUID
+    local_only: StrictBool = Field(default=False, description="Restrict this investigation to local model endpoints.")
     agent_profile_ids: AgentProfileIds = Field(default_factory=dict)
     fallback_profile_ids: FallbackProfileIds = Field(default_factory=list)
     model_profile_id: UUID | None = None
@@ -51,6 +52,7 @@ class InvestigationUpdate(BaseModel):
     model_provider: str | None = Field(default=None, min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
     model_profile_id: UUID | None = None
+    local_only: StrictBool | None = Field(default=None, description="Enable local-only mode before queuing.")
     fallback_profile_ids: FallbackProfileIds | None = Field(
         default=None, description="Ordered fallback profiles for all agents. An empty list disables fallback.",
     )
@@ -74,6 +76,7 @@ class InvestigationResponse(BaseModel):
     id: UUID
     incident_id: UUID
     status: InvestigationStatus
+    local_only: bool = False
     source: InvestigationSource = InvestigationSource.MANUAL
     triggered_at: datetime | None = None
     created_at: datetime

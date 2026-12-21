@@ -14,6 +14,7 @@ from logwarden.investigations.metrics import current_step
 from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.contracts import ModelRequest, PriceLimits, ProviderConfigurationError
 from logwarden.providers.factory import ModelFactory
+from logwarden.providers.privacy import ExternalProviderBlocked, ProviderPrivacy
 
 AGENT_TIMEOUT_SECONDS = 60
 HTTP_TIMEOUT_SECONDS = 30
@@ -29,6 +30,7 @@ class AgentModel:
     max_output_tokens: int | None = None
     connection: ConnectionLimits | None = None
     timeout_seconds: float | None = None
+    privacy: ProviderPrivacy = ProviderPrivacy()
 
 
 async def run_agent[Output: BaseModel](
@@ -58,8 +60,14 @@ async def run_agent[Output: BaseModel](
     try:
         async with (
             timeout,
-            httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS, trust_env=model.trust_env) as client,
+            httpx.AsyncClient(
+                timeout=HTTP_TIMEOUT_SECONDS, trust_env=model.trust_env and not model.privacy.local_only,
+                follow_redirects=False,
+            ) as client,
         ):
+            if model.privacy.local_only:
+                model.privacy.check_model(model.provider, model.model_name)
+                client.event_hooks["request"].append(model.privacy.guard_request)
             request = ModelRequest(
                 provider=model.provider, model_name=model.model_name, max_tokens=max_tokens, price_limits=prices,
             )
@@ -94,7 +102,7 @@ async def run_agent[Output: BaseModel](
             return result.output
     except RunLimitExceeded:
         raise
-    except ProviderConfigurationError as exc:
+    except (ProviderConfigurationError, ExternalProviderBlocked) as exc:
         raise ReportGenerationError(str(exc)) from None
     except TimeoutError:
         if run_limited and timeout.expired() and step is not None:

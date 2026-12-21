@@ -9,16 +9,16 @@ from logwarden.services.models import Service
 
 
 async def queue_automatic_investigations(
-    session: AsyncSession, service: Service, incidents: list[Incident], position: Position,
+    session: AsyncSession, service: Service, incidents: list[Incident], position: Position, local_only: bool = False,
 ) -> None:
     if not service.auto_investigation or not incidents:
         return
 
-    model = service.auto_openrouter_model
+    model = None if local_only else service.auto_openrouter_model
     queued_at = datetime.now(UTC)
     session.add_all(
         Investigation(
-            incident_id=incident.id,
+            incident_id=incident.id, local_only=local_only,
             model_provider="openrouter" if model else "local",
             model_name=model or "log-errors",
             queued_at=queued_at,

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +15,7 @@ from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.configuration import ProviderType
 from logwarden.providers.contracts import ModelProvider
 from logwarden.providers.factory import ModelFactory
+from logwarden.providers.privacy import ExternalProviderBlocked, ProviderPrivacy
 from logwarden.providers.repository import ProviderRepository
 from logwarden.providers.schemas import ProviderSettings
 from logwarden.providers.secrets import ProviderKeys, ProviderSecretError
@@ -26,10 +29,11 @@ async def resolve_provider(
     session: AsyncSession, provider: str, *, openrouter_api_key: SecretStr | None,
     ollama_base_url: str, openai_compatible: OpenAICompatibleAdapter | None,
     provider_encryption_key: SecretStr | None = None, profile: ProfileSnapshot | None = None,
+    privacy: ProviderPrivacy = ProviderPrivacy(),
 ) -> ModelProvider | None:
     adapter, _ = await _resolve_connection(
         session, provider, openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
-        openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
+        openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile, privacy=privacy,
     )
     return adapter
 
@@ -38,6 +42,7 @@ async def _resolve_connection(
     session: AsyncSession, provider: str, *, openrouter_api_key: SecretStr | None,
     ollama_base_url: str, openai_compatible: OpenAICompatibleAdapter | None,
     provider_encryption_key: SecretStr | None = None, profile: ProfileSnapshot | None = None,
+    privacy: ProviderPrivacy = ProviderPrivacy(),
 ) -> tuple[ModelProvider | None, ConnectionLimits | None]:
     try:
         kind = ProviderType(provider.casefold().replace("_", "-"))
@@ -45,6 +50,7 @@ async def _resolve_connection(
         return None, None
 
     fallback = openai_compatible or OpenAICompatibleAdapter()
+    default_url = ollama_base_url if kind == ProviderType.OLLAMA else fallback.base_url
     keys = ProviderKeys(provider_encryption_key, openrouter_api_key, fallback.base_url, fallback.api_key)
     api_key = None
     limits = None
@@ -59,6 +65,7 @@ async def _resolve_connection(
             raise ReportGenerationError(f"Provider {kind.value} is disabled")
         try:
             settings = ProviderSettings.model_validate(connection) if connection is not None else None
+            url = privacy.endpoint(kind, settings.base_url if settings else default_url)
             if connection is not None and settings is not None:
                 api_key = keys.resolve(connection, settings)
                 limits = ConnectionLimits.model_validate(connection)
@@ -70,14 +77,12 @@ async def _resolve_connection(
     if kind == ProviderType.OPENROUTER:
         return OpenRouterAdapter(api_key=api_key if settings is not None else openrouter_api_key), limits
     if kind == ProviderType.OLLAMA:
-        return OllamaAdapter(
-            base_url=settings.base_url if settings and settings.base_url else ollama_base_url, api_key=api_key,
-        ), limits
+        return OllamaAdapter(base_url=url or ollama_base_url, api_key=api_key), limits
 
     if settings is None:
-        return fallback, None
+        return replace(fallback, base_url=url), None
     return OpenAICompatibleAdapter(
-        base_url=settings.base_url,
+        base_url=url,
         api_key=api_key,
         output_mode=settings.output_mode or "native",
     ), limits
@@ -88,22 +93,23 @@ async def resolve_agent_models(
     model_profile: dict | None, agent_profiles: dict | None,
     openrouter_api_key: SecretStr | None, ollama_base_url: str,
     openai_compatible: OpenAICompatibleAdapter | None, provider_encryption_key: SecretStr | None,
-    fallback_profiles: list[dict] | None = None,
+    fallback_profiles: list[dict] | None = None, privacy: ProviderPrivacy = ProviderPrivacy(),
 ) -> tuple[dict[Stage, AgentModel], tuple[AgentModel, ...]]:
     resolved: dict[ProfileSnapshot | None, AgentModel] = {}
 
     async def resolve(profile: ProfileSnapshot | None) -> AgentModel | None:
         if profile in resolved:
             return resolved[profile]
+        privacy.check_model(profile.provider_type if profile else provider, profile.model_name if profile else model_name)
         adapter, connection = await _resolve_connection(
             session, profile.provider_type if profile else provider,
             openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
-            openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
+            openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile, privacy=privacy,
         )
         if adapter is None:
             return None
         resolved[profile] = AgentModel(
-            factory=ModelFactory([adapter]), provider=adapter.name, connection=connection,
+            factory=ModelFactory([adapter]), provider=adapter.name, connection=connection, privacy=privacy,
             model_name=profile.model_name if profile else model_name,
             trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
             temperature=profile.temperature if profile else None,
@@ -125,7 +131,7 @@ async def resolve_agent_models(
     for item in fallback_profiles or ():
         try:
             model = await resolve(ProfileSnapshot.model_validate(item))
-        except InactiveProfileError:
+        except (InactiveProfileError, ExternalProviderBlocked):
             continue
         if model is not None:
             fallbacks.append(model)

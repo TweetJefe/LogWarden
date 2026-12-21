@@ -742,3 +742,20 @@ async def test_notifications_before_signup_are_hidden(api, user, session):
     assert (await api.put(NOTICES + "/read", json={"ids": [event["id"]]})).status_code == 204
     async with session.begin():
         assert await session.get(NotificationRead, (UUID(event["id"]), user.id)) is None
+
+
+async def test_local_policy_keeps_existing_monitoring_offline(api, worker_sessions, tmp_path, monkeypatch):
+    prod, path = await enable_automation(api, worker_sessions, tmp_path, auto_openrouter_model="vendor/model")
+    monkeypatch.setattr(settings, "llm_local_only", True)
+    service_url = f"{SERVICES}/{prod['id']}"
+    assert (await api.patch(service_url, json={"auto_openrouter_model": "vendor/other"})).status_code == 409
+    assert (await api.post(SERVICES, json={**PRODUCTION, "auto_openrouter_model": "vendor/model"})).status_code == 409
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path, local_only=True)
+    run, = (await api.get(RUNS)).json()
+    assert run["model_provider"] == "local" and run["local_only"] and run["model_name"] == "log-errors"
+    await process_one(worker_sessions, LogSourceClient(settings), max_concurrent=0)
+    detail = (await api.get(f"{RUNS}/{run['id']}")).json()
+    assert detail["status"] == "completed" and detail["result"]["errors"]
+    assert detail["result"]["agent_metrics"] is None
+    assert (await api.patch(service_url, json={"auto_openrouter_model": None})).status_code == 200

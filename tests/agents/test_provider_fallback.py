@@ -107,9 +107,14 @@ async def test_shared_backup_keeps_one_connection_budget_for_parallel_stages(mon
 
 
 async def test_timeout_leaves_time_for_backup_and_repeated_models_are_skipped(monkeypatch):
-    monkeypatch.setattr("logwarden.workers.fallback.AGENT_TIMEOUT_SECONDS", 0.4)
+    monkeypatch.setattr("logwarden.workers.fallback.AGENT_TIMEOUT_SECONDS", 4)
     calls = []
+    timeouts = []
     reserve = backup()
+
+    async def timed_analyze(payload, *, model):
+        timeouts.append(model.timeout_seconds)
+        return await analyze(payload, model=model)
 
     async def send(self, request):
         model = json.loads(request.content)["model"]
@@ -121,12 +126,15 @@ async def test_timeout_leaves_time_for_backup_and_repeated_models_are_skipped(mo
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace()
     model = agent_model()
-    route = route_analyzer(analyze, Stage.LOG, trace, model, (model, reserve, reserve))
-    async with asyncio.timeout(3):
+    route = route_analyzer(timed_analyze, Stage.LOG, trace, model, (model, reserve, reserve))
+    async with asyncio.timeout(6):
         with trace.measure(Stage.LOG) as step:
             assert (await route("test")).summary == "success"
             step.status = AgentStatus.COMPLETED
     assert calls == [model.model_name, reserve.model_name]
+    primary_timeout, reserve_timeout = timeouts
+    assert primary_timeout == pytest.approx(2, abs=0.1)
+    assert 0 < reserve_timeout <= 4 - primary_timeout + 0.1
     first, second = trace.snapshot().steps
     assert first.status == "failed" and second.status == "completed" and second.fallback_trigger == "timeout"
 

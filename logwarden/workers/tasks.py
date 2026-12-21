@@ -22,7 +22,7 @@ sessions = async_sessionmaker(engine, expire_on_commit=False)
 def monitor_service_logs() -> None:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with asyncio.Runner(loop_factory=loop_factory) as runner:
-        runner.run(poll_logs(sessions, settings.log_source_root))
+        runner.run(poll_logs(sessions, settings.log_source_root, local_only=settings.llm_local_only))
 
 
 @app.task(name="logwarden.process_next_investigation")
@@ -31,7 +31,7 @@ def process_next_investigation() -> None:
     with asyncio.Runner(loop_factory=loop_factory) as runner:
         runner.run(process_one(
             sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key,
-            provider_encryption_key=settings.provider_encryption_key,
+            provider_encryption_key=settings.provider_encryption_key, privacy=settings.provider_privacy,
             ollama_base_url=settings.ollama_base_url,
             openai_compatible=OpenAICompatibleAdapter(
                 base_url=settings.openai_compatible_base_url,

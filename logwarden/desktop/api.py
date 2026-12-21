@@ -13,6 +13,7 @@ from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.schemas import IncidentCreate, IncidentResponse
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationDetail, InvestigationResponse
 from logwarden.investigations.usage import UsagePeriod, UsageSummary
+from logwarden.providers.privacy import BLOCKED_MESSAGE
 from logwarden.notifications.schemas import MarkRead, NotificationResponse, UnreadCount
 from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
 from logwarden.users.enums import UserRole
@@ -75,6 +76,7 @@ class DesktopApi:
             except ValueError:
                 pass
             messages = {
+                BLOCKED_MESSAGE: "Разрешены только локальные модели. Проверьте подключение и резервные профили.",
                 "Service not found": "Сервис не найден. Обновите список.",
                 "Service already exists in this environment": "Сервис с таким именем уже есть в этом окружении.",
                 "Service has related incidents and cannot be deleted": "У сервиса есть инциденты. Удаление недоступно.",
