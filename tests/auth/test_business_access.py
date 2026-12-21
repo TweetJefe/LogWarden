@@ -16,6 +16,7 @@ from logwarden.investigations.models import Investigation
 from logwarden.main import app
 from logwarden.monitoring.models import LogCursor
 from logwarden.notifications.models import Notification, NotificationRead
+from logwarden.providers.models import ProviderConfiguration
 from logwarden.services.models import Service
 from logwarden.users.enums import UserRole
 from logwarden.users.models import User
@@ -31,7 +32,15 @@ SERVICE = {"name": "billing", "environment": "staging", "log_path": "billing/app
 RULE_ID = uuid4()
 RULES = "/services/{service_id}/detection-rules"
 RULE = {"name": "Timeouts", "status_code": 504, "threshold": 3, "window_seconds": 60}
+PROVIDER_ID = uuid4()
+PROVIDER = {"name": "Local model", "provider_type": "ollama", "base_url": "http://local:11434"}
+PROVIDER_PATH = "/providers/{provider_id}"
 ROUTES = [
+    ("GET", "/providers", Permission.PROVIDER_MANAGE, None, 200),
+    ("GET", PROVIDER_PATH, Permission.PROVIDER_MANAGE, None, 200),
+    ("POST", "/providers", Permission.PROVIDER_MANAGE, PROVIDER, 201),
+    ("PATCH", PROVIDER_PATH, Permission.PROVIDER_MANAGE, {"is_enabled": False}, 200),
+    ("DELETE", PROVIDER_PATH, Permission.PROVIDER_MANAGE, None, 204),
     ("GET", "/notifications", Permission.NOTIFICATION_READ, None, 200),
     ("GET", "/notifications/unread-count", Permission.NOTIFICATION_READ, None, 200),
     ("PUT", "/notifications/read", Permission.NOTIFICATION_READ, {"ids": [str(uuid4())]}, 204),
@@ -88,6 +97,7 @@ def route_url(method, path, user_id=None):
         session_id=MANAGED_SESSION_ID,
         service_id=SERVICE_ID,
         rule_id=RULE_ID,
+        provider_id=PROVIDER_ID,
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
         investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
     )
@@ -98,8 +108,9 @@ async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
         for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
-                      Investigation, Evidence, Notification, NotificationRead):
+                      Investigation, Evidence, Notification, NotificationRead, ProviderConfiguration):
             await connection.run_sync(model.__table__.create)
+        session.add(ProviderConfiguration(id=PROVIDER_ID, name="Cloud", provider_type="openrouter"))
         session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))
         session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])

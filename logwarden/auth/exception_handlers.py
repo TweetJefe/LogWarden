@@ -85,6 +85,10 @@ async def validation_error_handler(
     exc: RequestValidationError,
 ) -> Response:
     endpoint = request.scope.get("endpoint")
+    if "providers" in getattr(request.scope.get("route"), "tags", ()):
+        return JSONResponse(
+            status_code=422, content={"detail": "Invalid provider request"}, headers=AUTH_HEADERS,
+        )
     if endpoint in (change_password, reset_user_password):
         return JSONResponse(
             status_code=422,

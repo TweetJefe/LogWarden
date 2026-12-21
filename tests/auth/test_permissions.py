@@ -34,6 +34,7 @@ EXPECTED_ROLES = {
     Permission.AUDIT_READ: ADMINS,
     Permission.SERVICE_READ: OPERATORS,
     Permission.SERVICE_MANAGE: ADMINS,
+    Permission.PROVIDER_MANAGE: ADMINS,
 }
 
 

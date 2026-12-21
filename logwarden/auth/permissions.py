@@ -31,6 +31,7 @@ class Permission(StrEnum):
     AUDIT_READ = "audit:read"
     SERVICE_READ = "service:read"
     SERVICE_MANAGE = "service:manage"
+    PROVIDER_MANAGE = "provider:manage"
 
 
 _VIEWER = frozenset({
@@ -65,6 +66,7 @@ _ADMIN = _ENGINEER | {
     Permission.AI_USAGE_READ,
     Permission.AUDIT_READ,
     Permission.SERVICE_MANAGE,
+    Permission.PROVIDER_MANAGE,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({

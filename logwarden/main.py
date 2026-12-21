@@ -35,6 +35,14 @@ from logwarden.investigations.exceptions import (
     InvestigationNotFoundError,
     ReportNotFoundError,
 )
+from logwarden.providers.exception_handlers import (
+    invalid_provider_handler,
+    provider_conflict_handler,
+    provider_not_found_handler,
+    provider_secret_handler,
+)
+from logwarden.providers.exceptions import InvalidProviderError, ProviderConflictError, ProviderNotFoundError
+from logwarden.providers.secrets import ProviderSecretError
 from logwarden.services.exception_handlers import (
     invalid_log_path_handler,
     service_conflict_handler,
@@ -76,5 +84,10 @@ app.add_exception_handler(ServiceConflictError, service_conflict_handler)
 
 app.add_exception_handler(RuleNotFoundError, rule_not_found_handler)
 app.add_exception_handler(MissingRuleFilterError, missing_rule_filter_handler)
+
+app.add_exception_handler(ProviderNotFoundError, provider_not_found_handler)
+app.add_exception_handler(ProviderConflictError, provider_conflict_handler)
+app.add_exception_handler(InvalidProviderError, invalid_provider_handler)
+app.add_exception_handler(ProviderSecretError, provider_secret_handler)
 
 app.include_router(api_router)

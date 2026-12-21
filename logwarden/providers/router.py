@@ -1,0 +1,51 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Query, status
+
+from logwarden.auth.authorization import AUTHORIZATION_RESPONSES
+from logwarden.providers.dependencies import ProviderServiceDependency
+from logwarden.providers.schemas import ProviderCreate, ProviderFilters, ProviderResponse, ProviderUpdate
+
+router = APIRouter(prefix="/providers", tags=["providers"], responses=AUTHORIZATION_RESPONSES)
+
+NOT_FOUND = {404: {"description": "Provider connection not found"}}
+WRITE_ERRORS = {
+    409: {"description": "Conflicting name, default connection or stored key"},
+    503: {"description": "Provider key storage unavailable"},
+}
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, responses=WRITE_ERRORS)
+async def create_provider(data: ProviderCreate, service: ProviderServiceDependency) -> ProviderResponse:
+    return await service.create(data)
+
+
+@router.get("")
+async def list_providers(
+    filters: Annotated[ProviderFilters, Query()], service: ProviderServiceDependency,
+) -> list[ProviderResponse]:
+    return await service.list_providers(filters)
+
+
+@router.get("/{provider_id}", responses=NOT_FOUND)
+async def get_provider(provider_id: UUID, service: ProviderServiceDependency) -> ProviderResponse:
+    return await service.get(provider_id)
+
+
+@router.patch(
+    "/{provider_id}", responses=NOT_FOUND | WRITE_ERRORS,
+    description="Setting is_default to true switches the default connection for this provider type atomically.",
+)
+async def update_provider(
+    provider_id: UUID, data: ProviderUpdate, service: ProviderServiceDependency,
+) -> ProviderResponse:
+    return await service.update(provider_id, data)
+
+
+@router.delete(
+    "/{provider_id}", status_code=status.HTTP_204_NO_CONTENT, responses=NOT_FOUND,
+    description="Deleting a default connection restores the worker environment settings for its provider type.",
+)
+async def delete_provider(provider_id: UUID, service: ProviderServiceDependency) -> None:
+    await service.delete(provider_id)

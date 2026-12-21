@@ -18,6 +18,10 @@ class ProviderSecretError(Exception):
     pass
 
 
+class InvalidProviderKeyError(ProviderSecretError):
+    pass
+
+
 def _cipher(master_key: SecretStr | None) -> AESGCM:
     if not master_key:
         raise ProviderSecretError("Set PROVIDER_ENCRYPTION_KEY to use stored provider keys")
@@ -42,7 +46,7 @@ def encrypt_api_key(
 ) -> bytes:
     value = api_key.get_secret_value().strip()
     if not 1 <= len(value) <= 4096 or not value.isascii() or not value.isprintable():
-        raise ProviderSecretError("Invalid provider API key")
+        raise InvalidProviderKeyError("Invalid provider API key")
     nonce = os.urandom(NONCE_SIZE)
     payload = _cipher(master_key).encrypt(nonce, value.encode(), _context(provider_id, settings))
     return VERSION + nonce + payload

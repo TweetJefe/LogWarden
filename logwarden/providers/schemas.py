@@ -1,4 +1,8 @@
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from datetime import datetime
+from typing import Self
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationInfo, field_validator, model_validator
 
 from logwarden.providers.configuration import CompatibleOutputMode, ProviderType, normalize_base_url
 
@@ -12,8 +16,15 @@ class ProviderSettings(BaseModel):
     provider_type: ProviderType
     base_url: str | None = Field(default=None, max_length=2048, validate_default=True)
     output_mode: CompatibleOutputMode | None = Field(default=None, validate_default=True)
-    is_enabled: bool = True
-    is_default: bool = False
+    is_enabled: StrictBool = True
+    is_default: StrictBool = False
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value: str) -> str:
+        if not value.isprintable():
+            raise ValueError("Invalid provider name")
+        return value
 
     @field_validator("base_url")
     @classmethod
@@ -38,3 +49,52 @@ class ProviderSettings(BaseModel):
         if value is not None:
             raise ValueError("Only OpenAI-compatible servers support configurable output modes")
         return None
+
+
+class ProviderCreate(ProviderSettings):
+    api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
+
+
+class ProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    provider_type: ProviderType | None = None
+    base_url: str | None = Field(default=None, max_length=2048)
+    output_mode: CompatibleOutputMode | None = None
+    is_enabled: StrictBool | None = None
+    is_default: StrictBool | None = None
+    api_key: SecretStr | None = Field(
+        default=None, exclude=True, repr=False,
+        description="Omit to keep the stored key, send null to clear it or a new key to replace it.",
+    )
+
+    @model_validator(mode="after")
+    def check_changes(self) -> Self:
+        required = self.model_fields_set - {"api_key", "base_url", "output_mode"}
+        if not self.model_fields_set or any(getattr(self, key) is None for key in required):
+            raise ValueError("Provide at least one field and omit unchanged fields")
+        return self
+
+    def apply_to(self, current: ProviderSettings) -> ProviderSettings:
+        changes = self.model_dump(exclude_unset=True)
+        if self.provider_type is not None and self.provider_type != current.provider_type:
+            changes.setdefault("base_url", None)
+            changes.setdefault("output_mode", None)
+        return ProviderSettings.model_validate(current.model_dump() | changes)
+
+
+class ProviderResponse(ProviderSettings):
+    id: UUID
+    created_at: datetime
+    updated_at: datetime
+    has_api_key: bool = Field(description="Whether a key is stored in PostgreSQL for this connection.")
+
+
+class ProviderFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_type: ProviderType | None = None
+    is_enabled: bool | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
