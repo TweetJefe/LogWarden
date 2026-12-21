@@ -1,5 +1,4 @@
 import json
-import time
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -10,18 +9,9 @@ from logwarden.detection.schemas import RuleCreate
 from logwarden.investigations.usage import UsagePeriod
 from logwarden.notifications.enums import NotificationKind
 from logwarden.services.schemas import ServiceCreate
-from tests.e2e.runtime import INVALID_CITATION_MODEL, REPORT_MODEL
+from tests.e2e.helpers import desktop_session, requests_for, wait_for, wait_for_run
+from tests.e2e.model_server import INVALID_CITATION_MODEL, REPORT_MODEL
 from tests.support.git_history import build_history
-
-
-def wait_for(description, check, timeout=25):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.15)
-    pytest.fail(f"Timed out waiting for {description}")
 
 
 def append_error(path, timestamp, message):
@@ -32,11 +22,6 @@ def append_error(path, timestamp, message):
     }
     with path.open("a", encoding="utf-8") as log:
         log.write(json.dumps(entry) + "\n")
-
-
-def requests_for(stack, model):
-    requests = (json.loads(path.read_text(encoding="utf-8")) for path in stack.workspace.glob("request-*.json"))
-    return [body for body in requests if body["model"] == model]
 
 
 def trigger(stack, client, name, model):
@@ -68,11 +53,7 @@ def trigger(stack, client, name, model):
     assert run.source == "automatic" and run.triggered_at == group.last_seen_at
     assert run.model_provider == "openrouter" and run.model_name == model
 
-    def finished():
-        detail = client.detail(run.id)
-        return detail if detail.status in {"completed", "failed"} else None
-
-    return service, incident, wait_for("a terminal investigation status", finished)
+    return service, incident, wait_for_run(client, run.id)
 
 
 @pytest.fixture(scope="module")
@@ -120,13 +101,11 @@ def test_from_log_to_report_and_inbox(stack, completed):
         only_run, = client.runs(incident.id, 0)
         assert only_run.id == run.id and only_run.triggered_at == group.first_seen_at
 
-        requests = requests_for(stack, run.model_name)
-        assert len(requests) == 4
+        calls = requests_for(stack, run.model_name)
+        assert len(calls) == 4
+        requests = [call["body"] for call in calls]
+        sizes = [call["size"] for call in calls]
         metrics = run.result.agent_metrics
-        sizes = [
-            path.stat().st_size for path in stack.workspace.glob("request-*.json")
-            if json.loads(path.read_text(encoding="utf-8"))["model"] == run.model_name
-        ]
         assert metrics.max_daily_cost == 2 and metrics.max_monthly_cost == 20
         assert metrics.max_cost == Decimal("0.10") and metrics.accounted_cost == Decimal("0.001")
         assert all(req["provider"]["max_price"] == {"prompt": 2, "completion": 6, "request": 0} for req in requests)
@@ -247,38 +226,8 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
     import tkinter as tk
     from tkinter import ttk
 
-    from logwarden.desktop.app import Desktop
-
     service, _, run = completed
-    ui = Desktop(desktop_root)
-    errors = []
-    desktop_root.report_callback_exception = lambda _, exc, tb: errors.append(exc)
-
-    def controls(kind, parent=ui.content):
-        for child in parent.winfo_children():
-            if isinstance(child, kind):
-                yield child
-            yield from controls(kind, child)
-
-    def click(button):
-        if isinstance(button, str):
-            button = next(item for item in controls(ttk.Button) if item.cget("text") == button)
-        button.invoke()
-
-        def idle():
-            desktop_root.update()
-            assert not errors, errors
-            return not ui.busy
-
-        wait_for("desktop request", idle, timeout=12)
-
-    try:
-        ui.address.set(stack.url)
-        _, username, password = controls(ttk.Entry)
-        username.insert(0, stack.credentials["username"])
-        password.insert(0, stack.credentials["password"])
-        click("Войти")
-        assert ui.api is not None, ui.notice.get()
+    with desktop_session(stack, desktop_root) as (ui, controls, click):
         before = ui.api.unread_count()
         click(ui.notifications.button)
         table, = controls(ttk.Treeview)
@@ -340,5 +289,3 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert "database timeout" in third_line
         click(ui.server)
         assert ui.api is None
-    finally:
-        ui.close()

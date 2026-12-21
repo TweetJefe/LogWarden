@@ -24,9 +24,9 @@ class Stack:
 def stack(tmp_path_factory):
     url = os.getenv("LOGWARDEN_TEST_DATABASE_URL")
     if not url:
-        pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to run the monitoring E2E tests")
+        pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to run the E2E tests")
 
-    workspace = tmp_path_factory.mktemp("monitoring")
+    workspace = tmp_path_factory.mktemp("logwarden")
     schema = "test_e2e_" + uuid4().hex
     scoped = make_url(url).update_query_dict({"options": f"-csearch_path={schema},pg_catalog"})
     credentials = {"username": "operator", "password": secrets.token_urlsafe(24)}
@@ -46,7 +46,7 @@ def stack(tmp_path_factory):
             writer.close()
             try:
                 if not reader.poll(60):
-                    pytest.fail("Timed out starting the monitoring test stack")
+                    pytest.fail("Timed out starting the E2E test stack")
                 yield Stack(reader.recv(), workspace, credentials)
             finally:
                 stop.set()
@@ -54,7 +54,7 @@ def stack(tmp_path_factory):
                 if process.is_alive():
                     process.terminate()
                     process.join(timeout=5)
-                assert process.exitcode == 0, f"Monitoring test stack exited with {process.exitcode}"
+                assert process.exitcode == 0, f"E2E test stack exited with {process.exitcode}"
         finally:
             with engine.begin() as connection:
                 connection.execute(DropSchema(schema, cascade=True))

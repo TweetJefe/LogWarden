@@ -1,12 +1,11 @@
 import asyncio
-import json
+import base64
 import os
 import secrets
 import socket
 import sys
 from pathlib import Path
 from unittest.mock import patch
-from uuid import uuid4
 
 import httpx
 import uvicorn
@@ -15,80 +14,9 @@ from alembic.config import Config
 from celery.beat import EmbeddedService, Scheduler
 from celery.contrib.testing.worker import start_worker
 
+from tests.e2e.model_server import provider_response
+
 PROJECT = Path(__file__).resolve().parents[2]
-REPORT_MODEL = "openai/gpt-4o-mini"
-INVALID_CITATION_MODEL = "openai/gpt-4o"
-
-
-async def openrouter_response(transport, request):
-    if request.url.host != "openrouter.ai" or request.url.path != "/api/v1/chat/completions":
-        raise AssertionError(f"Unexpected outbound request to {request.url.host}")
-    if request.headers.get("authorization") != "Bearer test-only":
-        raise AssertionError("Expected the worker's configured OpenRouter key")
-    body = json.loads(request.content)
-    pending = Path(f"request-{uuid4().hex}.tmp")
-    pending.write_bytes(request.content)
-    pending.replace(pending.with_suffix(".json"))
-
-    prompt, = [json.loads(message["content"]) for message in body["messages"] if message["role"] == "user"]
-    if isinstance(prompt, dict) and "findings" in prompt:
-        tokens = 400
-        report = {
-            "summary": "Pool change and checkout failures may be related",
-            "hypotheses": [{
-                "explanation": "A smaller pool may have delayed checkout",
-                "confidence": "low",
-                "finding_ids": ["log-1", "git-1", "api-1"],
-            }],
-            "next_steps": ["Compare pool usage with the deployment timeline"],
-        }
-    elif isinstance(prompt, dict) and "http_errors" in prompt:
-        tokens = 300
-        report = {
-            "summary": "Checkout returned HTTP 500",
-            "hypotheses": [{
-                "explanation": "The checkout endpoint may depend on an unavailable service",
-                "confidence": "low",
-                "line_numbers": prompt["http_errors"][0]["line_numbers"],
-            }],
-            "next_steps": ["Compare traces for checkout"],
-        }
-    elif isinstance(prompt, dict):
-        tokens = 200
-        report = {
-            "summary": "Check the pool change",
-            "hypotheses": [{
-                "explanation": "Pool size might affect timeouts",
-                "confidence": "low",
-                "commit_shas": [prompt["commits"][0]["sha"]],
-            }],
-            "next_steps": ["Compare the deployed revision"],
-        }
-    else:
-        tokens = 100
-        citation = {REPORT_MODEL: 3, INVALID_CITATION_MODEL: 2}[body["model"]]
-        report = {
-            "assessment": "hypotheses",
-            "summary": "Database timeout observed",
-            "hypotheses": [{
-                "explanation": "The connection pool may be saturated",
-                "confidence": "low",
-                "line_numbers": [citation],
-            }],
-            "next_steps": ["Check connection pool metrics"],
-        }
-    function = {"name": body["tools"][0]["function"]["name"], "arguments": json.dumps(report)}
-    return httpx.Response(200, json={
-        "id": "test", "provider": "OpenAI", "object": "chat.completion", "created": 1720000000,
-        "usage": {
-            "prompt_tokens": tokens, "completion_tokens": 15, "total_tokens": tokens + 15,
-            "cost": tokens / 1_000_000,
-        },
-        "model": body["model"], "choices": [{
-            "index": 0, "finish_reason": "tool_calls",
-            "message": {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": function}]},
-        }],
-    })
 
 
 async def serve(credentials, ready, stop):
@@ -134,6 +62,7 @@ def run_stack(database_url, workspace, credentials, ready, stop):
         OPENROUTER_BUDGET_WARNING_PERCENT="80",
         OPENROUTER_MAX_COST_PER_DAY="2", OPENROUTER_MAX_COST_PER_MONTH="20",
         OPENROUTER_MAX_PROMPT_PRICE_PER_MILLION="2", OPENROUTER_MAX_COMPLETION_PRICE_PER_MILLION="6",
+        LLM_LOCAL_ONLY="false", PROVIDER_ENCRYPTION_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
         JWT_SECRET_KEY=secrets.token_hex(32), OPENROUTER_API_KEY="test-only",
         REDIS_URL="memory://", CELERY_BROKER_URL="memory://",
         CELERY_BROKER_READ_URL="memory://", CELERY_BROKER_WRITE_URL="memory://",
@@ -149,7 +78,7 @@ def run_stack(database_url, workspace, credentials, ready, stop):
         name: {**entry, "schedule": 0.5} for name, entry in app.conf.beat_schedule.items()
     }
     factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
-    with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", openrouter_response):
+    with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", provider_response):
         with start_worker(app, pool="solo", concurrency=1, perform_ping_check=False, loglevel="ERROR"):
             beat = EmbeddedService(app, thread=True, scheduler_cls=Scheduler)
             beat.start()
