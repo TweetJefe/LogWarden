@@ -1,10 +1,22 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, JSON, Numeric, String, Text, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from logwarden.db.base import Base
 from logwarden.investigations.investigation_status import InvestigationSource, InvestigationStatus
+
+
+class OpenRouterSpend(Base):
+    __tablename__ = "openrouter_spend"
+    __table_args__ = (
+        CheckConstraint("period IN ('day', 'month')", name="ck_openrouter_spend_period"),
+        CheckConstraint("accounted_cost >= 0", name="ck_openrouter_spend_nonnegative"),
+    )
+
+    period: Mapped[str] = mapped_column(String(5), primary_key=True)
+    starts_on: Mapped[date] = mapped_column(primary_key=True)
+    accounted_cost: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
 
 
 class Investigation(Base):

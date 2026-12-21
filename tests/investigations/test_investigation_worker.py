@@ -19,6 +19,7 @@ from logwarden.incidents.models import Incident
 from logwarden.incidents.repository import IncidentRepository
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.investigations.cost_budget import CostChange
 from logwarden.investigations.exceptions import InvestigationConflictError, ReportGenerationError
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
@@ -133,7 +134,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                     session.add(recovery)
                 await service.start(recovery.id)
                 old_claim = await claim_next(session, Decimal("0.10"))
-                await save_cost(sessions, old_claim, Decimal("0.10"))
+                await save_cost(sessions, old_claim, CostChange(Decimal("0.10"), Decimal("0.10")))
                 async with session.begin():
                     recovery.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
                 with monkeypatch.context() as patch:
@@ -142,7 +143,7 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                     await process_one(sessions, source, openrouter_api_key=SecretStr("test-key"))
                     send.assert_not_awaited()
                 with pytest.raises(ReportGenerationError):
-                    await save_cost(sessions, old_claim, Decimal("0"))
+                    await save_cost(sessions, old_claim, CostChange(Decimal("0"), Decimal("-0.10")))
                 session.expire_all()
                 recovered = await service.get_by_id(old_claim.investigation_id)
                 assert recovered.status == "failed"

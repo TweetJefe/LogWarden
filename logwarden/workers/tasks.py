@@ -39,6 +39,8 @@ def process_next_investigation() -> None:
             max_input_bytes=settings.openrouter_max_input_bytes_per_run,
             run_timeout_seconds=settings.openrouter_run_timeout_seconds,
             max_cost=settings.openrouter_max_cost_per_run,
+            max_daily_cost=settings.openrouter_max_cost_per_day,
+            max_monthly_cost=settings.openrouter_max_cost_per_month,
             prompt_price=settings.openrouter_max_prompt_price_per_million,
             completion_price=settings.openrouter_max_completion_price_per_million,
         ))

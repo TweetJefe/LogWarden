@@ -48,8 +48,8 @@ async def estimate(transport):
 async def test_exact_limit_keeps_unknown_reserve_and_releases_free_response(monkeypatch, estimate):
     saved = []
 
-    async def save(amount):
-        saved.append(amount)
+    async def save(change):
+        saved.append(change.total)
 
     async def send(self, request):
         assert saved[-1] == estimate
@@ -171,6 +171,19 @@ async def test_disabled_budget_and_legacy_metrics(transport):
     old = AnalysisMetrics.model_validate({"duration_ms": 1, "steps": []})
     assert old.max_cost is None and old.accounted_cost is None
     assert "Бюджет расследования" not in format_agent_metrics(old)
+
+
+@pytest.mark.parametrize("period", ["day", "month"])
+def test_period_limit_settings(monkeypatch, period):
+    name = f"openrouter_max_cost_per_{period}"
+    monkeypatch.delenv(name.upper(), raising=False)
+    assert getattr(Settings(_env_file=None, database_url="test"), name) is None
+    monkeypatch.setenv(name.upper(), "0")
+    assert getattr(Settings(_env_file=None, database_url="test"), name) == 0
+    for invalid in ("-1", "NaN", "Infinity"):
+        monkeypatch.setenv(name.upper(), invalid)
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, database_url="test")
 
 
 def test_settings(monkeypatch):

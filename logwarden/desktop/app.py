@@ -55,6 +55,10 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
         lines.append(f"Бюджет расследования с резервом · {used} из {limit} кред.")
         if metrics.accounted_cost > metrics.max_cost:
             lines.append("Расход превысил лимит расследования.")
+    for name, cap in (("Суточный", metrics.max_daily_cost), ("Месячный", metrics.max_monthly_cost)):
+        if cap is not None:
+            amount = f"{cap.normalize():f}".replace(".", ",")
+            lines.append(f"{name} бюджет установки (UTC) · {amount} кред.")
     if metrics.run_timeout_seconds is not None:
         lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
     if metrics.max_input_bytes is not None:
@@ -67,7 +71,10 @@ def format_agent_metrics(metrics: AnalysisMetrics) -> str:
         parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
         if step.blocked_cost is not None:
             amount = f"{step.blocked_cost.normalize():f}".replace(".", ",")
-            parts.append(f"недостаточно средств для резерва {amount} кред.")
+            scope = {"day": "суточный бюджет", "month": "месячный бюджет"}.get(
+                step.blocked_cost_scope, "бюджет расследования",
+            )
+            parts.append(f"{scope} · недостаточно средств для резерва {amount} кред.")
         if step.deadline_exceeded:
             parts.append("истёк общий лимит времени")
         if step.limit_blocked:

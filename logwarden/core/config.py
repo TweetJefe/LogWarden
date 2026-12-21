@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     openrouter_max_input_bytes_per_run: int = Field(default=262144, ge=1)
     openrouter_run_timeout_seconds: int = Field(default=120, ge=1)
     openrouter_max_cost_per_run: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    openrouter_max_cost_per_day: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    openrouter_max_cost_per_month: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     openrouter_max_prompt_price_per_million: int = Field(default=1, ge=1)
     openrouter_max_completion_price_per_million: int = Field(default=5, ge=1)
     database_url: str

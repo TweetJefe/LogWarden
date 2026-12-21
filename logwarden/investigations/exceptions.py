@@ -52,7 +52,18 @@ class OutputTokenLimitExceeded(RequestLimitExceeded):
 
 
 class CostLimitExceeded(RequestLimitExceeded):
+    scope = "investigation"
     message = "Для запроса недостаточно средств в бюджете расследования."
+
+
+class DailyCostLimitExceeded(CostLimitExceeded):
+    scope = "day"
+    message = "Для запроса недостаточно средств в суточном бюджете OpenRouter."
+
+
+class MonthlyCostLimitExceeded(CostLimitExceeded):
+    scope = "month"
+    message = "Для запроса недостаточно средств в месячном бюджете OpenRouter."
 
 
 class InputSizeLimitExceeded(RequestLimitExceeded):

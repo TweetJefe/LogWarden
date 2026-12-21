@@ -3,9 +3,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from time import perf_counter_ns
+from typing import Literal
 
 from pydantic import Field
 
@@ -43,6 +45,7 @@ class StageMetrics(Contract):
     input_bytes: int | None = Field(default=None, ge=0)
     blocked_input_bytes: int | None = Field(default=None, gt=0)
     blocked_cost: Decimal | None = Field(default=None, gt=0)
+    blocked_cost_scope: Literal["investigation", "day", "month"] | None = None
     limit_blocked: bool = False
     deadline_exceeded: bool = False
     output_limit_blocked: bool = False
@@ -60,6 +63,8 @@ class AnalysisMetrics(Contract):
     max_input_bytes: int | None = Field(default=None, ge=1)
     run_timeout_seconds: int | None = Field(default=None, ge=1)
     max_cost: Decimal | None = Field(default=None, ge=0)
+    max_daily_cost: Decimal | None = Field(default=None, ge=0)
+    max_monthly_cost: Decimal | None = Field(default=None, ge=0)
     accounted_cost: Decimal | None = Field(default=None, ge=0)
 
 
@@ -105,6 +110,8 @@ class StepCounter:
     http_attempts: int = 0
     costs: list[Decimal] = field(default_factory=list)
     reserved_cost: Decimal = Decimal(0)
+    reserved_on: date | None = None
+    blocked_cost_scope: str | None = None
     blocked_cost: Decimal | None = None
     input_bytes: int = 0
     blocked_input_bytes: int | None = None
@@ -167,14 +174,15 @@ class StepCounter:
     async def _reserve_cost(self, cost: CostBudget, size: int, retry: bool) -> None:
         amount = cost.estimate(size, self.request_limit)
         try:
-            await cost.reserve(amount, retry=retry)
-        except CostLimitExceeded:
+            self.reserved_on = await cost.reserve(amount, retry=retry)
+        except CostLimitExceeded as exc:
+            self.blocked_cost_scope = exc.scope
             self.blocked_cost = amount
             raise
         try:
             self.check_deadline()
         except RunDeadlineExceeded:
-            await cost.settle(amount, Decimal(0))
+            await cost.settle(amount, Decimal(0), self.reserved_on)
             raise
         self.reserved_cost = amount
 
@@ -182,7 +190,7 @@ class StepCounter:
         self.costs.append(actual)
         if self.budget.cost is not None:
             async with self.budget.lock:
-                await self.budget.cost.settle(self.reserved_cost, actual)
+                await self.budget.cost.settle(self.reserved_cost, actual, self.reserved_on)
             self.reserved_cost = Decimal(0)
 
     def record_tokens(self, input_tokens: int, output_tokens: int) -> None:
@@ -235,7 +243,8 @@ class AnalysisTrace:
                 cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
                 if counter.costs else None,
                 input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,
-                blocked_cost=counter.blocked_cost, deadline_exceeded=counter.deadline_exceeded,
+                blocked_cost=counter.blocked_cost, blocked_cost_scope=counter.blocked_cost_scope,
+                deadline_exceeded=counter.deadline_exceeded,
                 limit_blocked=counter.limit_blocked, output_limit_blocked=counter.output_limit_blocked,
                 accounted_output_tokens=counter.accounted_output_tokens,
                 input_tokens=counter.input_tokens, output_tokens=counter.output_tokens,
@@ -250,11 +259,14 @@ class AnalysisTrace:
                 credits=sum((cost.credits for cost in costs), Decimal(0)),
                 attempts=sum(cost.attempts for cost in costs),
             )
+        budget = self._budget.cost
         return AnalysisMetrics(
             duration_ms=_elapsed_ms(self._start), max_http_attempts=self._budget.max_http_attempts,
             max_output_tokens=self._budget.max_output_tokens, max_input_bytes=self._budget.max_input_bytes,
             run_timeout_seconds=self._run_timeout_seconds,
-            max_cost=self._budget.cost.limit if self._budget.cost is not None else None,
-            accounted_cost=self._budget.cost.accounted if self._budget.cost is not None else None,
+            max_cost=budget.limit if budget else None,
+            max_daily_cost=budget.periods.day if budget else None,
+            max_monthly_cost=budget.periods.month if budget else None,
+            accounted_cost=budget.accounted if budget else None,
             steps=steps, cost=total,
         )
