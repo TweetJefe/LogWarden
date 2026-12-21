@@ -4,11 +4,15 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Protocol
 
+from pydantic import SecretStr
+
 from logwarden.deployment.docker_install import ConfirmDocker
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import DeploymentState
+from logwarden.users.schemas import UserCreate
 
 ConfirmDeployment = Callable[[DeploymentState], Awaitable[bool]]
+RequestAdmin = Callable[[DeploymentState], Awaitable[UserCreate | None]]
 ProgressHandler = Callable[[DeploymentState], None]
 
 
@@ -20,7 +24,9 @@ class CommandResult:
 
 
 class RemoteSession(Protocol):
-    async def execute(self, argv: tuple[str, ...], *, timeout: float) -> CommandResult: ...
+    async def execute(
+        self, argv: tuple[str, ...], *, timeout: float, stdin: SecretStr | None = None,
+    ) -> CommandResult: ...
 
     async def upload(self, content: bytes, destination: PurePosixPath, *, mode: int = 0o600) -> None: ...
 
@@ -32,5 +38,9 @@ class RemoteConnector(Protocol):
 class DeploymentEngine(Protocol):
     async def deploy(
         self, plan: DeploymentPlan, *, confirm: ConfirmDeployment, on_progress: ProgressHandler,
-        confirm_docker: ConfirmDocker | None = None,
+        confirm_docker: ConfirmDocker | None = None, request_admin: RequestAdmin | None = None,
+    ) -> DeploymentState: ...
+
+    async def resume_bootstrap(
+        self, state: DeploymentState, *, request_admin: RequestAdmin, on_progress: ProgressHandler,
     ) -> DeploymentState: ...

@@ -58,6 +58,10 @@ async def server(tmp_path):
 
     async def command(process):
         commands.append(process.command)
+        if process.command == "check-input":
+            value = await process.stdin.read()
+            process.exit(0 if value == "private stdin with spaces" else 1)
+            return
         if process.command == "wait":
             started.set()
             await process.wait_closed()

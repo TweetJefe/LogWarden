@@ -147,3 +147,13 @@ async def test_session_closes_without_reclassifying_caller_errors(server):
         async with server.connector.connect(server.target):
             raise OSError("caller")
     await asyncio.wait_for(server.closed.wait(), timeout=3)
+
+
+async def test_private_input_is_sent_over_stdin_with_eof(server):
+    secret = SecretStr("private stdin with spaces")
+    async with server.connector.connect(server.target) as session:
+        with pytest.raises(TypeError):
+            await session.execute(("check-input",), timeout=5, stdin=secret.get_secret_value())
+        result = await session.execute(("check-input",), timeout=5, stdin=secret)
+    assert result == CommandResult(0, "", "")
+    assert server.commands == ["check-input"]

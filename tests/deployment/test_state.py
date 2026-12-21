@@ -6,6 +6,7 @@ from logwarden.deployment.diagnostics import ServerDiagnostics
 from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.services import StartedServices
+from logwarden.users.enums import AdminBootstrapStatus
 from logwarden.deployment.state import (
     ConfigurationStatus,
     DeploymentState,
@@ -56,9 +57,12 @@ def test_installation_requires_confirmation_and_verification(pending):
         state.complete_step(DeploymentStep.START_SERVICES)
     services = StartedServices(healthy=("api", "beat", "postgres", "redis", "worker"), migration_exit_code=0)
     state = state.complete_start(services)
-    for step in (DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY):
-        assert state.status == DeploymentStatus.RUNNING and state.step == step
-        state = state.complete_step(step)
+    with pytest.raises(InvalidDeploymentTransition):
+        state.complete_step(DeploymentStep.BOOTSTRAP)
+    state = state.complete_bootstrap(AdminBootstrapStatus.CREATED)
+    assert state.status == DeploymentStatus.RUNNING and state.step == DeploymentStep.VERIFY
+    state = state.complete_step(DeploymentStep.VERIFY)
+    assert state.admin == AdminBootstrapStatus.CREATED
     assert state.status == DeploymentStatus.SUCCEEDED
     assert state.id == pending.id and state.plan == pending.plan
     assert DeploymentState.model_validate_json(state.model_dump_json()) == state

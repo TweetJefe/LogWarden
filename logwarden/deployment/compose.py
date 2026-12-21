@@ -40,6 +40,19 @@ def compose_command(state: DeploymentState) -> tuple[str, ...]:
     )
 
 
+async def verify_release(session: RemoteSession, state: DeploymentState) -> FailureCode | None:
+    if not state.diagnostics or not state.release:
+        raise InvalidDeploymentTransition("Missing release or server diagnostics")
+    failure = await verify_configuration(session, state.diagnostics)
+    if failure:
+        return failure
+    root = PurePosixPath(state.diagnostics.install_dir)
+    checked = await session.execute((
+        "/bin/sh", "-eu", "-c", CHECK_RELEASE, "logwarden", str(root), str(root / state.release.directory),
+    ), timeout=30)
+    return FailureCode.RELEASE_CONFLICT if checked.exit_code else None
+
+
 class ServiceStartup:
     def __init__(self, session: RemoteSession):
         self.session = session
@@ -48,16 +61,10 @@ class ServiceStartup:
         if state.status != DeploymentStatus.RUNNING or state.step != DeploymentStep.START_SERVICES:
             raise InvalidDeploymentTransition("Service startup requires the active start step")
         command = compose_command(state)
-        root = PurePosixPath(state.diagnostics.install_dir)
         try:
-            failure = await verify_configuration(self.session, state.diagnostics)
+            failure = await verify_release(self.session, state)
             if failure:
                 return state.fail(failure)
-            checked = await self.session.execute((
-                "/bin/sh", "-eu", "-c", CHECK_RELEASE, "logwarden", str(root), str(root / state.release.directory),
-            ), timeout=30)
-            if checked.exit_code:
-                return state.fail(FailureCode.RELEASE_CONFLICT)
             config = await self.session.execute((*command, "config", "--quiet"), timeout=30)
             if config.exit_code:
                 return state.fail(FailureCode.COMPOSE_INVALID)

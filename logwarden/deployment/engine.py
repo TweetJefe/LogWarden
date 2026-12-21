@@ -1,10 +1,11 @@
 import asyncio
 from pathlib import Path
 
+from logwarden.deployment.bootstrap import AdminBootstrap
 from logwarden.deployment.bundle import SOURCE_ROOT, BundleError
 from logwarden.deployment.compose import ServiceStartup
 from logwarden.deployment.configuration import ServerConfiguration
-from logwarden.deployment.contracts import ConfirmDeployment, ProgressHandler, RemoteConnector
+from logwarden.deployment.contracts import ConfirmDeployment, ProgressHandler, RemoteConnector, RequestAdmin
 from logwarden.deployment.diagnostics import ResourceTargets
 from logwarden.deployment.docker import DockerPreparation
 from logwarden.deployment.docker_install import ConfirmDocker
@@ -25,7 +26,7 @@ class SSHDeploymentEngine:
 
     async def deploy(
         self, plan: DeploymentPlan, *, confirm: ConfirmDeployment, on_progress: ProgressHandler,
-        confirm_docker: ConfirmDocker | None = None,
+        confirm_docker: ConfirmDocker | None = None, request_admin: RequestAdmin | None = None,
     ) -> DeploymentState:
         state = DeploymentState(plan=plan).start()
 
@@ -52,6 +53,8 @@ class SSHDeploymentEngine:
                     if state.status != DeploymentStatus.RUNNING:
                         break
                     advance(await stage.run(state))
+                if state.status == DeploymentStatus.RUNNING:
+                    advance(await AdminBootstrap(session).run(state, request_admin=request_admin))
         except BundleError:
             advance(state.fail(FailureCode.BUNDLE_INVALID))
         except SSHError as error:
@@ -64,3 +67,19 @@ class SSHDeploymentEngine:
                 advance(state.cancel())
             raise
         return state
+
+    async def resume_bootstrap(
+        self, state: DeploymentState, *, request_admin: RequestAdmin, on_progress: ProgressHandler,
+    ) -> DeploymentState:
+        active = state.resume_bootstrap()
+        on_progress(active)
+        try:
+            async with self.connector.connect(active.plan.server) as session:
+                result = await AdminBootstrap(session).run(active, request_admin=request_admin)
+        except SSHError as error:
+            result = active.fail(error.code)
+        except asyncio.CancelledError:
+            on_progress(active.cancel())
+            raise
+        on_progress(result)
+        return result

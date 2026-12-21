@@ -1,5 +1,6 @@
 import asyncio
 import sys
+from contextlib import asynccontextmanager
 from uuid import UUID
 
 import typer
@@ -8,7 +9,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from logwarden.providers.repository import ProviderRepository
 from logwarden.providers.secrets import ProviderSecretError, ProviderSecretService
-from logwarden.users.enums import UserRole
+from logwarden.users.enums import AdminBootstrapStatus, UserRole
 from logwarden.users.exceptions import UsernameTakenError
 from logwarden.users.schemas import UserCreate
 
@@ -22,28 +23,53 @@ app = typer.Typer(
 def main():
     """Manage LogWarden"""
 
-async def _create_admin(data: UserCreate) -> None:
+@asynccontextmanager
+async def _admin_service():
     from logwarden.auth.dependencies import get_password_service
     from logwarden.db.database import engine, session_factory
-    from logwarden.users.dependencies import (
-        get_user_repository,
-        get_user_service,
-    )
+    from logwarden.users.dependencies import get_user_repository, get_user_service
 
     try:
         async with session_factory() as session:
-            service = get_user_service(
-                repository = get_user_repository(session),
-                password_service = get_password_service()
-            )
-
-            await service.create_user(
-                data,
-                role = UserRole.ADMIN,
-            )
-
+            yield get_user_service(get_user_repository(session), get_password_service())
     finally:
         await engine.dispose()
+
+
+async def _create_admin(data: UserCreate) -> None:
+    async with _admin_service() as service:
+        await service.create_user(data, role=UserRole.ADMIN)
+
+
+async def _bootstrap_admin(data: UserCreate | None) -> AdminBootstrapStatus:
+    async with _admin_service() as service:
+        return await service.bootstrap_admin(data)
+
+
+@app.command("bootstrap-admin", help="Check first-run status or read the first administrator as JSON from stdin.")
+def bootstrap_admin(check: bool = typer.Option(False, "--check")):
+    data = None
+    if not check:
+        if sys.stdin.isatty():
+            typer.echo("Expected JSON over stdin.", err=True)
+            raise typer.Exit(code=2)
+        try:
+            payload = sys.stdin.read(4097)
+            if len(payload) > 4096:
+                raise ValueError
+            data = UserCreate.model_validate_json(payload)
+        except ValueError:
+            typer.echo("Invalid administrator input.", err=True)
+            raise typer.Exit(code=2) from None
+
+    factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    try:
+        status = asyncio.run(_bootstrap_admin(data), loop_factory=factory)
+    except (SQLAlchemyError, ValidationError, UsernameTakenError):
+        typer.echo("Administrator bootstrap failed.", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(status.value)
+
 
 @app.command("create-admin")
 def create_admin():

@@ -9,12 +9,14 @@ from logwarden.deployment.diagnostics import DiagnosticIssue, ServerDiagnostics
 from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan
 from logwarden.deployment.services import StartedServices
+from logwarden.users.enums import AdminBootstrapStatus
 
 
 class DeploymentStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     AWAITING_CONFIRMATION = "awaiting_confirmation"
+    AWAITING_ADMIN = "awaiting_admin"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -58,6 +60,9 @@ class FailureCode(StrEnum):
     CONFIGURATION_CONFLICT = "configuration_conflict"
     COMPOSE_INVALID = "compose_invalid"
     SERVICE_START_FAILED = "service_start_failed"
+    ADMIN_BOOTSTRAP_FAILED = "admin_bootstrap_failed"
+    ADMIN_RECOVERY_REQUIRED = "admin_recovery_required"
+    INVALID_ADMIN_INPUT = "invalid_admin_input"
 
 
 class InvalidDeploymentTransition(ValueError):
@@ -81,6 +86,7 @@ class DeploymentState(BaseModel):
     configuration: ConfigurationStatus | None = None
     release: Release | None = None
     services: StartedServices | None = None
+    admin: AdminBootstrapStatus | None = None
 
     @model_validator(mode="after")
     def check_state(self) -> Self:
@@ -114,6 +120,13 @@ class DeploymentState(BaseModel):
             raise ValueError("Unexpected release before upload")
         if (self.step in (DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY)) != (self.services is not None):
             raise ValueError("Service readiness must be established before bootstrap")
+        if self.status == DeploymentStatus.AWAITING_ADMIN and self.step != DeploymentStep.BOOTSTRAP:
+            raise ValueError("Administrator input requires the bootstrap step")
+        if self.step == DeploymentStep.VERIFY:
+            if self.admin not in (AdminBootstrapStatus.CREATED, AdminBootstrapStatus.EXISTING):
+                raise ValueError("An active administrator is required before verification")
+        elif self.admin is not None:
+            raise ValueError("Unexpected administrator result before verification")
         if self.status == DeploymentStatus.SUCCEEDED and self.step != DeploymentStep.VERIFY:
             raise ValueError("Deployment must pass verification")
         return self
@@ -124,7 +137,7 @@ class DeploymentState(BaseModel):
         return type(self)(
             id=self.id, plan=self.plan, status=status, step=step, failure=failure,
             diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration,
-            release=self.release, services=self.services,
+            release=self.release, services=self.services, admin=self.admin,
         )
 
     def _require(self, *allowed: DeploymentStatus) -> None:
@@ -149,6 +162,8 @@ class DeploymentState(BaseModel):
             raise InvalidDeploymentTransition("Use complete_upload with a verified release")
         if step == DeploymentStep.START_SERVICES:
             raise InvalidDeploymentTransition("Use complete_start with a service readiness report")
+        if step == DeploymentStep.BOOTSTRAP:
+            raise InvalidDeploymentTransition("Use complete_bootstrap with an administrator result")
         if step == DeploymentStep.VERIFY:
             return self._transition(DeploymentStatus.SUCCEEDED, step)
         return self._transition(DeploymentStatus.RUNNING, STEPS[STEPS.index(step) + 1])
@@ -212,10 +227,35 @@ class DeploymentState(BaseModel):
             release=self.release, services=services,
         )
 
+    def await_admin(self) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.BOOTSTRAP:
+            raise InvalidDeploymentTransition("Administrator input requires the bootstrap step")
+        return self._transition(DeploymentStatus.AWAITING_ADMIN, self.step)
+
+    def resume_bootstrap(self) -> Self:
+        self._require(DeploymentStatus.AWAITING_ADMIN)
+        return self._transition(DeploymentStatus.RUNNING, DeploymentStep.BOOTSTRAP)
+
+    def complete_bootstrap(self, status: AdminBootstrapStatus) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.BOOTSTRAP or status not in (
+            AdminBootstrapStatus.CREATED, AdminBootstrapStatus.EXISTING,
+        ):
+            raise InvalidDeploymentTransition("An active administrator is required to complete bootstrap")
+        return type(self)(
+            id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.VERIFY,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration,
+            release=self.release, services=self.services, admin=status,
+        )
+
     def fail(self, code: FailureCode) -> Self:
         self._require(DeploymentStatus.RUNNING)
         return self._transition(DeploymentStatus.FAILED, self.step, code)
 
     def cancel(self) -> Self:
-        self._require(DeploymentStatus.PENDING, DeploymentStatus.RUNNING, DeploymentStatus.AWAITING_CONFIRMATION)
+        self._require(
+            DeploymentStatus.PENDING, DeploymentStatus.RUNNING, DeploymentStatus.AWAITING_CONFIRMATION,
+            DeploymentStatus.AWAITING_ADMIN,
+        )
         return self._transition(DeploymentStatus.CANCELLED, self.step)

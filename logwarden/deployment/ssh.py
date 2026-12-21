@@ -113,7 +113,11 @@ class AsyncSSHSession:
         self._connection = connection
         self._upload_timeout = upload_timeout
 
-    async def execute(self, argv: tuple[str, ...], *, timeout: float) -> CommandResult:
+    async def execute(
+        self, argv: tuple[str, ...], *, timeout: float, stdin: SecretStr | None = None,
+    ) -> CommandResult:
+        if stdin is not None and not isinstance(stdin, SecretStr):
+            raise TypeError("Standard input must be wrapped in SecretStr")
         _check_timeout(timeout)
         if not isinstance(argv, tuple) or not argv or not argv[0] or any(
             not isinstance(arg, str) or "\x00" in arg for arg in argv
@@ -123,6 +127,9 @@ class AsyncSSHSession:
             async with asyncio.timeout(timeout):
                 process = await self._connection.create_process(shlex.join(argv), encoding="utf-8", errors="replace")
                 try:
+                    if stdin is not None:
+                        process.stdin.write(stdin.get_secret_value())
+                        await process.stdin.drain()
                     process.stdin.write_eof()
                     result = await process.wait()
                 finally:

@@ -17,6 +17,8 @@ from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import DeploymentStatus, DeploymentStep, FailureCode
 from logwarden.deployment.upload import PUBLISH
+from logwarden.users.enums import AdminBootstrapStatus
+from logwarden.users.schemas import UserCreate
 
 pytestmark = pytest.mark.anyio
 VERSION = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -30,6 +32,7 @@ class Server:
         self.actions = []
         self.fail_at = None
         self.needs_sudo = False
+        self.has_admin = True
 
     def record(self, action):
         assert self.open
@@ -52,7 +55,7 @@ class Server:
         assert mode == 0o600
         self.digest = hashlib.sha256(content).hexdigest()
 
-    async def execute(self, argv, *, timeout):
+    async def execute(self, argv, *, timeout, stdin=None):
         name = argv[0]
         if name == "test":
             if argv[1] == "-w":
@@ -100,6 +103,16 @@ class Server:
             self.record("ps")
             output = "\n".join(f"{service}|running|healthy|0" for service in ("api", "worker", "beat", "postgres", "redis"))
             output += "\nmigrations|exited||0"
+        elif "bootstrap-admin" in argv:
+            if "--check" in argv:
+                self.record("admin_check")
+                assert stdin is None
+                output = "existing" if self.has_admin else "required"
+            else:
+                self.record("admin_create")
+                assert stdin and not self.has_admin
+                self.has_admin = True
+                output = "created"
         elif name == "/bin/rm":
             self.record("cleanup")
             output = ""
@@ -108,7 +121,7 @@ class Server:
         return CommandResult(0, output + "\n", "sensitive-output")
 
 
-async def test_single_session_reports_real_steps_up_to_bootstrap():
+async def test_single_session_reports_real_steps_up_to_verification():
     remote = Server()
     progress = []
     confirm = AsyncMock(return_value=True)
@@ -118,12 +131,12 @@ async def test_single_session_reports_real_steps_up_to_bootstrap():
     assert remote.connections == [PLAN.server] and not remote.open
     assert remote.actions == [
         "connect", "diagnostics", "docker", "configure", "check_env", "sftp", "publish",
-        "check_env", "check_release", "config", "up", "ps",
+        "check_env", "check_release", "config", "up", "ps", "check_env", "check_release", "admin_check",
     ]
     assert [state.step for state in progress] == [
         DeploymentStep.CONNECT, DeploymentStep.DIAGNOSTICS, DeploymentStep.DIAGNOSTICS,
         DeploymentStep.PREPARE_DOCKER, DeploymentStep.CONFIGURE, DeploymentStep.UPLOAD,
-        DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP,
+        DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY,
     ]
     confirm.assert_awaited_once_with(progress[2])
     assert progress[2].status == DeploymentStatus.AWAITING_CONFIRMATION
@@ -131,6 +144,7 @@ async def test_single_session_reports_real_steps_up_to_bootstrap():
     confirm_docker.assert_not_awaited()
     assert result is progress[-1] and result.status == DeploymentStatus.RUNNING
     assert result.services and result.release.sha256 == remote.digest
+    assert result.admin == AdminBootstrapStatus.EXISTING
     assert all(state.id == result.id and "sensitive" not in state.model_dump_json() for state in progress)
 
 
@@ -165,6 +179,7 @@ async def test_separate_docker_consent(answer):
     ("docker", DeploymentStep.PREPARE_DOCKER), ("configure", DeploymentStep.CONFIGURE),
     ("sftp", DeploymentStep.UPLOAD), ("publish", DeploymentStep.UPLOAD),
     ("up", DeploymentStep.START_SERVICES), ("ps", DeploymentStep.START_SERVICES),
+    ("admin_check", DeploymentStep.BOOTSTRAP),
 ])
 async def test_first_transport_error_preserves_step_and_closes_connection(action, step):
     remote = Server()
@@ -195,3 +210,38 @@ async def test_task_cancellation_closes_session_and_propagates():
         await SSHDeploymentEngine(remote).deploy(PLAN, confirm=confirm, on_progress=progress.append)
     assert not remote.open and progress[-1].status == DeploymentStatus.CANCELLED
     assert remote.actions == ["connect", "diagnostics"]
+
+
+async def test_first_admin_can_be_supplied_in_the_same_session():
+    remote = Server()
+    remote.has_admin = False
+    progress = []
+    credentials = UserCreate(username="first_admin", password="Example password 119")
+    prompt = AsyncMock(return_value=credentials)
+    engine = SSHDeploymentEngine(remote)
+    state = await engine.deploy(
+        PLAN, confirm=AsyncMock(return_value=True), on_progress=progress.append, request_admin=prompt,
+    )
+    assert state.step == DeploymentStep.VERIFY and state.admin == AdminBootstrapStatus.CREATED
+    assert remote.connections == [PLAN.server] and not remote.open
+    assert remote.actions.count("admin_create") == 1
+    prompt.assert_awaited_once_with(progress[-2])
+    assert all(credentials.username not in event.model_dump_json() for event in progress)
+
+
+@pytest.mark.parametrize("already_created", [False, True])
+async def test_resume_only_rechecks_first_admin_without_reinstalling(already_created):
+    remote = Server()
+    remote.has_admin = False
+    progress = []
+    engine = SSHDeploymentEngine(remote)
+    waiting = await engine.deploy(PLAN, confirm=AsyncMock(return_value=True), on_progress=progress.append)
+    assert waiting.status == DeploymentStatus.AWAITING_ADMIN and not remote.open
+    remote.has_admin = already_created
+    prompt = AsyncMock(return_value=UserCreate(username="first_admin", password="Example password 119"))
+    result = await engine.resume_bootstrap(waiting, request_admin=prompt, on_progress=progress.append)
+    assert result.step == DeploymentStep.VERIFY and result.id == waiting.id
+    assert result.admin == (AdminBootstrapStatus.EXISTING if already_created else AdminBootstrapStatus.CREATED)
+    assert remote.actions.count("up") == remote.actions.count("sftp") == 1
+    assert remote.actions.count("admin_check") == 2 and prompt.await_count == int(not already_created)
+    assert remote.connections == [PLAN.server, PLAN.server] and not remote.open
