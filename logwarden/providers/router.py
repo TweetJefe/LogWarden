@@ -67,7 +67,8 @@ async def update_provider(
 
 
 @router.delete(
-    "/{provider_id}", status_code=status.HTTP_204_NO_CONTENT, responses=NOT_FOUND,
+    "/{provider_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses=NOT_FOUND | {409: {"description": "Provider connection is used by a model profile"}},
     description="Deleting a default connection restores the worker environment settings for its provider type.",
 )
 async def delete_provider(provider_id: UUID, service: ProviderServiceDependency) -> None:

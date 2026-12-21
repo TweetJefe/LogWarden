@@ -32,6 +32,8 @@ class Permission(StrEnum):
     SERVICE_READ = "service:read"
     SERVICE_MANAGE = "service:manage"
     PROVIDER_MANAGE = "provider:manage"
+    MODEL_PROFILE_READ = "model_profile:read"
+    MODEL_PROFILE_MANAGE = "model_profile:manage"
 
 
 _VIEWER = frozenset({
@@ -50,6 +52,7 @@ _ENGINEER = _VIEWER | {
     Permission.EVIDENCE_READ,
     Permission.EVIDENCE_CAPTURE,
     Permission.SERVICE_READ,
+    Permission.MODEL_PROFILE_READ,
 }
 
 _ADMIN = _ENGINEER | {
@@ -67,6 +70,7 @@ _ADMIN = _ENGINEER | {
     Permission.AUDIT_READ,
     Permission.SERVICE_MANAGE,
     Permission.PROVIDER_MANAGE,
+    Permission.MODEL_PROFILE_MANAGE,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({

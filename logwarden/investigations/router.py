@@ -23,6 +23,8 @@ router = APIRouter(prefix="/investigations", tags=["investigations"], responses=
 
 @router.post(
     "", response_model=InvestigationResponse, status_code=201,
+    description="Select model_profile_id or supply both model_provider and model_name.",
+    responses={404: {"description": "Incident or profile not found"}, 409: {"description": "Profile unavailable"}},
     dependencies=[Depends(require_permission(Permission.INVESTIGATION_CREATE))],
 )
 async def create_investigation(
@@ -59,7 +61,10 @@ async def get_usage(
 
 @router.post(
     "/{investigation_id}/start", response_model=InvestigationResponse, status_code=202,
-    responses={200: {"model": InvestigationResponse, "description": "Investigation already finished"}},
+    responses={
+        200: {"model": InvestigationResponse, "description": "Investigation already finished"},
+        409: {"description": "Selected model profile or connection is no longer available"},
+    },
     dependencies=[Depends(require_permission(Permission.INVESTIGATION_START))],
 )
 async def start_investigation(
@@ -112,6 +117,7 @@ async def download_report(
 
 @router.patch(
     "/{investigation_id}", response_model=InvestigationResponse,
+    responses={404: {"description": "Investigation or profile not found"}, 409: {"description": "Update conflict"}},
     dependencies=[Depends(require_permission(Permission.INVESTIGATION_UPDATE))],
 )
 async def update_investigation(

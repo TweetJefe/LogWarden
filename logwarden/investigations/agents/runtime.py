@@ -22,6 +22,8 @@ class AgentModel:
     provider: str
     model_name: str
     trust_env: bool = True
+    temperature: float | None = None
+    max_output_tokens: int | None = None
 
 
 async def run_agent[Output: BaseModel](
@@ -37,7 +39,8 @@ async def run_agent[Output: BaseModel](
         step.check_budget()
         step.prompt_version = spec.name
 
-    max_tokens = step.reserve_output(spec.max_tokens) if step is not None else spec.max_tokens
+    limit = min(spec.max_tokens, model.max_output_tokens) if model.max_output_tokens is not None else spec.max_tokens
+    max_tokens = step.reserve_output(limit) if step is not None else limit
     prices = None
     if step is not None and step.budget.cost is not None:
         prices = PriceLimits(
@@ -63,12 +66,15 @@ async def run_agent[Output: BaseModel](
 
                 client.event_hooks["request"].append(step.count_attempt)
                 client.event_hooks["response"].append(capture_cost)
+            settings = prepared.settings
+            if model.temperature is not None:
+                settings["temperature"] = model.temperature
             agent = Agent(
                 prepared.model,
                 name=spec.name,
                 output_type=spec.output_type,
                 instructions=spec.instructions,
-                model_settings=prepared.settings,
+                model_settings=settings,
                 retries=0,
             )
             usage = RunUsage()

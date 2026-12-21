@@ -37,6 +37,8 @@ class ProviderService:
                 yield
         except IntegrityError as exc:
             constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "fk_model_profiles_provider":
+                raise ProviderConflictError("Provider connection is used by a model profile") from None
             if constraint == "uq_provider_configurations_name":
                 raise ProviderConflictError("Provider name already exists") from None
             if constraint == "uq_provider_configurations_default":

@@ -5,6 +5,8 @@ from logwarden.integrations.ollama import OllamaAdapter
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.integrations.openrouter import OpenRouterAdapter
 from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.model_profiles.repository import ProfileRepository
+from logwarden.model_profiles.schemas import ProfileSnapshot
 from logwarden.providers.configuration import ProviderType
 from logwarden.providers.contracts import ModelProvider
 from logwarden.providers.repository import ProviderRepository
@@ -15,7 +17,7 @@ from logwarden.providers.secrets import ProviderKeys, ProviderSecretError
 async def resolve_provider(
     session: AsyncSession, provider: str, *, openrouter_api_key: SecretStr | None,
     ollama_base_url: str, openai_compatible: OpenAICompatibleAdapter | None,
-    provider_encryption_key: SecretStr | None = None,
+    provider_encryption_key: SecretStr | None = None, profile: ProfileSnapshot | None = None,
 ) -> ModelProvider | None:
     try:
         kind = ProviderType(provider.casefold().replace("_", "-"))
@@ -26,7 +28,12 @@ async def resolve_provider(
     keys = ProviderKeys(provider_encryption_key, openrouter_api_key, fallback.base_url, fallback.api_key)
     api_key = None
     async with session.begin():
-        connection = await ProviderRepository(session).get_default(kind, include_secret=True)
+        if profile is not None:
+            connection = await ProfileRepository(session).active_provider(profile, include_secret=True)
+            if connection is None or profile.provider_type != kind:
+                raise ReportGenerationError("Model profile or provider is no longer available")
+        else:
+            connection = await ProviderRepository(session).get_default(kind, include_secret=True)
         if connection is not None and not connection.is_enabled:
             raise ReportGenerationError(f"Provider {kind.value} is disabled")
         try:

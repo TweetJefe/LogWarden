@@ -36,6 +36,7 @@ from logwarden.investigations.models import Investigation
 from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
 from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
+from logwarden.model_profiles.schemas import ProfileSnapshot
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
 from logwarden.providers.factory import ModelFactory
@@ -73,6 +74,7 @@ class ClaimedRun(NamedTuple):
     incident_id: UUID
     cost_limit: Decimal | None
     accounted_cost: Decimal
+    model_profile: dict | None = None
 
 
 async def has_openrouter_capacity(session: AsyncSession, limit: int) -> bool:
@@ -142,7 +144,7 @@ async def claim_next(
             run.cost_limit = max_cost if run.cost_limit is None else min(max_cost, run.cost_limit)
         return ClaimedRun(
             run.id, run.lease_until, lease_deadline, run.model_provider, run.model_name, run.incident_id,
-            run.cost_limit, run.accounted_cost,
+            run.cost_limit, run.accounted_cost, run.model_profile,
         )
 
 
@@ -205,16 +207,19 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
+            profile = ProfileSnapshot.model_validate(claim.model_profile) if claim.model_profile is not None else None
             adapter = await resolve_provider(
                 session, claim.provider, openrouter_api_key=openrouter_api_key,
                 ollama_base_url=ollama_base_url, openai_compatible=openai_compatible,
-                provider_encryption_key=provider_encryption_key,
+                provider_encryption_key=provider_encryption_key, profile=profile,
             )
             if adapter is not None:
                 is_openrouter = adapter.name.casefold() == "openrouter"
                 model = AgentModel(
                     factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name,
                     trust_env=is_openrouter,
+                    temperature=profile.temperature if profile else None,
+                    max_output_tokens=profile.max_output_tokens if profile else None,
                 )
                 analyze = partial(analyze_logs, model=model)
                 git_analyzer = None

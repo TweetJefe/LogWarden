@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -26,6 +27,25 @@ async def run_stage(trace, stage):
     with trace.measure(stage) as step:
         await run_agent(SPEC, "input", model=agent_model())
         step.status = AgentStatus.COMPLETED
+
+
+@pytest.mark.parametrize("profile_limit, budget, expected", [(40, 100, 40), (500, 60, 60), (500, 600, SPEC.max_tokens)])
+async def test_model_profile_respects_stricter_limits(monkeypatch, profile_limit, budget, expected):
+    calls = []
+
+    async def send(self, request):
+        calls.append(request)
+        return responded(request, {"summary": "done"}, 20)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    model = replace(agent_model(), temperature=0.0, max_output_tokens=profile_limit)
+    trace = AnalysisTrace(max_output_tokens=budget)
+    with trace.measure(Stage.LOG) as step:
+        await run_agent(SPEC, "input", model=model)
+        step.status = AgentStatus.COMPLETED
+    request, = calls
+    assert output_limit(request) == expected
+    assert json.loads(request.content)["temperature"] == 0.0
 
 
 async def test_unused_tokens_return_to_budget_after_confirmed_response(monkeypatch):

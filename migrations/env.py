@@ -10,6 +10,7 @@ from logwarden.investigations.models import Investigation
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 from logwarden.logs.models import LogArtifact
+from logwarden.model_profiles.models import ModelProfile
 from logwarden.monitoring.models import LogCursor
 from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.providers.models import ProviderConfiguration

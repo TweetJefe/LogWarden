@@ -85,7 +85,10 @@ async def validation_error_handler(
     exc: RequestValidationError,
 ) -> Response:
     endpoint = request.scope.get("endpoint")
-    if "providers" in getattr(request.scope.get("route"), "tags", ()):
+    tags = getattr(request.scope.get("route"), "tags", ())
+    if "model-profiles" in tags:
+        return JSONResponse(status_code=422, content={"detail": "Invalid model profile request"}, headers=AUTH_HEADERS)
+    if "providers" in tags:
         return JSONResponse(
             status_code=422, content={"detail": "Invalid provider request"}, headers=AUTH_HEADERS,
         )

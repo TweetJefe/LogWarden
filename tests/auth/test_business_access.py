@@ -14,6 +14,7 @@ from logwarden.evidence.models import Evidence
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
+from logwarden.model_profiles.models import ModelProfile
 from logwarden.monitoring.models import LogCursor
 from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.providers.models import ProviderConfiguration
@@ -35,7 +36,15 @@ RULE = {"name": "Timeouts", "status_code": 504, "threshold": 3, "window_seconds"
 PROVIDER_ID = uuid4()
 PROVIDER = {"name": "Local model", "provider_type": "ollama", "base_url": "http://local:11434"}
 PROVIDER_PATH = "/providers/{provider_id}"
+PROFILE_ID, PROFILE_PROVIDER_ID = uuid4(), uuid4()
+PROFILE = {"name": "First", "model_name": "team/llm", "provider_id": str(PROFILE_PROVIDER_ID)}
+PROFILE_PATH = "/model-profiles/{profile_id}"
 ROUTES = [
+    ("GET", "/model-profiles", Permission.MODEL_PROFILE_READ, None, 200),
+    ("GET", PROFILE_PATH, Permission.MODEL_PROFILE_READ, None, 200),
+    ("POST", "/model-profiles", Permission.MODEL_PROFILE_MANAGE, PROFILE, 201),
+    ("PATCH", PROFILE_PATH, Permission.MODEL_PROFILE_MANAGE, {"is_enabled": False}, 200),
+    ("DELETE", PROFILE_PATH, Permission.MODEL_PROFILE_MANAGE, None, 204),
     ("GET", "/providers", Permission.PROVIDER_MANAGE, None, 200),
     ("GET", PROVIDER_PATH, Permission.PROVIDER_MANAGE, None, 200),
     ("POST", "/providers", Permission.PROVIDER_MANAGE, PROVIDER, 201),
@@ -100,6 +109,7 @@ def route_url(method, path, user_id=None):
         service_id=SERVICE_ID,
         rule_id=RULE_ID,
         provider_id=PROVIDER_ID,
+        profile_id=PROFILE_ID,
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
         investigation_id=DELETE_RUN_ID if method == "DELETE" else RUN_ID,
     )
@@ -110,8 +120,11 @@ async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
         for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
-                      Investigation, Evidence, Notification, NotificationRead, ProviderConfiguration):
+                      Investigation, Evidence, Notification, NotificationRead, ProviderConfiguration, ModelProfile):
             await connection.run_sync(model.__table__.create)
+        session.add(ProviderConfiguration(id=PROFILE_PROVIDER_ID, name="Profile provider", provider_type="openrouter"))
+        await session.flush()
+        session.add(ModelProfile(id=PROFILE_ID, name="Seed", provider_id=PROFILE_PROVIDER_ID, model_name="seed"))
         session.add(ProviderConfiguration(id=PROVIDER_ID, name="Cloud", provider_type="openrouter"))
         session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))

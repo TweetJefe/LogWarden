@@ -17,8 +17,18 @@ class InvestigationCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     incident_id: UUID
-    model_provider: str = Field(min_length=1)
-    model_name: str = Field(min_length=1)
+    model_profile_id: UUID | None = None
+    model_provider: str | None = Field(default=None, min_length=1)
+    model_name: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def select_model(self) -> "InvestigationCreate":
+        if self.model_profile_id is not None:
+            if self.model_provider is not None or self.model_name is not None:
+                raise ValueError("A model profile cannot be combined with manual model settings")
+        elif self.model_provider is None or self.model_name is None:
+            raise ValueError("Provide model_profile_id or both model_provider and model_name")
+        return self
 
 
 class InvestigationUpdate(BaseModel):
@@ -26,9 +36,12 @@ class InvestigationUpdate(BaseModel):
 
     model_provider: str | None = Field(default=None, min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
+    model_profile_id: UUID | None = None
 
     @model_validator(mode="after")
     def reject_explicit_nulls(self) -> "InvestigationUpdate":
+        if self.model_profile_id is not None and len(self.model_fields_set) != 1:
+            raise ValueError("A model profile cannot be combined with manual model settings")
         for field_name in self.model_fields_set:
             if getattr(self, field_name) is None:
                 raise ValueError(f"Field '{field_name}' cannot be null")
@@ -47,6 +60,7 @@ class InvestigationResponse(BaseModel):
     queued_at: datetime | None
     started_at: datetime | None
     finished_at: datetime | None
+    model_profile_id: UUID | None = None
     model_provider: str
     model_name: str
     error_message: str | None

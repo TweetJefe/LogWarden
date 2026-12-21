@@ -24,6 +24,7 @@ from logwarden.investigations.exceptions import InvestigationConflictError, Repo
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.repository import InvestigationRepository
 from logwarden.investigations.service import InvestigationService
+from logwarden.model_profiles.repository import ProfileRepository
 from logwarden.reports.schemas import ReportDraft
 from logwarden.workers.runner import claim_next, process_one, save_cost
 from tests.support.git_history import build_history
@@ -68,7 +69,9 @@ async def check_lifecycle(tmp_path, url, monkeypatch):
                 incident_id = incident.id
                 first_id, second_id = first.id, second.id
                 occurred_at = incident.created_at
-                service = InvestigationService(InvestigationRepository(session), IncidentRepository(session))
+                service = InvestigationService(
+                    InvestigationRepository(session), IncidentRepository(session), ProfileRepository(session),
+                )
                 started = await service.start(first_id)
                 assert started.status == "pending" and started.queued_at is not None
                 assert (await service.start(first_id)).queued_at == started.queued_at

@@ -18,6 +18,10 @@ from logwarden.investigations.schemas import (
     InvestigationUpdate,
 )
 from logwarden.investigations.usage import UsagePeriod, UsageSummary
+from logwarden.model_profiles.exceptions import ProfileConflictError
+from logwarden.model_profiles.repository import ProfileRepository
+from logwarden.model_profiles.schemas import ProfileSnapshot
+from logwarden.model_profiles.service import snapshot_profile
 from logwarden.reports.models import Report
 
 
@@ -25,16 +29,30 @@ class InvestigationService:
     def __init__(
         self, repository: InvestigationRepository,
         incident_repository: IncidentRepository,
+        profiles: ProfileRepository,
     ):
         self.repository = repository
         self.incident_repository = incident_repository
+        self.profiles = profiles
+
+    async def _profile_settings(self, profile_id: UUID) -> dict:
+        profile = await snapshot_profile(self.profiles, profile_id)
+        return {
+            "model_profile": profile.model_dump(mode="json"),
+            "model_provider": profile.provider_type.value,
+            "model_name": profile.model_name,
+        }
 
     async def create(self, data: InvestigationCreate) -> InvestigationResponse:
         async with self.repository.session.begin():
             incident = await self.incident_repository.get_incident_by_id(data.incident_id)
             if incident is None:
                 raise IncidentNotFoundError(data.incident_id)
-            entity = Investigation(**data.model_dump())
+            if data.model_profile_id is not None:
+                values = await self._profile_settings(data.model_profile_id)
+            else:
+                values = {"model_provider": data.model_provider, "model_name": data.model_name}
+            entity = Investigation(incident_id=data.incident_id, **values)
             created = await self.repository.create(entity)
             response = InvestigationResponse.model_validate(created)
         return response
@@ -45,6 +63,10 @@ class InvestigationService:
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
             if entity.status == InvestigationStatus.PENDING and entity.queued_at is None:
+                if entity.model_profile is not None:
+                    profile = ProfileSnapshot.model_validate(entity.model_profile)
+                    if await self.profiles.active_provider(profile) is None:
+                        raise ProfileConflictError("Model profile or provider is no longer available")
                 entity.queued_at = datetime.now(timezone.utc)
             return InvestigationResponse.model_validate(entity)
 
@@ -88,9 +110,15 @@ class InvestigationService:
                 raise InvestigationNotFoundError(investigation_id)
             if entity.status != InvestigationStatus.PENDING or entity.queued_at is not None:
                 raise InvestigationConflictError(investigation_id)
-            updated = await self.repository.update(
-                entity, data.model_dump(exclude_unset=True),
-            )
+            if data.model_profile_id is not None:
+                changes = await self._profile_settings(data.model_profile_id)
+            else:
+                changes = data.model_dump(exclude_unset=True)
+                if entity.model_profile is not None and changes:
+                    if data.model_provider is None or data.model_name is None:
+                        raise ProfileConflictError("Specify both provider and model to replace a profile")
+                    changes["model_profile"] = None
+            updated = await self.repository.update(entity, changes)
             response = InvestigationResponse.model_validate(updated)
         return response
 

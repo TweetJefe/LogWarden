@@ -15,6 +15,7 @@ def audit(
     user_id: UUID | None = None,
     target_user_id: UUID | None = None,
     provider_id: UUID | None = None,
+    profile_id: UUID | None = None,
     scope: LoginScope | None = None,
     permission: Permission | None = None,
     warning: bool = False,
@@ -31,6 +32,8 @@ def audit(
         record["provider_id"] = str(provider_id)
     if permission is not None:
         record["permission"] = permission.value
+    if profile_id is not None:
+        record["profile_id"] = str(profile_id)
     if scope is not None:
         record["source_tag"] = scope.source.hex()[:16]
         record["account_tag"] = scope.account.hex()[:16]
