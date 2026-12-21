@@ -48,6 +48,8 @@ class Investigation(Base):
     cost_limit: Mapped[Decimal | None] = mapped_column(Numeric)
     accounted_cost: Mapped[Decimal] = mapped_column(Numeric, server_default=text("0"))
     model_profile: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    agent_profiles: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    uses_openrouter: Mapped[bool | None]
     result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
     id: Mapped[UUID] = mapped_column(
@@ -106,6 +108,10 @@ class Investigation(Base):
     @property
     def model_profile_id(self) -> UUID | None:
         return UUID(self.model_profile["id"]) if self.model_profile is not None else None
+
+    @property
+    def agent_profile_ids(self) -> dict[str, UUID]:
+        return {stage: UUID(profile["id"]) for stage, profile in (self.agent_profiles or {}).items()}
 
     @property
     def source(self) -> InvestigationSource:

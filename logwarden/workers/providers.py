@@ -4,11 +4,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from logwarden.integrations.ollama import OllamaAdapter
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.integrations.openrouter import OpenRouterAdapter
+from logwarden.investigations.agents.runtime import AgentModel
 from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.investigations.metrics import Stage
 from logwarden.model_profiles.repository import ProfileRepository
 from logwarden.model_profiles.schemas import ProfileSnapshot
 from logwarden.providers.configuration import ProviderType
 from logwarden.providers.contracts import ModelProvider
+from logwarden.providers.factory import ModelFactory
 from logwarden.providers.repository import ProviderRepository
 from logwarden.providers.schemas import ProviderSettings
 from logwarden.providers.secrets import ProviderKeys, ProviderSecretError
@@ -59,3 +62,35 @@ async def resolve_provider(
         api_key=api_key,
         output_mode=settings.output_mode or "native",
     )
+
+
+async def resolve_agent_models(
+    session: AsyncSession, *, stages: tuple[Stage, ...], provider: str, model_name: str,
+    model_profile: dict | None, agent_profiles: dict | None,
+    openrouter_api_key: SecretStr | None, ollama_base_url: str,
+    openai_compatible: OpenAICompatibleAdapter | None, provider_encryption_key: SecretStr | None,
+) -> dict[Stage, AgentModel]:
+    models = {}
+    resolved: dict[ProfileSnapshot | None, AgentModel] = {}
+    for stage in stages:
+        selected = (agent_profiles or {}).get(stage, model_profile)
+        profile = ProfileSnapshot.model_validate(selected) if selected is not None else None
+        if profile not in resolved:
+            adapter = await resolve_provider(
+                session, profile.provider_type if profile else provider,
+                openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
+                openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key, profile=profile,
+            )
+            if adapter is None:
+                if agent_profiles:
+                    raise ReportGenerationError("Agent profiles require an LLM provider")
+                return {}
+            resolved[profile] = AgentModel(
+                factory=ModelFactory([adapter]), provider=adapter.name,
+                model_name=profile.model_name if profile else model_name,
+                trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
+                temperature=profile.temperature if profile else None,
+                max_output_tokens=profile.max_output_tokens if profile else None,
+            )
+        models[stage] = resolved[profile]
+    return models

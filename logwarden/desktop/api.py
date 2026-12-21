@@ -203,7 +203,7 @@ class DesktopApi:
                             params={"incident_id": str(incident_id), "offset": offset, "limit": PAGE_SIZE + 1})
 
     def create_run(self, data: InvestigationCreate):
-        return self.request("POST", "investigations", InvestigationResponse, json=data.model_dump(mode="json", exclude_none=True))
+        return self.request("POST", "investigations", InvestigationResponse, json=data.model_dump(mode="json", exclude_defaults=True))
 
     def start(self, run_id: UUID):
         return self.request("POST", f"investigations/{run_id}/start", InvestigationResponse)

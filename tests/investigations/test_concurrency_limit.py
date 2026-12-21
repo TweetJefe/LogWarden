@@ -10,6 +10,7 @@ from sqlalchemy import func, update
 from logwarden.core.config import Settings
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
+from logwarden.investigations.metrics import Stage
 from logwarden.investigations.models import Investigation
 from logwarden.workers import runner
 from tests.investigations.worker_queue import enqueue
@@ -74,6 +75,18 @@ async def test_full_limit_only_allows_local_runs(sessions, automatic):
     assert await claim(sessions) is None
     await finish(sessions, first, Status.FAILED)
     assert (await claim(sessions)).investigation_id == waiting
+
+
+async def test_concurrency_counts_only_active_openrouter_stages(sessions):
+    mixed = await enqueue(sessions, 1, provider="ollama", automatic=False)
+    cloud = await enqueue(sessions, 2, automatic=False)
+    async with sessions.begin() as session:
+        run = await session.get(Investigation, mixed)
+        run.agent_profiles = {"git": {"provider_type": "openrouter"}}
+    async with sessions() as session:
+        local = await runner.claim_next(session, max_concurrent=0, stages=(Stage.LOG,))
+        assert local.investigation_id == mixed
+    assert (await claim(sessions, limit=1)).investigation_id == cloud
 
 
 async def test_hourly_fallback_respects_concurrent_limit(sessions):

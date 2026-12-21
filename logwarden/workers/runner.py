@@ -26,27 +26,37 @@ from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.investigator import analyze_root_cause
 from logwarden.investigations.agents.log_analyst import analyze_logs
-from logwarden.investigations.agents.runtime import AgentModel
 from logwarden.investigations.cost_budget import CostBudget, CostChange, PeriodLimits
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.workflow import run_investigation
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
-from logwarden.investigations.metrics import AnalysisTrace
+from logwarden.investigations.metrics import AnalysisTrace, Stage
 from logwarden.investigations.models import Investigation
 from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
 from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
-from logwarden.model_profiles.schemas import ProfileSnapshot
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
-from logwarden.providers.factory import ModelFactory
-from logwarden.workers.providers import resolve_provider
+from logwarden.workers.providers import resolve_agent_models
 from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_budget
 
 logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
 OPENROUTER_CLAIM_LOCK = int.from_bytes(b"LWAIRate", "big")
-OPENROUTER_RUN = func.lower(Investigation.model_provider) == "openrouter"
+MODEL_STAGES = (Stage.LOG, Stage.GIT, Stage.API, Stage.INVESTIGATOR)
+
+
+def openrouter_run(stages: tuple[Stage, ...]):
+    return or_(*(
+        func.coalesce(
+            Investigation.agent_profiles[stage.value]["provider_type"].as_string(),
+            func.lower(Investigation.model_provider),
+        ) == "openrouter"
+        for stage in stages
+    ))
+
+
+OPENROUTER_RUN = func.coalesce(Investigation.uses_openrouter, openrouter_run(MODEL_STAGES))
 AUTOMATIC_OPENROUTER = and_(OPENROUTER_RUN, Investigation.triggered_at.is_not(None))
 
 
@@ -75,6 +85,7 @@ class ClaimedRun(NamedTuple):
     cost_limit: Decimal | None
     accounted_cost: Decimal
     model_profile: dict | None = None
+    agent_profiles: dict | None = None
 
 
 async def has_openrouter_capacity(session: AsyncSession, limit: int) -> bool:
@@ -108,10 +119,12 @@ async def claim_next(
     session: AsyncSession, max_cost: Decimal | None = None, *,
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
     max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
+    stages: tuple[Stage, ...] = MODEL_STAGES,
 ) -> ClaimedRun | None:
     async with session.begin():
+        uses_router = openrouter_run(stages)
         statement = (
-            select(Investigation)
+            select(Investigation, uses_router)
             .where(
                 Investigation.queued_at.is_not(None),
                 or_(
@@ -123,28 +136,33 @@ async def claim_next(
             .limit(1)
             .with_for_update(skip_locked=True)
         )
-        run = await session.scalar(statement)
-        if run is None:
+        row = (await session.execute(statement)).first()
+        if row is None:
             return None
-        if run.model_provider.casefold() == "openrouter":
+        run, is_openrouter = row
+        if is_openrouter:
             if not await has_openrouter_capacity(session, max_concurrent):
-                run = await session.scalar(statement.where(~OPENROUTER_RUN))
+                row = (await session.execute(statement.where(~uses_router))).first()
             elif run.triggered_at is not None and run.status == Status.PENDING:
                 if not await has_auto_capacity(session, max_auto_per_hour):
-                    new_auto = and_(AUTOMATIC_OPENROUTER, Investigation.status == Status.PENDING)
-                    run = await session.scalar(statement.where(~new_auto))
-            if run is None:
+                    new_auto = and_(
+                        uses_router, Investigation.triggered_at.is_not(None), Investigation.status == Status.PENDING,
+                    )
+                    row = (await session.execute(statement.where(~new_auto))).first()
+            if row is None:
                 return None
+            run, is_openrouter = row
         lease_deadline = asyncio.get_running_loop().time() + LEASE_DURATION.total_seconds()
         now = await session.scalar(select(func.clock_timestamp()))
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
+        run.uses_openrouter = is_openrouter
         run.lease_until = now + LEASE_DURATION
-        if run.model_provider.casefold() == "openrouter" and max_cost is not None:
+        if is_openrouter and max_cost is not None:
             run.cost_limit = max_cost if run.cost_limit is None else min(max_cost, run.cost_limit)
         return ClaimedRun(
             run.id, run.lease_until, lease_deadline, run.model_provider, run.model_name, run.incident_id,
-            run.cost_limit, run.accounted_cost, run.model_profile,
+            run.cost_limit, run.accounted_cost, run.model_profile, run.agent_profiles,
         )
 
 
@@ -191,9 +209,16 @@ async def process_one(
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
     max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
 ) -> None:
+    stages = (Stage.LOG,)
+    if git_analysis_enabled and git_client is not None:
+        stages += (Stage.GIT,)
+    if api_analysis_enabled:
+        stages += (Stage.API,)
+    if root_cause_analysis_enabled:
+        stages += (Stage.INVESTIGATOR,)
     async with sessions() as session:
         claim = await claim_next(
-            session, max_cost, max_auto_per_hour=max_auto_per_hour, max_concurrent=max_concurrent,
+            session, max_cost, max_auto_per_hour=max_auto_per_hour, max_concurrent=max_concurrent, stages=stages,
         )
         if claim is None:
             return
@@ -207,30 +232,23 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
-            profile = ProfileSnapshot.model_validate(claim.model_profile) if claim.model_profile is not None else None
-            adapter = await resolve_provider(
-                session, claim.provider, openrouter_api_key=openrouter_api_key,
-                ollama_base_url=ollama_base_url, openai_compatible=openai_compatible,
-                provider_encryption_key=provider_encryption_key, profile=profile,
+            models = await resolve_agent_models(
+                session, stages=stages, provider=claim.provider, model_name=claim.model_name,
+                model_profile=claim.model_profile, agent_profiles=claim.agent_profiles,
+                openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
+                openai_compatible=openai_compatible, provider_encryption_key=provider_encryption_key,
             )
-            if adapter is not None:
-                is_openrouter = adapter.name.casefold() == "openrouter"
-                model = AgentModel(
-                    factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name,
-                    trust_env=is_openrouter,
-                    temperature=profile.temperature if profile else None,
-                    max_output_tokens=profile.max_output_tokens if profile else None,
-                )
-                analyze = partial(analyze_logs, model=model)
+            if models:
+                routes = {stage: (model.provider.casefold(), model.model_name) for stage, model in models.items()}
+                is_openrouter = any(provider == "openrouter" for provider, _ in routes.values())
+                analyze = partial(analyze_logs, model=models[Stage.LOG])
                 git_analyzer = None
-                if git_analysis_enabled and analysis.git is not None:
-                    git_analyzer = partial(analyze_git, model=model)
-                api_analyzer = None
-                if api_analysis_enabled:
-                    api_analyzer = partial(analyze_api, model=model)
+                if Stage.GIT in models and analysis.git is not None:
+                    git_analyzer = partial(analyze_git, model=models[Stage.GIT])
+                api_analyzer = partial(analyze_api, model=models[Stage.API]) if Stage.API in models else None
                 root_cause_analyzer = None
-                if root_cause_analysis_enabled:
-                    root_cause_analyzer = partial(analyze_root_cause, model=model)
+                if Stage.INVESTIGATOR in models:
+                    root_cause_analyzer = partial(analyze_root_cause, model=models[Stage.INVESTIGATOR])
                 cost_budget = None
                 periods = PeriodLimits(
                     day=max_daily_cost, month=max_monthly_cost, warning_percent=budget_warning_percent,
@@ -242,10 +260,10 @@ async def process_one(
                         save=partial(save_cost, sessions, claim), periods=periods,
                     )
                 trace = AnalysisTrace(
-                    cost_budget=cost_budget,
+                    cost_budget=cost_budget, stage_models=routes,
                     max_http_attempts=max_http_attempts, max_output_tokens=max_output_tokens,
                     max_input_bytes=max_input_bytes, run_timeout_seconds=run_timeout_seconds,
-                ) if is_openrouter else AnalysisTrace()
+                ) if is_openrouter else AnalysisTrace(stage_models=routes)
                 if asyncio.get_running_loop().time() >= claim.lease_deadline:
                     raise ReportGenerationError("Срок выполнения задания истёк.")
                 lease_timeout = asyncio.timeout_at(claim.lease_deadline)

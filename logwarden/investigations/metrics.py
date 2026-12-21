@@ -37,6 +37,8 @@ class ReportedCost(Contract):
 
 class StageMetrics(Contract):
     stage: Stage
+    model_provider: str | None = None
+    model_name: str | None = None
     status: AgentStatus
     duration_ms: int = Field(ge=0)
     prompt_version: str | None = None
@@ -215,6 +217,7 @@ class AnalysisTrace:
         self, *, max_http_attempts: int | None = None, max_output_tokens: int | None = None,
         max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
         cost_budget: CostBudget | None = None,
+        stage_models: dict[Stage, tuple[str, str]] | None = None,
     ):
         if run_timeout_seconds is not None and run_timeout_seconds < 1:
             raise ValueError("The run timeout must be positive")
@@ -225,10 +228,16 @@ class AnalysisTrace:
             max_http_attempts, max_output_tokens, max_input_bytes, deadline_ns=deadline, cost=cost_budget,
         )
         self._steps: dict[Stage, StageMetrics] = {}
+        self._stage_models = stage_models or {}
+
+    def uses_openrouter(self, stage: Stage) -> bool:
+        route = self._stage_models.get(stage)
+        return route is None or route[0] == "openrouter"
 
     @contextmanager
     def measure(self, stage: Stage) -> Iterator[StepCounter]:
-        counter = StepCounter(self._budget)
+        provider, model = self._stage_models.get(stage, (None, None))
+        counter = StepCounter(self._budget if self.uses_openrouter(stage) else RunBudget(None, None))
         token = current_step.set(counter)
         start = perf_counter_ns()
         try:
@@ -236,9 +245,10 @@ class AnalysisTrace:
         finally:
             current_step.reset(token)
             if not counter.http_attempts:
-                self._budget.allocated -= counter.request_limit
+                counter.budget.allocated -= counter.request_limit
             self._steps[stage] = StageMetrics(
                 stage=stage, status=counter.status, duration_ms=_elapsed_ms(start),
+                model_provider=provider, model_name=model,
                 prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
                 cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
                 if counter.costs else None,

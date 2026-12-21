@@ -13,10 +13,14 @@ from logwarden.reports.models import Report
 from logwarden.reports.schemas import ReportResponse
 
 
+AgentProfileIds = dict[Literal["log", "git", "api", "investigator"], UUID]
+
+
 class InvestigationCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     incident_id: UUID
+    agent_profile_ids: AgentProfileIds = Field(default_factory=dict)
     model_profile_id: UUID | None = None
     model_provider: str | None = Field(default=None, min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
@@ -37,10 +41,13 @@ class InvestigationUpdate(BaseModel):
     model_provider: str | None = Field(default=None, min_length=1)
     model_name: str | None = Field(default=None, min_length=1)
     model_profile_id: UUID | None = None
+    agent_profile_ids: AgentProfileIds | None = Field(
+        default=None, description="Replace all per-agent assignments. An empty object clears all overrides.",
+    )
 
     @model_validator(mode="after")
     def reject_explicit_nulls(self) -> "InvestigationUpdate":
-        if self.model_profile_id is not None and len(self.model_fields_set) != 1:
+        if self.model_profile_id is not None and (self.model_provider is not None or self.model_name is not None):
             raise ValueError("A model profile cannot be combined with manual model settings")
         for field_name in self.model_fields_set:
             if getattr(self, field_name) is None:
@@ -61,6 +68,7 @@ class InvestigationResponse(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     model_profile_id: UUID | None = None
+    agent_profile_ids: AgentProfileIds = Field(default_factory=dict)
     model_provider: str
     model_name: str
     error_message: str | None

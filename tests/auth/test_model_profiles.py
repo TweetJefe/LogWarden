@@ -1,6 +1,8 @@
 import base64
 import json
 import os
+from decimal import Decimal
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import httpx
@@ -10,7 +12,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.db.database import settings
 from logwarden.db.dependencies import get_session
+from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.models import Evidence
+from logwarden.evidence.schemas import GitSnapshot
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.models import Investigation
@@ -20,7 +24,8 @@ from logwarden.notifications.models import Notification
 from logwarden.providers.models import ProviderConfiguration
 from logwarden.services.models import Service
 from logwarden.workers.runner import process_one
-from tests.support.reports import draft
+from tests.agents.provider import responded
+from tests.support.reports import SHA, draft
 
 pytestmark = pytest.mark.anyio
 RUNS = "/api/v1/investigations"
@@ -124,6 +129,7 @@ async def profiled_run(api, tmp_path, monkeypatch):
     })
     (tmp_path / service["log_path"]).write_text(json.dumps({
         "timestamp": incident["created_at"], "service_name": "payments", "level": "ERROR", "message": "Timeout",
+        "method": "POST", "route": "/payments", "status_code": 500,
     }), encoding="utf-8")
     await create(api, PROVIDERS, {
         "name": "Default", "provider_type": "openai-compatible",
@@ -223,3 +229,116 @@ async def test_profile_never_falls_back_to_another_connection(
     detail = (await api.get(url)).json()
     assert detail["status"] == "failed"
     assert detail["error_message"] == "Model profile or provider is no longer available"
+
+
+async def new_profile(api, provider, name, limit):
+    body = {"name": name, "provider_id": provider["id"], "model_name": name, "max_output_tokens": limit}
+    return (await create(api, PROFILES, body))["id"]
+
+
+async def test_edit_agent_assignments_and_validate_before_queue(api, profiled_run):
+    payload, profile_url, _ = profiled_run
+    manual = {"incident_id": payload["incident_id"], "model_provider": "ollama", "model_name": "llama"}
+    assignments = {"git": payload["model_profile_id"], "api": payload["model_profile_id"]}
+    for invalid in [{"report": uuid4().hex}, {"unknown": uuid4().hex}, {"git": "invalid"}, {"api": None}]:
+        assert (await api.post(RUNS, json={**manual, "agent_profile_ids": invalid})).status_code == 422
+    local = {**manual, "model_provider": "local", "agent_profile_ids": assignments}
+    assert (await api.post(RUNS, json=local)).status_code == 409
+    run = await create(api, RUNS, {**manual, "agent_profile_ids": assignments})
+    assert run["agent_profile_ids"] == assignments
+    url = f"{RUNS}/{run['id']}"
+    missing = await api.patch(url, json={"agent_profile_ids": {"api": str(uuid4())}})
+    assert missing.status_code == 404 and (await api.get(url)).json() == {**run, "result": None}
+    assert (await api.patch(url, json={"agent_profile_ids": None})).status_code == 422
+    combined = {"model_profile_id": payload["model_profile_id"], "agent_profile_ids": {"log": assignments["api"]}}
+    changed = (await api.patch(url, json=combined)).json()
+    assert all(changed[key] == value for key, value in combined.items())
+    changes = {"model_provider": "ollama", "model_name": "llama", "agent_profile_ids": assignments}
+    assert (await api.patch(url, json=changes)).status_code == 200
+    assert (await api.patch(profile_url, json={"is_enabled": False})).status_code == 200
+    assert (await api.post(url + "/start")).status_code == 409
+    cleared = await api.patch(url, json={"agent_profile_ids": {}})
+    assert cleared.json()["agent_profile_ids"] == {}
+    assert (await api.post(url + "/start")).status_code == 202
+    assert (await api.patch(url, json={"agent_profile_ids": {}})).status_code == 409
+
+
+async def test_four_agent_models_share_only_openrouter_budget(api, profiled_run, worker_sessions, monkeypatch):
+    payload, _, _ = profiled_run
+    cloud = await create(api, PROVIDERS, {"name": "Cloud", "provider_type": "openrouter", "api_key": "cloud-key"})
+    gpu = await create(api, PROVIDERS, {
+        "name": "GPU", "provider_type": "ollama", "base_url": "http://gpu:11434", "api_key": "gpu-key",
+    })
+    assignments = {
+        "git": await new_profile(api, cloud, "vendor/commits", 300),
+        "api": await new_profile(api, gpu, "qwen:7b", 200),
+        "investigator": await new_profile(api, cloud, "vendor/synthesis", 500),
+    }
+    run = await create(api, RUNS, {**payload, "agent_profile_ids": assignments})
+    url = f"{RUNS}/{run['id']}"
+    assert (await api.post(url + "/start")).status_code == 202
+    changes = {"model_name": "next-model", "max_output_tokens": 25}
+    assert (await api.patch(f"{PROFILES}/{assignments['git']}", json=changes)).status_code == 200
+    calls = {}
+
+    def capture(service, occurred):
+        return GitSnapshot(
+            status="available", window_start=occurred, window_end=occurred,
+            commits=(GitEvidence(commit_sha=SHA, summary="Adjust connection pool", committed_at=occurred),),
+        )
+
+    async def send(self, request):
+        body = json.loads(request.content)
+        model = body["model"]
+        calls[model] = (request, body)
+        if model == "team-model":
+            answer = draft(1).model_dump()
+        elif model == "vendor/synthesis":
+            answer = {"summary": "Check the pool", "hypotheses": [], "next_steps": ["Compare traces"]}
+        else:
+            refs = {"commit_shas": [SHA]} if model == "vendor/commits" else {"line_numbers": [1]}
+            answer = {
+                "summary": "Timeout", "next_steps": ["Check pool"],
+                "hypotheses": [{"explanation": "Pool size", "confidence": "low", **refs}],
+            }
+        if request.url.host == "openrouter.ai":
+            return responded(request, answer, 10)
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 1720000000, "model": model,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps(answer),
+            }}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    options = dict(
+        provider_encryption_key=settings.provider_encryption_key,
+        git_client=Mock(capture=capture), git_analysis_enabled=True, api_analysis_enabled=True,
+        root_cause_analysis_enabled=True, max_cost=Decimal("1"), max_http_attempts=2, max_output_tokens=800,
+    )
+    await process_one(worker_sessions, LogSourceClient(settings), max_concurrent=0, **options)
+    assert not calls and (await api.get(url)).json()["status"] == "pending"
+    await process_one(worker_sessions, LogSourceClient(settings), **options)
+    detail = await api.get(url)
+    assert detail.json()["status"] == "completed", detail.json()["error_message"]
+    expected = {
+        "team-model": ("team.invalid", "test-profile-key", 400),
+        "vendor/commits": ("openrouter.ai", "cloud-key", 300),
+        "qwen:7b": ("gpu", "gpu-key", 200),
+        "vendor/synthesis": ("openrouter.ai", "cloud-key", 500),
+    }
+    assert calls.keys() == expected.keys()
+    for model, (host, key, limit) in expected.items():
+        request, body = calls[model]
+        assert request.url.host == host and request.headers["authorization"] == "Bearer " + key
+        assert body.get("max_completion_tokens", body.get("max_tokens")) == limit
+        assert ("provider" in body) == (host == "openrouter.ai")
+        assert key not in detail.text and 'http://' + host not in detail.text and 'https://' + host not in detail.text
+    metrics = detail.json()["result"]["agent_metrics"]["steps"]
+    assert {s["stage"]: s["model_name"] for s in metrics if s["stage"] != "report"} == {
+        "log": "team-model", "git": "vendor/commits", "api": "qwen:7b", "investigator": "vendor/synthesis",
+    }
+    usage = (await api.get(RUNS + "/usage")).json()
+    assert usage["totals"]["investigations"] == 1 and usage["totals"]["http_attempts"] == 2
+    assert {row["model_name"] for row in usage["by_model"]} == {"vendor/commits", "vendor/synthesis"}
+    assert {row["stage"] for row in usage["by_agent"]} == {"git", "investigator"}

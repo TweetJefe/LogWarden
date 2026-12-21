@@ -96,7 +96,7 @@ async def run_investigation(
                 result = await log_analyst.run(data)
                 step.status = result.status
         except (CostLimitExceeded, ProviderQuotaError) as exc:
-            if not local_fallback:
+            if not local_fallback or not trace.uses_openrouter(Stage.LOG):
                 raise
             reason = fallback_reason(exc)
             return {"results": (local_analysis(data, reason),), "fallback_reason": reason}
@@ -154,7 +154,9 @@ async def run_investigation(
 
         async def synthesize(state: InvestigationState):
             with trace.measure(Stage.INVESTIGATOR) as step:
-                if local_fallback and any(result.quota_limited for result in state.results):
+                if local_fallback and trace.uses_openrouter(Stage.INVESTIGATOR) and any(
+                    result.quota_limited and trace.uses_openrouter(Stage(result.agent.value)) for result in state.results
+                ):
                     analysis = RootCauseAnalysis(
                         investigation_id=state.context.investigation_id, status=AgentStatus.SKIPPED,
                         summary="Сопоставление пропущено из-за лимита. Доступные выводы аналитиков сохранены.",

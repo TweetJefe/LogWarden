@@ -13,15 +13,16 @@ from logwarden.investigations.usage import AgentUsage, ModelUsage, UsageTotals
 
 USAGE_QUERY = text("""
     WITH runs AS (
-        SELECT id, model_name, status, triggered_at IS NOT NULL AS automatic,
+        SELECT id, model_provider, model_name, status, triggered_at IS NOT NULL AS automatic,
                result ->> 'fallback_reason' IS NOT NULL AS local_fallback,
                result -> 'agent_metrics' AS metrics
         FROM investigations
-        WHERE lower(model_provider) = 'openrouter'
+        WHERE coalesce(uses_openrouter, lower(model_provider) = 'openrouter')
           AND status IN ('completed', 'failed')
           AND finished_at >= :start AND finished_at < :end
     ), steps AS (
-        SELECT id, model_name, status, automatic, local_fallback, metrics -> 'steps' IS NULL AS missing_metrics,
+        SELECT id, coalesce(step ->> 'model_name', model_name) AS model_name, status, automatic,
+               local_fallback, metrics -> 'steps' IS NULL AS missing_metrics,
                step ->> 'stage' AS stage,
                CAST(step ->> 'http_attempts' AS bigint) AS attempts,
                CAST(step -> 'cost' ->> 'attempts' AS bigint) AS priced,
@@ -31,6 +32,7 @@ USAGE_QUERY = text("""
         FROM runs
         LEFT JOIN LATERAL json_array_elements(metrics -> 'steps') AS items(step)
             ON step ->> 'stage' <> 'report' AND step ->> 'status' <> 'skipped'
+        WHERE lower(coalesce(step ->> 'model_provider', model_provider)) = 'openrouter'
     )
     SELECT model_name, stage,
            count(DISTINCT id) AS investigations,
