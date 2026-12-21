@@ -9,11 +9,11 @@ from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer, OpenAIModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
-from logwarden.core.config import CompatibleOutputMode
+from logwarden.providers.configuration import CompatibleOutputMode
 from logwarden.providers.contracts import PriceLimits, ProviderConfigurationError
 
 
-class _CompatibleClient(AsyncOpenAI):
+class CompatibleClient(AsyncOpenAI):
     @property
     def default_headers(self) -> dict[str, str | Omit]:
         return {"Accept": "application/json", "Content-Type": "application/json", **self.auth_headers}
@@ -36,7 +36,7 @@ class OpenAICompatibleAdapter:
         if "://" in model_name:
             raise ProviderConfigurationError("Use a model identifier instead of a URL")
         key = self.api_key.get_secret_value().strip() if self.api_key else ""
-        sdk = _CompatibleClient(
+        sdk = CompatibleClient(
             base_url=self.base_url, api_key=key or "unused", http_client=client, max_retries=0,
         )
         settings = ModelSettings()

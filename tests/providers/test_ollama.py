@@ -54,6 +54,8 @@ async def test_native_json_schema_and_usage_without_cloud_credentials(monkeypatc
     for variable in ("OLLAMA_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.setenv(variable, "private-key")
     monkeypatch.setenv("OLLAMA_BASE_URL", "https://unused.invalid")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer private-key\nX-Private: private-key")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "private-key")
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace()
     with trace.measure(Stage.LOG):

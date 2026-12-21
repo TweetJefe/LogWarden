@@ -1,12 +1,11 @@
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
 
-from pydantic import AnyHttpUrl, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from logwarden.providers.configuration import CompatibleOutputMode, ProviderType, normalize_base_url
 
-CompatibleOutputMode = Literal["native", "tool", "prompted"]
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR = 10
@@ -63,16 +62,14 @@ class Settings(BaseSettings):
         gt=0,
     )
 
-    @field_validator("ollama_base_url", "openai_compatible_base_url")
+    @field_validator("ollama_base_url")
     @classmethod
-    def validate_model_base_url(cls, value: str | None, info: ValidationInfo) -> str | None:
-        if value is None or (info.field_name == "openai_compatible_base_url" and not value.strip()):
+    def validate_ollama_url(cls, value: str) -> str:
+        return normalize_base_url(value, ProviderType.OLLAMA)
+
+    @field_validator("openai_compatible_base_url")
+    @classmethod
+    def validate_compatible_url(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
             return None
-        url = AnyHttpUrl(value)
-        if url.username or url.password or url.query is not None or url.fragment is not None:
-            raise ValueError("Model server URL must not contain credentials, query or fragment")
-        if info.field_name == "ollama_base_url" and url.path not in ("/", "/v1", "/v1/"):
-            raise ValueError("Use the Ollama server URL or its /v1 endpoint")
-        if url.path and url.path.rstrip("/").endswith("/chat/completions"):
-            raise ValueError("Use the API base URL without /chat/completions")
-        return str(url).rstrip("/") + ("/v1" if url.path == "/" else "")
+        return normalize_base_url(value, ProviderType.OPENAI_COMPATIBLE)

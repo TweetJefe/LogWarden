@@ -20,9 +20,7 @@ from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
-from logwarden.integrations.ollama import OllamaAdapter
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
-from logwarden.integrations.openrouter import OpenRouterAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
 from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
@@ -41,6 +39,7 @@ from logwarden.logs.schemas import LogEntry
 from logwarden.notifications.enums import NotificationKind
 from logwarden.notifications.models import Notification
 from logwarden.providers.factory import ModelFactory
+from logwarden.workers.providers import resolve_provider
 from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_budget
 
 logger = logging.getLogger(__name__)
@@ -205,15 +204,12 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
-            provider = claim.provider.casefold().replace("_", "-")
-            adapters = (
-                OpenRouterAdapter(api_key=openrouter_api_key),
-                OllamaAdapter(ollama_base_url),
-                openai_compatible or OpenAICompatibleAdapter(),
+            adapter = await resolve_provider(
+                session, claim.provider, openrouter_api_key=openrouter_api_key,
+                ollama_base_url=ollama_base_url, openai_compatible=openai_compatible,
             )
-            adapter = next((item for item in adapters if item.name.casefold() == provider), None)
             if adapter is not None:
-                is_openrouter = provider == "openrouter"
+                is_openrouter = adapter.name.casefold() == "openrouter"
                 model = AgentModel(
                     factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name,
                     trust_env=is_openrouter,

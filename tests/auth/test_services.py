@@ -24,6 +24,7 @@ from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.watcher import poll_logs
 from logwarden.notifications.models import Notification, NotificationRead
+from logwarden.providers.models import ProviderConfiguration
 from logwarden.reports.schemas import ReportDraft
 from logwarden.services.models import Service
 from logwarden.services.schemas import ServiceCreate
@@ -53,7 +54,7 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+        for model in (ProviderConfiguration, Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
                       Investigation, OpenRouterSpend, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
 
@@ -229,6 +230,55 @@ async def test_manual_run_is_independent_of_openrouter(
     else:
         assert detail["status"] == "failed"
         assert detail["error_message"] == f"{provider} request failed (HTTP 429)"
+
+
+async def test_worker_honors_stored_provider_and_disable_switch(api, tmp_path, worker_sessions, monkeypatch):
+    service = await create(api, SERVICES, PRODUCTION)
+    incident = await create(api, INCIDENTS, {**INCIDENT, "service_id": service["id"]})
+    write_log(tmp_path / service["log_path"], incident)
+    async with worker_sessions.begin() as session:
+        config = ProviderConfiguration(
+            name="Team", provider_type="openai-compatible", base_url="https://team.invalid/v1",
+            output_mode="prompted", is_default=True,
+        )
+        session.add(config)
+
+    calls = []
+
+    async def send(self, request):
+        calls.append(request)
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 1720000000, "model": "team-model",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": draft(1).model_dump_json(),
+            }}],
+        })
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+
+    async def investigate():
+        run = await create(api, RUNS, {
+            "incident_id": incident["id"], "model_provider": "openai-compatible", "model_name": "team-model",
+        })
+        url = f"{RUNS}/{run['id']}"
+        assert (await api.post(url + "/start")).status_code == 202
+        await process_one(
+            worker_sessions, LogSourceClient(settings),
+            openai_compatible=OpenAICompatibleAdapter("https://old.invalid/v1", SecretStr("old-key")),
+        )
+        return (await api.get(url)).json()
+
+    first = await investigate()
+    assert first["status"] == "completed", first["error_message"]
+    request, = calls
+    assert str(request.url) == "https://team.invalid/v1/chat/completions"
+    assert "authorization" not in request.headers and "response_format" not in json.loads(request.content)
+    async with worker_sessions.begin() as session:
+        stored = await session.get(ProviderConfiguration, config.id)
+        stored.is_enabled = False
+    second = await investigate()
+    assert second["status"] == "failed" and "disabled" in second["error_message"]
+    assert len(calls) == 1
 
 
 async def test_unbound_incident_uses_legacy_mapping_or_unique_registration(api, tmp_path, monkeypatch):
