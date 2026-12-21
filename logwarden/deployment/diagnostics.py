@@ -5,7 +5,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logwarden.deployment.schemas import DeploymentPlan, Port
 
-SUPPORTED_RELEASES = {"ubuntu": {"22.04", "24.04"}, "debian": {"12", "13"}}
+SUPPORTED_RELEASES = {
+    "ubuntu": {"22.04": "jammy", "24.04": "noble"},
+    "debian": {"12": "bookworm", "13": "trixie"},
+}
 SUPPORTED_ARCHITECTURES = {"x86_64", "aarch64"}
 
 

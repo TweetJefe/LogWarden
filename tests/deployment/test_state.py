@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from logwarden.deployment.diagnostics import ServerDiagnostics
+from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import (
     DeploymentState,
@@ -35,8 +36,14 @@ def test_installation_requires_confirmation_and_verification(pending):
     with pytest.raises(InvalidDeploymentTransition):
         review.complete_step(DeploymentStep.DIAGNOSTICS)
     state = review.confirm()
+    with pytest.raises(InvalidDeploymentTransition):
+        state.complete_step(DeploymentStep.PREPARE_DOCKER)
+    runtime = DockerRuntime(
+        plan=state.plan, client_version="28.0.0", engine_version="28.0.0", compose_version="2.20.0", use_sudo=False,
+    )
+    state = state.complete_docker(runtime)
     for step in (
-        DeploymentStep.PREPARE_DOCKER, DeploymentStep.CONFIGURE, DeploymentStep.UPLOAD,
+        DeploymentStep.CONFIGURE, DeploymentStep.UPLOAD,
         DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY,
     ):
         assert state.status == DeploymentStatus.RUNNING and state.step == step

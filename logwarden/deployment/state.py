@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logwarden.deployment.diagnostics import DiagnosticIssue, ServerDiagnostics
+from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan
 
 
@@ -40,6 +41,10 @@ class FailureCode(StrEnum):
     COMMAND_FAILED = "command_failed"
     TRANSFER_FAILED = "transfer_failed"
     NOT_READY = "not_ready"
+    DOCKER_CONFIRMATION_REQUIRED = "docker_confirmation_required"
+    DOCKER_UNAVAILABLE = "docker_unavailable"
+    DOCKER_INCOMPATIBLE = "docker_incompatible"
+    DOCKER_INSTALL_FAILED = "docker_install_failed"
 
 
 class InvalidDeploymentTransition(ValueError):
@@ -59,6 +64,7 @@ class DeploymentState(BaseModel):
     step: DeploymentStep | None = None
     failure: FailureCode | None = None
     diagnostics: ServerDiagnostics | None = None
+    docker: DockerRuntime | None = None
 
     @model_validator(mode="after")
     def check_state(self) -> Self:
@@ -78,6 +84,11 @@ class DeploymentState(BaseModel):
                 raise ValueError("Blocking issues prevent installation")
         if reviewed and (self.diagnostics is None or self.diagnostics.blockers):
             raise ValueError("A successful server check is required")
+        if self.step in INSTALLATION_STEPS[1:]:
+            if self.docker is None or self.docker.plan != self.plan:
+                raise ValueError("A verified Docker runtime for this plan is required")
+        elif self.docker is not None:
+            raise ValueError("Unexpected Docker runtime before configuration")
         if self.status == DeploymentStatus.SUCCEEDED and self.step != DeploymentStep.VERIFY:
             raise ValueError("Deployment must pass verification")
         return self
@@ -86,7 +97,8 @@ class DeploymentState(BaseModel):
         self, status: DeploymentStatus, step: DeploymentStep | None, failure: FailureCode | None = None,
     ) -> Self:
         return type(self)(
-            id=self.id, plan=self.plan, status=status, step=step, failure=failure, diagnostics=self.diagnostics,
+            id=self.id, plan=self.plan, status=status, step=step, failure=failure,
+            diagnostics=self.diagnostics, docker=self.docker,
         )
 
     def _require(self, *allowed: DeploymentStatus) -> None:
@@ -103,6 +115,8 @@ class DeploymentState(BaseModel):
             raise InvalidDeploymentTransition("Only the active step can be completed")
         if step == DeploymentStep.DIAGNOSTICS:
             raise InvalidDeploymentTransition("Use complete_diagnostics with a server report")
+        if step == DeploymentStep.PREPARE_DOCKER:
+            raise InvalidDeploymentTransition("Use complete_docker with a verified runtime")
         if step == DeploymentStep.VERIFY:
             return self._transition(DeploymentStatus.SUCCEEDED, step)
         return self._transition(DeploymentStatus.RUNNING, STEPS[STEPS.index(step) + 1])
@@ -128,6 +142,15 @@ class DeploymentState(BaseModel):
     def confirm(self) -> Self:
         self._require(DeploymentStatus.AWAITING_CONFIRMATION)
         return self._transition(DeploymentStatus.RUNNING, DeploymentStep.PREPARE_DOCKER)
+
+    def complete_docker(self, runtime: DockerRuntime) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.PREPARE_DOCKER or runtime.plan != self.plan:
+            raise InvalidDeploymentTransition("Docker runtime does not match the current step or plan")
+        return type(self)(
+            id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.CONFIGURE,
+            diagnostics=self.diagnostics, docker=runtime,
+        )
 
     def fail(self, code: FailureCode) -> Self:
         self._require(DeploymentStatus.RUNNING)
