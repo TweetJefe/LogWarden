@@ -4,8 +4,8 @@ from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from logwarden.deployment.bundle import SOURCE_ROOT, BundleError, Release, build_bundle
-from logwarden.deployment.configuration import configuration_command
+from logwarden.deployment.bundle import SOURCE_ROOT, BundleError, DeploymentBundle, Release, build_bundle
+from logwarden.deployment.configuration import verify_configuration
 from logwarden.deployment.contracts import RemoteSession
 from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.state import (
@@ -80,6 +80,10 @@ class ReleaseUpload:
     def __init__(self, session: RemoteSession, *, source_root: Path = SOURCE_ROOT):
         self.session = session
         self.source_root = source_root
+        self._prepared: DeploymentBundle | None = None
+
+    async def prepare(self, version: str) -> None:
+        self._prepared = await asyncio.to_thread(build_bundle, version, root=self.source_root)
 
     async def run(self, state: DeploymentState) -> DeploymentState:
         if state.status != DeploymentStatus.RUNNING or state.step != DeploymentStep.UPLOAD or not state.diagnostics:
@@ -89,14 +93,16 @@ class ReleaseUpload:
         if report.log_source_root and PurePosixPath(report.log_source_root).is_relative_to(root / "releases"):
             return state.fail(FailureCode.CONFIGURATION_CONFLICT)
         try:
-            bundle = await asyncio.to_thread(build_bundle, state.plan.version, root=self.source_root)
+            bundle, self._prepared = self._prepared, None
+            if bundle is None or bundle.release.version != state.plan.version:
+                bundle = await asyncio.to_thread(build_bundle, state.plan.version, root=self.source_root)
         except BundleError:
             return state.fail(FailureCode.BUNDLE_INVALID)
         archive = root / f".logwarden-{uuid4().hex}.tar.gz"
         try:
-            check = await self.session.execute(configuration_command(report, verify_only=True), timeout=30)
-            if check.exit_code or check.stdout.removesuffix("\n") != "reused":
-                return state.fail(UPLOAD_FAILURES.get(check.exit_code, FailureCode.COMMAND_FAILED))
+            failure = await verify_configuration(self.session, report)
+            if failure:
+                return state.fail(failure)
             try:
                 await self.session.upload(bundle.content, archive, mode=0o600)
                 result = await self.session.execute(publish_command(archive, bundle.release), timeout=120)

@@ -47,7 +47,8 @@ async def test_upload_through_real_sftp_and_advance_only_after_verification(serv
     assert ready.id == state.id and ready.docker == state.docker and ready.configuration == state.configuration
     assert DeploymentState.model_validate_json(ready.model_dump_json()) == ready
     assert ready.cancel().release == ready.release
-    assert ready.complete_step(DeploymentStep.START_SERVICES).release == ready.release
+    with pytest.raises(InvalidDeploymentTransition):
+        ready.complete_step(DeploymentStep.START_SERVICES)
     assert env.read_bytes() == b"preserved" and server.permissions == [0o600]
     archive, = target.glob("*.tar.gz")
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == ready.release.sha256

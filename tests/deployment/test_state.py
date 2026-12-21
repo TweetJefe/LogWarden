@@ -5,6 +5,7 @@ from logwarden.deployment.bundle import Release
 from logwarden.deployment.diagnostics import ServerDiagnostics
 from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
+from logwarden.deployment.services import StartedServices
 from logwarden.deployment.state import (
     ConfigurationStatus,
     DeploymentState,
@@ -51,9 +52,11 @@ def test_installation_requires_confirmation_and_verification(pending):
         state.complete_step(DeploymentStep.UPLOAD)
     release = Release(version=state.plan.version, sha256="d" * 64, file_count=250, size_bytes=1000)
     state = state.complete_upload(release)
-    for step in (
-        DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY,
-    ):
+    with pytest.raises(InvalidDeploymentTransition):
+        state.complete_step(DeploymentStep.START_SERVICES)
+    services = StartedServices(healthy=("api", "beat", "postgres", "redis", "worker"), migration_exit_code=0)
+    state = state.complete_start(services)
+    for step in (DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY):
         assert state.status == DeploymentStatus.RUNNING and state.step == step
         state = state.complete_step(step)
     assert state.status == DeploymentStatus.SUCCEEDED

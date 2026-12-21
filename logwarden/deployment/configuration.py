@@ -86,6 +86,17 @@ def configuration_command(report: ServerDiagnostics, *, verify_only: bool = Fals
     return (*args, "verify") if verify_only else args
 
 
+async def verify_configuration(session: RemoteSession, report: ServerDiagnostics) -> FailureCode | None:
+    result = await session.execute(configuration_command(report, verify_only=True), timeout=30)
+    if result.exit_code == 20:
+        return FailureCode.CONFIGURATION_CONFLICT
+    if result.exit_code == 21:
+        return FailureCode.PERMISSION_DENIED
+    if result.exit_code or result.stdout.removesuffix("\n") != "reused":
+        return FailureCode.COMMAND_FAILED
+    return None
+
+
 class ServerConfiguration:
     def __init__(self, session: RemoteSession):
         self.session = session

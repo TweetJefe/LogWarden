@@ -8,6 +8,7 @@ from logwarden.deployment.bundle import Release
 from logwarden.deployment.diagnostics import DiagnosticIssue, ServerDiagnostics
 from logwarden.deployment.docker_runtime import DockerRuntime
 from logwarden.deployment.schemas import DeploymentPlan
+from logwarden.deployment.services import StartedServices
 
 
 class DeploymentStatus(StrEnum):
@@ -55,6 +56,8 @@ class FailureCode(StrEnum):
     DOCKER_INCOMPATIBLE = "docker_incompatible"
     DOCKER_INSTALL_FAILED = "docker_install_failed"
     CONFIGURATION_CONFLICT = "configuration_conflict"
+    COMPOSE_INVALID = "compose_invalid"
+    SERVICE_START_FAILED = "service_start_failed"
 
 
 class InvalidDeploymentTransition(ValueError):
@@ -77,6 +80,7 @@ class DeploymentState(BaseModel):
     docker: DockerRuntime | None = None
     configuration: ConfigurationStatus | None = None
     release: Release | None = None
+    services: StartedServices | None = None
 
     @model_validator(mode="after")
     def check_state(self) -> Self:
@@ -108,6 +112,8 @@ class DeploymentState(BaseModel):
                 raise ValueError("An uploaded release matching the requested version is required")
         elif self.release is not None:
             raise ValueError("Unexpected release before upload")
+        if (self.step in (DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY)) != (self.services is not None):
+            raise ValueError("Service readiness must be established before bootstrap")
         if self.status == DeploymentStatus.SUCCEEDED and self.step != DeploymentStep.VERIFY:
             raise ValueError("Deployment must pass verification")
         return self
@@ -117,7 +123,8 @@ class DeploymentState(BaseModel):
     ) -> Self:
         return type(self)(
             id=self.id, plan=self.plan, status=status, step=step, failure=failure,
-            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration, release=self.release,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration,
+            release=self.release, services=self.services,
         )
 
     def _require(self, *allowed: DeploymentStatus) -> None:
@@ -140,6 +147,8 @@ class DeploymentState(BaseModel):
             raise InvalidDeploymentTransition("Use complete_configuration with a configuration status")
         if step == DeploymentStep.UPLOAD:
             raise InvalidDeploymentTransition("Use complete_upload with a verified release")
+        if step == DeploymentStep.START_SERVICES:
+            raise InvalidDeploymentTransition("Use complete_start with a service readiness report")
         if step == DeploymentStep.VERIFY:
             return self._transition(DeploymentStatus.SUCCEEDED, step)
         return self._transition(DeploymentStatus.RUNNING, STEPS[STEPS.index(step) + 1])
@@ -191,6 +200,16 @@ class DeploymentState(BaseModel):
         return type(self)(
             id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.START_SERVICES,
             diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration, release=release,
+        )
+
+    def complete_start(self, services: StartedServices) -> Self:
+        self._require(DeploymentStatus.RUNNING)
+        if self.step != DeploymentStep.START_SERVICES:
+            raise InvalidDeploymentTransition("Only the service startup step accepts a readiness report")
+        return type(self)(
+            id=self.id, plan=self.plan, status=self.status, step=DeploymentStep.BOOTSTRAP,
+            diagnostics=self.diagnostics, docker=self.docker, configuration=self.configuration,
+            release=self.release, services=services,
         )
 
     def fail(self, code: FailureCode) -> Self:

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Protocol
 
+from logwarden.deployment.docker_install import ConfirmDocker
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.state import DeploymentState
 
@@ -31,4 +32,5 @@ class RemoteConnector(Protocol):
 class DeploymentEngine(Protocol):
     async def deploy(
         self, plan: DeploymentPlan, *, confirm: ConfirmDeployment, on_progress: ProgressHandler,
+        confirm_docker: ConfirmDocker | None = None,
     ) -> DeploymentState: ...
