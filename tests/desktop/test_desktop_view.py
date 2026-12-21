@@ -40,8 +40,16 @@ def test_new_run_switches_models_and_keeps_plain_local_mode(monkeypatch, desktop
         assert field.get() == ""
         field.insert(0, "vendor/model")
         submit.invoke()
+        modes["openai-compatible"].invoke()
+        assert field.get() == ""
+        submit.invoke()
+        assert len(created) == 3 and "OpenAI" in ui.notice.get()
+        field.insert(0, " team/Model-7B ")
+        modes["openai-compatible"].invoke()
+        submit.invoke()
         assert [(run.model_provider, run.model_name) for run in created] == [
             ("local", "log-errors"), ("ollama", "qwen2.5:7b"), ("openrouter", "vendor/model"),
+            ("openai-compatible", "team/Model-7B"),
         ]
     finally:
         ui.close()

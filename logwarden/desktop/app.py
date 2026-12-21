@@ -23,6 +23,13 @@ from logwarden.reports.export import ReportFormat, render_report
 from logwarden.reports.models import Report
 
 
+MODEL_PROVIDERS = {
+    "openrouter": "OpenRouter",
+    "ollama": "Ollama",
+    "openai-compatible": "OpenAI-совместимый сервер",
+}
+
+
 def run_status(run):
     if run.status == "pending" and run.queued_at:
         return "В очереди"
@@ -40,7 +47,8 @@ def format_cost(cost: ReportedCost | None, attempts: int) -> str:
 
 
 def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter") -> str:
-    ollama = provider.casefold() == "ollama"
+    provider = provider.casefold().replace("_", "-")
+    provider_name = MODEL_PROVIDERS.get(provider, provider)
     names = {
         "log": "Логи", "git": "Git", "api": "API",
         "investigator": "Сопоставление гипотез", "report": "Сборка отчёта",
@@ -50,7 +58,12 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
     usage = str(attempts) if metrics.max_http_attempts is None else f"{attempts} из {metrics.max_http_attempts}"
     lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
     if attempts:
-        lines.append("Ollama · локальная модель" if ollama else f"OpenRouter · {format_cost(metrics.cost, attempts)}")
+        if provider == "openrouter":
+            lines.append(f"OpenRouter · {format_cost(metrics.cost, attempts)}")
+        elif provider == "ollama":
+            lines.append("Ollama · локальная модель")
+        else:
+            lines.append(f"{provider_name} · стоимость не отслеживается")
     if metrics.max_cost is not None and metrics.accounted_cost is not None:
         used = f"{metrics.accounted_cost.normalize():f}".replace(".", ",")
         limit = f"{metrics.max_cost.normalize():f}".replace(".", ",")
@@ -62,8 +75,7 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
             amount = f"{cap.normalize():f}".replace(".", ",")
             lines.append(f"{name} бюджет установки (UTC) · {amount} кред.")
     if metrics.run_timeout_seconds is not None:
-        name = "Ollama" if ollama else "OpenRouter"
-        lines.append(f"Общий лимит времени {name} {metrics.run_timeout_seconds} с")
+        lines.append(f"Общий лимит времени {provider_name} {metrics.run_timeout_seconds} с")
     if metrics.max_input_bytes is not None:
         used = sum(step.input_bytes or 0 for step in metrics.steps)
         lines.append(f"Объём запросов {used} из {metrics.max_input_bytes} байт")
@@ -90,7 +102,7 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
             parts.append(step.prompt_version)
         if step.http_attempts:
             parts.append(f"HTTP-попыток {step.http_attempts}")
-            if not ollama:
+            if provider == "openrouter":
                 parts.append(format_cost(step.cost, step.http_attempts))
             if step.input_bytes is not None:
                 parts.append(f"{step.input_bytes} байт")
@@ -398,16 +410,24 @@ class Desktop:
         ttk.Label(self.content, text=incident.service_name, style="Muted.TLabel").pack(anchor="w")
         mode = tk.StringVar(value="local")
         ttk.Radiobutton(self.content, text="Локальный разбор ошибок", variable=mode, value="local").pack(anchor="w")
-        ttk.Radiobutton(self.content, text="ИИ-отчёт через OpenRouter", variable=mode, value="openrouter").pack(anchor="w")
-        ttk.Radiobutton(self.content, text="ИИ-отчёт через Ollama", variable=mode, value="ollama").pack(anchor="w")
+        for provider, name in MODEL_PROVIDERS.items():
+            ttk.Radiobutton(self.content, text=f"ИИ-отчёт через {name}", variable=mode, value=provider).pack(anchor="w")
         hint = ttk.Label(self.content, style="Muted.TLabel", wraplength=700)
         hint.pack(anchor="w")
         model = self.entry("Идентификатор модели")
-        names = {"openrouter": "OpenRouter", "ollama": "Ollama"}
-        examples = {"openrouter": "openai/gpt-4o-mini", "ollama": "qwen2.5:7b"}
+        descriptions = {
+            "openrouter": "Пример модели — openai/gpt-4o-mini.",
+            "ollama": "Пример модели — qwen2.5:7b.",
+            "openai-compatible": "Укажите имя модели на сервере. Лимиты расходов OpenRouter здесь не действуют.",
+        }
+        selected = None
 
         def update_model(*_):
+            nonlocal selected
             provider = mode.get()
+            if provider == selected:
+                return
+            selected = provider
             model.configure(state="normal")
             model.delete(0, "end")
             self.notice.set("")
@@ -415,11 +435,10 @@ class Desktop:
                 model.configure(state="disabled")
                 hint.configure(text="Ошибки будут собраны из логов без обращения к языковой модели.")
                 return
-            target = "Сервер Ollama, заданный в настройках воркера" if provider == "ollama" else "OpenRouter"
             hint.configure(text=(
-                f"{target} получит фрагменты логов. При включённом анализе Git и API также передаются "
+                "Воркер отправит фрагменты логов на настроенный сервер. При анализе Git и API также передаются "
                 "резюме сбоя, SHA, время и заголовки коммитов, методы, маршруты и статистика HTTP-ошибок. "
-                f"Пример модели — {examples[provider]}."
+                + descriptions[provider]
             ))
 
         mode.trace_add("write", update_model)
@@ -428,7 +447,7 @@ class Desktop:
         def create():
             model_name = "log-errors" if mode.get() == "local" else model.get().strip()
             if not model_name:
-                self.notice.set(f"Введите идентификатор модели {names[mode.get()]}.")
+                self.notice.set(f"Введите идентификатор модели ({MODEL_PROVIDERS[mode.get()]}).")
                 return
             data = InvestigationCreate(incident_id=incident.id, model_provider=mode.get(), model_name=model_name)
             self.request(partial(self.api.create_run, data), lambda run: self.run(run.id, back))

@@ -17,6 +17,7 @@ from logwarden.evidence.models import Evidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.investigations.models import Investigation, OpenRouterSpend
 from logwarden.main import app
 from logwarden.monitoring import watcher
@@ -171,12 +172,18 @@ async def test_capture_and_worker_use_registered_path(api, tmp_path, session):
 
 
 @pytest.mark.parametrize("status", [200, 429])
-async def test_manual_ollama_run_is_independent_of_openrouter(api, tmp_path, worker_sessions, monkeypatch, status):
+@pytest.mark.parametrize("provider, model, base_url", [
+    ("Ollama", "qwen2.5:7b", "http://local-model:11434/v1"),
+    ("OpenAI-compatible", "Team/Model-7B", "https://gateway.invalid/team/v1"),
+])
+async def test_manual_run_is_independent_of_openrouter(
+    api, tmp_path, worker_sessions, monkeypatch, status, provider, model, base_url,
+):
     service = await create(api, SERVICES, PRODUCTION)
     incident = await create(api, INCIDENTS, {**INCIDENT, "service_id": service["id"]})
     write_log(tmp_path / service["log_path"], incident)
     run = await create(api, RUNS, {
-        "incident_id": incident["id"], "model_provider": "Ollama", "model_name": "qwen2.5:7b",
+        "incident_id": incident["id"], "model_provider": provider, "model_name": model,
     })
     url = f"{RUNS}/{run['id']}"
     assert (await api.post(url + "/start")).status_code == 202
@@ -187,7 +194,7 @@ async def test_manual_ollama_run_is_independent_of_openrouter(api, tmp_path, wor
         if status != 200:
             return httpx.Response(status, json={"error": {"message": "private provider data"}})
         return httpx.Response(200, json={
-            "id": "test", "object": "chat.completion", "created": 1720000000, "model": "qwen2.5:7b",
+            "id": "test", "object": "chat.completion", "created": 1720000000, "model": model,
             "choices": [{"index": 0, "finish_reason": "stop", "message": {
                 "role": "assistant", "content": draft(1).model_dump_json(),
             }}],
@@ -197,13 +204,17 @@ async def test_manual_ollama_run_is_independent_of_openrouter(api, tmp_path, wor
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     await process_one(
         worker_sessions, LogSourceClient(settings), ollama_base_url="http://local-model:11434/v1",
+        openai_compatible=OpenAICompatibleAdapter("https://gateway.invalid/team/v1", SecretStr("dedicated")),
+        openrouter_api_key=SecretStr("router-key"),
         max_cost=Decimal(0), max_daily_cost=Decimal(0), max_monthly_cost=Decimal(0),
         max_concurrent=0, max_input_bytes=1, max_output_tokens=1, local_fallback=True,
     )
     request, = calls
-    assert str(request.url) == "http://local-model:11434/v1/chat/completions"
+    assert str(request.url) == base_url + "/chat/completions"
+    assert "router-key" not in str(request.headers.raw)
+    assert (request.headers.get("authorization") == "Bearer dedicated") == (provider == "OpenAI-compatible")
     body = json.loads(request.content)
-    assert body["model"] == "qwen2.5:7b" and "provider" not in body
+    assert body["model"] == model and "provider" not in body
     detail = (await api.get(url)).json()
     result = detail["result"]
     metrics = result["agent_metrics"]
@@ -217,7 +228,7 @@ async def test_manual_ollama_run_is_independent_of_openrouter(api, tmp_path, wor
         assert (await api.get(url + "/report")).status_code == 200
     else:
         assert detail["status"] == "failed"
-        assert detail["error_message"] == "Ollama request failed (HTTP 429)"
+        assert detail["error_message"] == f"{provider} request failed (HTTP 429)"
 
 
 async def test_unbound_incident_uses_legacy_mapping_or_unique_registration(api, tmp_path, monkeypatch):

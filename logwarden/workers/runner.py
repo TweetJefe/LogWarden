@@ -21,6 +21,7 @@ from logwarden.evidence.service import EvidenceService
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.integrations.ollama import OllamaAdapter
+from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.integrations.openrouter import OpenRouterAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
 from logwarden.investigations.agents.contracts import Analyst
@@ -177,6 +178,7 @@ async def save_cost(
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
+    openai_compatible: OpenAICompatibleAdapter | None = None,
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
@@ -203,10 +205,15 @@ async def process_one(
             if git_client is not None:
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
-            provider = claim.provider.casefold()
-            if provider in ("openrouter", "ollama"):
+            provider = claim.provider.casefold().replace("_", "-")
+            adapters = (
+                OpenRouterAdapter(api_key=openrouter_api_key),
+                OllamaAdapter(ollama_base_url),
+                openai_compatible or OpenAICompatibleAdapter(),
+            )
+            adapter = next((item for item in adapters if item.name.casefold() == provider), None)
+            if adapter is not None:
                 is_openrouter = provider == "openrouter"
-                adapter = OpenRouterAdapter(api_key=openrouter_api_key) if is_openrouter else OllamaAdapter(ollama_base_url)
                 model = AgentModel(
                     factory=ModelFactory([adapter]), provider=adapter.name, model_name=claim.model_name,
                     trust_env=is_openrouter,

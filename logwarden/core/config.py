@@ -1,9 +1,12 @@
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
+CompatibleOutputMode = Literal["native", "tool", "prompted"]
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR = 10
@@ -28,6 +31,9 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://127.0.0.1:16379/0"
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL
+    openai_compatible_base_url: str | None = None
+    openai_compatible_api_key: SecretStr | None = None
+    openai_compatible_output_mode: CompatibleOutputMode = "native"
     openrouter_api_key: SecretStr | None = None
     openrouter_local_fallback: bool = True
     openrouter_max_attempts_per_run: int = Field(default=12, ge=1)
@@ -57,12 +63,16 @@ class Settings(BaseSettings):
         gt=0,
     )
 
-    @field_validator("ollama_base_url")
+    @field_validator("ollama_base_url", "openai_compatible_base_url")
     @classmethod
-    def validate_ollama_base_url(cls, value: str) -> str:
+    def validate_model_base_url(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None or (info.field_name == "openai_compatible_base_url" and not value.strip()):
+            return None
         url = AnyHttpUrl(value)
         if url.username or url.password or url.query is not None or url.fragment is not None:
-            raise ValueError("Ollama URL must not contain credentials, query or fragment")
-        if url.path not in ("/", "/v1", "/v1/"):
+            raise ValueError("Model server URL must not contain credentials, query or fragment")
+        if info.field_name == "ollama_base_url" and url.path not in ("/", "/v1", "/v1/"):
             raise ValueError("Use the Ollama server URL or its /v1 endpoint")
+        if url.path and url.path.rstrip("/").endswith("/chat/completions"):
+            raise ValueError("Use the API base URL without /chat/completions")
         return str(url).rstrip("/") + ("/v1" if url.path == "/" else "")

@@ -7,6 +7,7 @@ from sqlalchemy.pool import NullPool
 from logwarden.core.config import Settings
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
+from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.monitoring.watcher import poll_logs
 from logwarden.workers.celery_app import app
 from logwarden.workers.runner import process_one
@@ -31,6 +32,11 @@ def process_next_investigation() -> None:
         runner.run(process_one(
             sessions, LogSourceClient(settings), openrouter_api_key=settings.openrouter_api_key,
             ollama_base_url=settings.ollama_base_url,
+            openai_compatible=OpenAICompatibleAdapter(
+                base_url=settings.openai_compatible_base_url,
+                api_key=settings.openai_compatible_api_key,
+                output_mode=settings.openai_compatible_output_mode,
+            ),
             git_client=GitClient(settings) if settings.git_sources else None,
             git_analysis_enabled=settings.git_analysis_enabled,
             api_analysis_enabled=settings.api_analysis_enabled,
