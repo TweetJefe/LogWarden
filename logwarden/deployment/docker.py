@@ -91,7 +91,11 @@ class DockerPreparation:
         try:
             installed = await self._test("test", "-x", DOCKER_CLI)
             socket = await self._test("test", "-S", LOCAL_SOCKET)
-            if not installed:
+            if state.plan.update_existing:
+                if not installed or not socket:
+                    return state.fail(FailureCode.DOCKER_UNAVAILABLE)
+                use_sudo = diagnostics.installed.use_sudo
+            elif not installed:
                 if socket or await self._test("sh", "-c", "command -v docker || exit 1"):
                     return state.fail(FailureCode.DOCKER_UNAVAILABLE)
                 request = DockerRequest(
@@ -108,6 +112,8 @@ class DockerPreparation:
                     return state.cancel()
                 use_sudo = True
             client, engine, compose = await self._versions(use_sudo)
+            if compose is None and state.plan.update_existing:
+                return state.fail(FailureCode.DOCKER_INCOMPATIBLE)
             if compose is None and installed:
                 package = await self._compose_package(diagnostics)
                 request = DockerRequest(state.plan, DockerAction.INSTALL_COMPOSE, (package,), non_root)

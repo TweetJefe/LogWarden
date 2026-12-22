@@ -39,6 +39,19 @@ class ResourceTargets(BaseModel):
     disk_bytes: int = Field(default=5 * 1024**3, gt=0)
 
 
+class InstalledRelease(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    project: str = Field(pattern=r"^logwarden-[a-f0-9]{16}$")
+    version: str = Field(pattern=r"^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$")
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    environment_digest: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+    api_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    postgres_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    redis_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    use_sudo: bool = Field(strict=True)
+
+
 class ServerDiagnostics(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
@@ -56,6 +69,7 @@ class ServerDiagnostics(BaseModel):
     logs_readable: bool | None = Field(default=None, strict=True)
     busy_ports: tuple[Port, ...]
     targets: ResourceTargets = ResourceTargets()
+    installed: InstalledRelease | None = None
 
     @model_validator(mode="after")
     def check_results(self):
@@ -72,6 +86,10 @@ class ServerDiagnostics(BaseModel):
         return self
 
     @property
+    def same_version(self) -> bool:
+        return self.installed is not None and self.installed.version.removeprefix("v") == self.plan.version.removeprefix("v")
+
+    @property
     def blockers(self) -> tuple[DiagnosticIssue, ...]:
         issues = []
         if self.version not in SUPPORTED_RELEASES.get(self.distribution, ()):
@@ -86,7 +104,7 @@ class ServerDiagnostics(BaseModel):
             self.log_source_root and PurePosixPath(self.install_dir).is_relative_to(self.log_source_root)
         ):
             issues.append(DiagnosticIssue.UNSAFE_PATH)
-        if self.busy_ports:
+        if self.busy_ports and not self.plan.update_existing:
             issues.append(DiagnosticIssue.PORT_IN_USE)
         if self.disk_free_bytes == 0:
             issues.append(DiagnosticIssue.DISK_FULL)

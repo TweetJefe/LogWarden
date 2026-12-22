@@ -17,6 +17,7 @@ class DeploymentStatus(StrEnum):
     RUNNING = "running"
     AWAITING_CONFIRMATION = "awaiting_confirmation"
     AWAITING_ADMIN = "awaiting_admin"
+    UP_TO_DATE = "up_to_date"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -64,6 +65,12 @@ class FailureCode(StrEnum):
     ADMIN_BOOTSTRAP_FAILED = "admin_bootstrap_failed"
     ADMIN_RECOVERY_REQUIRED = "admin_recovery_required"
     INVALID_ADMIN_INPUT = "invalid_admin_input"
+    INSTALLATION_MISMATCH = "installation_mismatch"
+    VERSION_UNSUPPORTED = "version_unsupported"
+    DOWNGRADE_BLOCKED = "downgrade_blocked"
+    UPDATE_BUSY = "update_busy"
+    UPDATE_BUILD_FAILED = "update_build_failed"
+    UPDATE_MIGRATION_FAILED = "update_migration_failed"
 
 
 class InvalidDeploymentTransition(ValueError):
@@ -97,6 +104,12 @@ class DeploymentState(BaseModel):
             raise ValueError("A pending deployment cannot have an active step")
         if self.status not in {DeploymentStatus.PENDING, DeploymentStatus.CANCELLED} and self.step is None:
             raise ValueError("Deployment step required")
+        if self.status == DeploymentStatus.UP_TO_DATE:
+            if (
+                not self.plan.update_existing or self.step != DeploymentStep.DIAGNOSTICS or not self.diagnostics
+                or not self.diagnostics.installed or not self.diagnostics.same_version
+            ):
+                raise ValueError("An unchanged release requires matching versions")
         if self.status == DeploymentStatus.AWAITING_CONFIRMATION and self.step != DeploymentStep.DIAGNOSTICS:
             raise ValueError("Confirmation follows diagnostics")
         reviewed = self.status == DeploymentStatus.AWAITING_CONFIRMATION or self.step in INSTALLATION_STEPS
@@ -107,6 +120,15 @@ class DeploymentState(BaseModel):
                 raise ValueError("Blocking issues prevent installation")
         if reviewed and (self.diagnostics is None or self.diagnostics.blockers):
             raise ValueError("A successful server check is required")
+        if reviewed and self.diagnostics.same_version:
+            raise ValueError("Cannot redeploy the current version")
+        if reviewed and self.plan.update_existing != (self.diagnostics.installed is not None):
+            raise ValueError("An update requires a verified installation")
+        if self.plan.update_existing:
+            if self.configuration == ConfigurationStatus.CREATED or self.admin == AdminBootstrapStatus.CREATED:
+                raise ValueError("Updates must reuse the existing configuration and administrator")
+            if self.status == DeploymentStatus.AWAITING_ADMIN:
+                raise ValueError("Cannot create users during an update")
         if self.step in INSTALLATION_STEPS[1:]:
             if self.docker is None or self.docker.plan != self.plan:
                 raise ValueError("A verified Docker runtime for this plan is required")
@@ -182,9 +204,13 @@ class DeploymentState(BaseModel):
                 failure = FailureCode.PERMISSION_DENIED
             else:
                 failure = FailureCode.NOT_READY
+        status = DeploymentStatus.AWAITING_CONFIRMATION
+        if failure:
+            status = DeploymentStatus.FAILED
+        elif report.same_version:
+            status = DeploymentStatus.UP_TO_DATE
         return type(self)(
-            id=self.id, plan=self.plan, step=self.step, diagnostics=report, failure=failure,
-            status=DeploymentStatus.FAILED if failure else DeploymentStatus.AWAITING_CONFIRMATION,
+            id=self.id, plan=self.plan, step=self.step, diagnostics=report, failure=failure, status=status,
         )
 
     def confirm(self) -> Self:

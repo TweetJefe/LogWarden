@@ -50,6 +50,12 @@ ERRORS = {
     FailureCode.SERVICE_START_FAILED: "Проверьте журналы контейнеров и результат миграций.",
     FailureCode.ADMIN_BOOTSTRAP_FAILED: "Проверьте доступность базы и состояние первой учётной записи.",
     FailureCode.ADMIN_RECOVERY_REQUIRED: "Нет активного администратора. Восстановите доступ через create-admin на сервере.",
+    FailureCode.INSTALLATION_MISMATCH: "Не удалось подтвердить установку. Проверьте каталог, порты и контейнеры проекта.",
+    FailureCode.VERSION_UNSUPPORTED: "Нужны версии из трёх чисел, например 1.2.0.",
+    FailureCode.DOWNGRADE_BLOCKED: "Версия на сервере новее локальной. Понижение версии заблокировано.",
+    FailureCode.UPDATE_BUSY: "Для этого каталога уже выполняется обновление. Дождитесь его завершения.",
+    FailureCode.UPDATE_BUILD_FAILED: "Новые образы не собраны. Работающие сервисы не остановлены.",
+    FailureCode.UPDATE_MIGRATION_FAILED: "Ошибка миграций. Приложение остановлено. Проверьте журнал migrations и базу перед восстановлением.",
     FailureCode.INVALID_ADMIN_INPUT: "Проверьте имя и пароль первого администратора.",
 }
 
@@ -84,7 +90,14 @@ def diagnostics_text(report: ServerDiagnostics) -> str:
         if issue == DiagnosticIssue.PORT_IN_USE:
             text += " " + ", ".join(map(str, report.busy_ports)) + "."
         lines.append(text)
-    if not report.blockers:
+    if report.installed:
+        lines[:0] = [
+            f"LogWarden {report.installed.version} → {report.plan.version}",
+            f"Каталог · {report.install_dir}",
+            "API и воркеры будут остановлены на время миграций. Сделайте резервную копию базы заранее.",
+            "Автоматического отката нет. PostgreSQL и Redis продолжат работу.",
+        ]
+    elif not report.blockers:
         lines.extend((
             f"Установить LogWarden {report.plan.version} в {report.install_dir}?",
             "Будут подготовлены настройки, загружены файлы и запущены контейнеры с миграциями.",
@@ -94,6 +107,8 @@ def diagnostics_text(report: ServerDiagnostics) -> str:
 
 
 def describe(state: DeploymentState) -> str:
+    if state.status == DeploymentStatus.UP_TO_DATE:
+        return f"На сервере уже установлена версия {state.plan.version}. Изменений нет."
     if state.status == DeploymentStatus.FAILED:
         if state.diagnostics and state.diagnostics.blockers:
             return diagnostics_text(state.diagnostics)
@@ -101,14 +116,26 @@ def describe(state: DeploymentState) -> str:
             return "Проверьте состояние контейнеров и код завершения миграций в Docker Compose."
         return ERRORS[state.failure]
     if state.status == DeploymentStatus.CANCELLED:
-        return CANCEL_NOTE if state.step in STEPS[2:] else "Установка остановлена до изменения сервера."
+        return CANCEL_NOTE if state.step in STEPS[2:] else "Операция отменена до изменения сервера."
     if state.status == DeploymentStatus.SUCCEEDED:
+        if state.plan.update_existing:
+            return (
+                f"Версия {state.diagnostics.installed.version} → {state.release.version}. "
+                "Миграции завершены, сервисы готовы. API проверен через SSH."
+            )
         admin = "Создан первый администратор." if state.admin == AdminBootstrapStatus.CREATED else "Администратор уже есть."
         return f"{admin}\nСервисы запущены. Через SSH-туннель проверены API и его подключение к базе.\nПроверочный туннель закрыт."
     if state.status == DeploymentStatus.AWAITING_CONFIRMATION:
         return diagnostics_text(state.diagnostics)
     if state.status == DeploymentStatus.AWAITING_ADMIN:
         return "Для продолжения нужны данные первого администратора."
+    if state.plan.update_existing and state.step:
+        return {
+            DeploymentStep.DIAGNOSTICS: "Определяем версию по работающему контейнеру и проверяем установку.",
+            DeploymentStep.CONFIGURE: "Проверяем существующую конфигурацию без изменения .env.",
+            DeploymentStep.START_SERVICES: "Собираем образы, выполняем миграции и перезапускаем API и воркеры.",
+            DeploymentStep.BOOTSTRAP: "Проверяем наличие действующего администратора.",
+        }.get(state.step, ACTIVITY[state.step])
     return ACTIVITY[state.step] if state.step else "Подготовка к подключению."
 
 

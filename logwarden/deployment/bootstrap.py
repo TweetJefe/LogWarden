@@ -48,6 +48,8 @@ class AdminBootstrap:
             if status == AdminBootstrapStatus.CREATED:
                 return state.fail(FailureCode.ADMIN_BOOTSTRAP_FAILED)
             if status == AdminBootstrapStatus.REQUIRED:
+                if state.plan.update_existing:
+                    return state.fail(FailureCode.ADMIN_RECOVERY_REQUIRED)
                 if request_admin is None:
                     return state.await_admin()
                 try:

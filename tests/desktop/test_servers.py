@@ -98,6 +98,26 @@ def desktop(desktop_root, store):
     app.close()
 
 
+def test_update_from_selected_profile_uses_existing_installation(desktop, store, profile, monkeypatch):
+    from logwarden.desktop.deployment import local_version
+
+    store.save(profile)
+    launch = Mock()
+    monkeypatch.setattr("logwarden.desktop.deployment.InstallationProgress", launch)
+    click(desktop, "Мои серверы")
+    click(desktop, "Обновить")
+    phrase, = widgets(desktop.content, ttk.Entry)
+    assert phrase.cget("show")
+    phrase.insert(0, "temporary phrase")
+    click(desktop, "Проверить обновление")
+    _, plan, engine = launch.call_args.args
+    assert plan.server == profile.server and plan.install_dir == profile.install_dir
+    assert plan.api_port == profile.api_port and plan.update_existing and plan.version == local_version()
+    assert engine.connector.private_key == profile.private_key and not phrase.get()
+    assert launch.call_args.kwargs["profile"] == profile
+    assert b"temporary phrase" not in store.path.read_bytes()
+
+
 def test_server_management_view(desktop, profile, store):
     click(desktop, "Мои серверы")
     click(desktop, "Добавить сервер")

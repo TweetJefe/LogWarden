@@ -77,7 +77,13 @@ class ServerManager:
         app.button("Подключиться", lambda: choose(self.login), actions, primary=True)
         app.button("Добавить", self.edit, actions)
         app.button("Изменить", lambda: choose(self.edit), actions)
+        app.button("Обновить", lambda: choose(self.update), actions)
         app.button("Удалить", lambda: choose(self.remove), actions)
+
+    def update(self, profile):
+        from logwarden.desktop.deployment import show_update
+
+        show_update(self.app, profile)
 
     def edit(self, profile=None, *, plan=None, private_key=None):
         app = self.app

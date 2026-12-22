@@ -40,7 +40,7 @@ class SSHDeploymentEngine:
         try:
             async with self.connector.connect(plan.server) as session:
                 advance(state.complete_step(DeploymentStep.CONNECT))
-                advance(await ServerChecks(session).run(state, targets=self.targets))
+                advance(await ServerChecks(session).run(state, targets=self.targets, confirm_docker=confirm_docker))
                 if state.status != DeploymentStatus.AWAITING_CONFIRMATION:
                     return state
                 if await confirm(state) is not True:

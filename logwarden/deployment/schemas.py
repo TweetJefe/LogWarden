@@ -37,6 +37,7 @@ class DeploymentPlan(BaseModel):
 
     server: ServerTarget
     version: ReleaseVersion
+    update_existing: bool = Field(default=False, strict=True)
     install_dir: str = "/opt/logwarden"
     log_source_root: str | None = None
     api_port: Port = 8000

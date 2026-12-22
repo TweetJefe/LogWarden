@@ -22,6 +22,41 @@ RED = "#a72e28"
 WAIT = "#885000"
 
 
+def local_version():
+    return tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+
+def show_update(app, profile):
+    app.screen("Обновление LogWarden", lambda: app.servers.show(profile.id))
+    try:
+        version = local_version()
+        plan = DeploymentPlan(
+            server=profile.server, version=version, install_dir=profile.install_dir,
+            api_port=profile.api_port, update_existing=True,
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        app.notice.set("Проверьте параметры профиля и версию проекта в pyproject.toml.")
+        return
+    target = profile.server
+    ttk.Label(app.content, text=profile.name, style="Heading.TLabel").pack(anchor="w")
+    ttk.Label(app.content, wraplength=620, text=(
+        f"{target.username}@{target.host} · SSH {target.port} · API {plan.api_port}\n"
+        f"Каталог · {plan.install_dir}\nВерсия локальных исходников · {version}"
+    )).pack(anchor="w", pady=8)
+    phrase = app.entry("Парольная фраза ключа SSH (если есть)")
+    phrase.configure(show="•")
+
+    def start():
+        connector = AsyncSSHConnector(
+            private_key=profile.private_key, passphrase=SecretStr(phrase.get()) if phrase.get() else None,
+        )
+        phrase.delete(0, "end")
+        InstallationProgress(app, plan, SSHDeploymentEngine(connector), profile=profile)
+
+    app.button("Проверить обновление", start, primary=True)
+    app.notice.set("Сначала проверим установку и сравним версии. Для обновления потребуется подтверждение.")
+
+
 def show_installation(app):
     if app.busy:
         return
@@ -48,7 +83,7 @@ def show_installation(app):
 
     def start():
         try:
-            version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+            version = local_version()
         except (OSError, ValueError, KeyError, TypeError):
             app.notice.set(ERRORS[FailureCode.BUNDLE_INVALID])
             return
@@ -78,10 +113,12 @@ def show_installation(app):
 
 
 class InstallationProgress:
-    def __init__(self, app, plan, engine, *, private_key=None):
+    def __init__(self, app, plan, engine, *, private_key=None, profile=None):
         self.app = app
         self.private_key = private_key
-        app.screen("Установка LogWarden")
+        self.profile = profile
+        self.updating = plan.update_existing
+        app.screen("Обновление LogWarden" if self.updating else "Установка LogWarden")
         self.job = DeploymentJob()
         app.deployment_job = self.job
         app.busy = True
@@ -123,8 +160,11 @@ class InstallationProgress:
     def render(self, state, *, waiting=False):
         self.state = state
         count = completed_steps(state)
-        self.counter.configure(text=f"Готово {count} из {len(STEPS)}")
-        self.bar.configure(value=count)
+        if state.status == DeploymentStatus.UP_TO_DATE:
+            self.counter.configure(text="Проверка завершена")
+        else:
+            self.counter.configure(text=f"Готово {count} из {len(STEPS)}")
+        self.bar.configure(value=len(STEPS) if state.status == DeploymentStatus.UP_TO_DATE else count)
         status = state.status
         title, current, color = {
             DeploymentStatus.PENDING: ("Подготовка", "Ожидает", MUTED),
@@ -133,8 +173,15 @@ class InstallationProgress:
             DeploymentStatus.AWAITING_ADMIN: ("Первый администратор", "Нужны данные", WAIT),
             DeploymentStatus.CANCELLED: ("Установка отменена", "Отменено", MUTED),
             DeploymentStatus.FAILED: ("Ошибка установки", "Ошибка", RED),
+            DeploymentStatus.UP_TO_DATE: ("Версия актуальна", "Готово", TEAL),
             DeploymentStatus.SUCCEEDED: ("Установка завершена", "Готово", TEAL),
         }[status]
+        if self.updating:
+            title = {
+                DeploymentStatus.CANCELLED: "Обновление отменено",
+                DeploymentStatus.FAILED: "Ошибка обновления",
+                DeploymentStatus.SUCCEEDED: "Обновление завершено",
+            }.get(status, title)
         if waiting:
             current, color = "Подтвердите", WAIT
         for index, row in enumerate(self.rows):
@@ -158,7 +205,7 @@ class InstallationProgress:
             return
         else:
             self.render(request)
-            label = "Установить"
+            label = "Обновить" if self.updating else "Установить"
         self.accept = self.app.button(label, lambda: self.reply(event, True), self.actions, primary=True)
 
     def admin_form(self, event):
@@ -207,7 +254,7 @@ class InstallationProgress:
         self.job.cancel()
         for button in self.actions.winfo_children():
             button.configure(state="disabled")
-        self.detail("Останавливаем установку", CANCEL_NOTE)
+        self.detail("Останавливаем операцию", CANCEL_NOTE)
         self.app.notice.set("")
 
     def poll(self):
@@ -238,7 +285,7 @@ class InstallationProgress:
         except Exception:
             if self.state.step is not None:
                 self.rows[STEPS.index(self.state.step)].configure(text="Ошибка", foreground=RED)
-            self.detail("Ошибка установки", "Не удалось завершить установку. Проверьте состояние сервера.", RED)
+            self.detail("Ошибка", "Не удалось завершить операцию. Проверьте состояние сервера.", RED)
         else:
             if result is not None:
                 self.render(result)
@@ -247,6 +294,11 @@ class InstallationProgress:
                 DeploymentStatus.AWAITING_ADMIN, DeploymentStatus.AWAITING_CONFIRMATION,
             }:
                 self.render(self.state.cancel())
+        if self.profile:
+            self.app.button("Мои серверы", lambda: self.app.servers.show(self.profile.id), self.actions)
+            if self.state.status in (DeploymentStatus.SUCCEEDED, DeploymentStatus.UP_TO_DATE):
+                self.app.button("Подключиться", lambda: self.app.servers.login(self.profile), self.actions, primary=True)
+            return
         self.app.button("Ко входу", self.app.connection, self.actions)
         if self.state.status == DeploymentStatus.SUCCEEDED and self.private_key is not None:
             self.app.button(

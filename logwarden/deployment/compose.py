@@ -4,6 +4,7 @@ from logwarden.deployment.configuration import verify_configuration
 from logwarden.deployment.contracts import RemoteSession
 from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.services import STATUS_FORMAT, StartedServices
+from logwarden.deployment.updates import apply_update
 from logwarden.deployment.state import (
     DeploymentState,
     DeploymentStatus,
@@ -68,12 +69,17 @@ class ServiceStartup:
             config = await self.session.execute((*command, "config", "--quiet"), timeout=30)
             if config.exit_code:
                 return state.fail(FailureCode.COMPOSE_INVALID)
-            started = await self.session.execute((
-                "/bin/sh", "-c", 'exec "$@" >/dev/null 2>&1', "logwarden",
-                *command, "up", "--detach", "--build", "--wait", "--wait-timeout", "180",
-            ), timeout=1200)
-            if started.exit_code:
-                return state.fail(FailureCode.SERVICE_START_FAILED)
+            if state.plan.update_existing:
+                failure = await apply_update(self.session, state)
+                if failure:
+                    return state.fail(failure)
+            else:
+                started = await self.session.execute((
+                    "/bin/sh", "-c", 'exec "$@" >/dev/null 2>&1', "logwarden",
+                    *command, "up", "--detach", "--build", "--wait", "--wait-timeout", "180",
+                ), timeout=1200)
+                if started.exit_code:
+                    return state.fail(FailureCode.SERVICE_START_FAILED)
             status = await self.session.execute((*command, "ps", "--all", "--format", STATUS_FORMAT), timeout=30)
             if status.exit_code:
                 return state.fail(FailureCode.NOT_READY)

@@ -2,7 +2,9 @@ from pydantic import ValidationError
 
 from logwarden.deployment.contracts import RemoteSession
 from logwarden.deployment.diagnostics import ResourceTargets, ServerDiagnostics, resolved_directory
+from logwarden.deployment.docker_install import ConfirmDocker
 from logwarden.deployment.exceptions import SSHError
+from logwarden.deployment.updates import check_update
 from logwarden.deployment.schemas import DeploymentPlan
 from logwarden.deployment.state import (
     DeploymentState,
@@ -144,7 +146,10 @@ class ServerChecks:
             log_source_root=log_root, logs_readable=readable, busy_ports=await self._ports(plan), targets=targets,
         )
 
-    async def run(self, state: DeploymentState, *, targets: ResourceTargets = ResourceTargets()) -> DeploymentState:
+    async def run(
+        self, state: DeploymentState, *, targets: ResourceTargets = ResourceTargets(),
+        confirm_docker: ConfirmDocker | None = None,
+    ) -> DeploymentState:
         if state.status != DeploymentStatus.RUNNING or state.step != DeploymentStep.DIAGNOSTICS:
             raise InvalidDeploymentTransition("Server diagnostics require an active diagnostics step")
         try:
@@ -154,6 +159,11 @@ class ServerChecks:
             if platform[0] != "Linux":
                 return state.fail(FailureCode.UNSUPPORTED_SERVER)
             report = await self._inspect(state.plan, platform[1], targets)
+            if state.plan.update_existing and not report.blockers:
+                installed = await check_update(self.session, report, confirm_docker)
+                if installed is None:
+                    return state.cancel()
+                report = report.model_copy(update={"installed": installed})
         except SSHError as error:
             return state.fail(error.code)
         except (InvalidProbeResult, ValidationError):

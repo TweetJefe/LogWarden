@@ -22,7 +22,7 @@ settings=$3
 uid=$(id -u)
 [ "$(realpath -m -- "$dir")" = "$dir" ] || exit 20
 [ "$(realpath -m -- "$logs")" = "$logs" ] || exit 20
-if [ "${4:-prepare}" = verify ]; then
+if [ "${4:-prepare}" != prepare ]; then
     [ -d "$dir" ] || exit 20
 else
     mkdir -p -- "$dir" || exit 21
@@ -50,6 +50,11 @@ validate() {
 
 if [ -e .env ] || [ -L .env ]; then
     validate .env || exit 20
+    if [ "${4:-prepare}" = identify ]; then
+        sed -n '1s/^COMPOSE_PROJECT_NAME=//p' .env
+        sha256sum .env | cut -d ' ' -f 1
+        exit 0
+    fi
     echo reused
     exit 0
 fi
@@ -71,7 +76,9 @@ echo created
 """.strip()
 
 
-def configuration_command(report: ServerDiagnostics, *, verify_only: bool = False) -> tuple[str, ...]:
+def configuration_command(
+    report: ServerDiagnostics, *, verify_only: bool = False, identify: bool = False,
+) -> tuple[str, ...]:
     plan = report.plan
     logs = report.log_source_root or str(PurePosixPath(report.install_dir) / "data" / "log-sources")
     quoted_logs = logs.replace("'", "\\'")
@@ -83,7 +90,9 @@ def configuration_command(report: ServerDiagnostics, *, verify_only: bool = Fals
         f"LOG_SOURCE_ROOT='{quoted_logs}'",
     ))
     args = ("/bin/sh", "-eu", "-c", PREPARE_ENVIRONMENT, "logwarden", report.install_dir, logs, settings)
-    return (*args, "verify") if verify_only else args
+    if identify:
+        return (*args, "identify")
+    return (*args, "verify") if verify_only or plan.update_existing else args
 
 
 async def verify_configuration(session: RemoteSession, report: ServerDiagnostics) -> FailureCode | None:
