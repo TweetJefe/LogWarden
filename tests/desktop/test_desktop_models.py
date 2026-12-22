@@ -80,59 +80,59 @@ def entries(controls):
 
 def test_admin_manages_connection_and_profile(models, window):
     ui, controls, click = window
-    click("Модели")
-    click("Подключения")
-    click("Добавить подключение")
+    click("Models")
+    click("Connections")
+    click("Add connection")
     name, url, key, attempts, size, tokens, cost = entries(controls)
     assert key.cget("show") and url.instate(["disabled"])
     name.insert(0, "Router")
     key.insert(0, "example-secret")
     attempts.insert(0, "0")
-    click("Сохранить")
-    assert not models.providers and "лимит" in ui.notice.get()
+    click("Save")
+    assert not models.providers and "limit" in ui.notice.get()
     attempts.delete(0, "end")
     attempts.insert(0, "4")
     size.insert(0, "2048")
     tokens.insert(0, "512")
     cost.insert(0, "0,25")
-    click("Сохранить")
+    click("Save")
     body = models.calls[-1][2]
     assert body["api_key"] == "example-secret"
     assert body["max_http_attempts_per_run"] == 4 and body["max_input_bytes_per_run"] == 2048
     assert body["max_output_tokens_per_run"] == 512 and body["max_cost_per_run"] == "0.25"
     assert entries(controls)[2].get() == ""
     entries(controls)[-1].delete(0, "end")
-    click("Сохранить")
+    click("Save")
     assert models.calls[-1][2] == {"max_cost_per_run": None}
-    click("Проверить")
-    assert "42 мс" in ui.notice.get()
-    click("Расходы")
-    click("7 дней")
+    click("Test")
+    assert "42 ms" in ui.notice.get()
+    click("Usage")
+    click("7 days")
     assert models.calls[-1][3] == {"period": "7d", "provider_id": models.providers[0]["id"]}
-    click("‹  Назад")
+    click("‹  Back")
     controls(ttk.Checkbutton)[-1].invoke()
-    click("Сохранить")
+    click("Save")
     assert models.calls[-1][2] == {"api_key": None}
-    click("Новый профиль")
-    click("Загрузить каталог")
+    click("New profile")
+    click("Load catalog")
     controls(ttk.Combobox)[1].current(0)
     name, temp, tokens = entries(controls)
     name.insert(0, "Primary")
     temp.insert(0, "0,3")
     tokens.insert(0, "365")
-    click("Сохранить")
+    click("Save")
     assert models.profiles[0]["model_name"] == "vendor/main"
     assert models.profiles[0]["temperature"] == 0.3
-    click("Открыть профиль")
+    click("Open profile")
     entries(controls)[2].delete(0, "end")
-    click("Сохранить")
+    click("Save")
     assert models.calls[-2][2] == {"max_output_tokens": None}
-    click("Открыть профиль")
-    click("Удалить")
+    click("Open profile")
+    click("Delete")
     assert not models.profiles
-    click("Подключения")
-    click("Открыть подключение")
-    click("Удалить")
+    click("Connections")
+    click("Open connection")
+    click("Delete")
     assert not models.providers
 
 
@@ -141,9 +141,9 @@ def test_engineer_routes_and_edits_private_investigation(models, window):
     models.owner["role"] = "engineer"
     main, agent, backup = profile("main"), profile("logs"), profile("backup")
     models.profiles.extend([main, agent, backup, profile("cloud", "openrouter"), profile("off", enabled=False)])
-    click("Модели")
-    assert {"Новый профиль", "Подключения"}.isdisjoint(b.cget("text") for b in controls())
-    click("Открыть профиль")
+    click("Models")
+    assert {"New profile", "Connections"}.isdisjoint(b.cget("text") for b in controls())
+    click("Open profile")
     assert not controls(ttk.Entry)
     incident = SimpleNamespace(service_name="payments", id=uuid4())
     ui.new_run(incident, ui.incidents)
@@ -155,39 +155,39 @@ def test_engineer_routes_and_edits_private_investigation(models, window):
     primary.current(1)
     log.current(2)
     first.current(2)
-    click("Создать расследование")
-    assert "Резервные" in ui.notice.get() and not models.run
+    click("Create investigation")
+    assert "Fallback" in ui.notice.get() and not models.run
     controls(ttk.Checkbutton)[0].invoke()
     first.current(4)
-    click("Создать расследование")
+    click("Create investigation")
     assert "OpenRouter" in ui.notice.get() and not models.run
     first.current(3)
-    click("Создать расследование")
+    click("Create investigation")
     assert models.calls[-2][2] == {
         "incident_id": str(incident.id), "local_only": True, "model_profile_id": main["id"],
         "agent_profile_ids": {"log": agent["id"]}, "fallback_profile_ids": [backup["id"]],
     }
-    click("Настройки моделей")
+    click("Model settings")
     assert controls(ttk.Checkbutton)[0].instate(["disabled"])
     selectors = controls(ttk.Combobox)
     assert [w.current() for w in selectors] == [1, 2, 0, 0, 0, 3, 0, 0]
     selectors[5].current(0)
-    click("Сохранить")
+    click("Save")
     assert models.calls[-2][:3] == ("PATCH", f"investigations/{models.run['id']}", {"fallback_profile_ids": []})
     assert not any(path.startswith("providers") for _, path, *_ in models.calls)
     models.owner["role"] = "viewer"
-    click("Инциденты")
-    assert "Модели" not in {b.cget("text") for b in controls()}
+    click("Incidents")
+    assert "Models" not in {b.cget("text") for b in controls()}
 
 
 def test_usage_provider_filter_survives_period_change(window, client):
     ui, controls, click = window
-    click("Расходы AI")
+    click("AI usage")
     selector, = controls(ttk.Combobox)
     selector.set("Ollama")
     selector.event_generate("<<ComboboxSelected>>")
     click()
-    click("7 дней")
+    click("7 days")
     assert client[1][-1][3] == {"period": "7d", "provider": "ollama"}
 
 
@@ -207,13 +207,13 @@ def test_usage_breakdown_displays_connection_names(models, window):
         return httpx.Response(200, json=data)
 
     models.api.transport = httpx.MockTransport(serve)
-    click("Расходы AI")
+    click("AI usage")
     selector, = controls(ttk.Combobox)
-    selector.set("Все провайдеры")
+    selector.set("All providers")
     selector.event_generate("<<ComboboxSelected>>")
     click()
     rows = [tree.item("0", "values")[0] for tree in controls(ttk.Treeview)]
-    assert rows == ["OpenRouter · vendor/main", "Логи", "OpenRouter", "Team"]
+    assert rows == ["OpenRouter · vendor/main", "Logs", "OpenRouter", "Team"]
 
 
 def test_profiles_page_beyond_first_hundred(models):

@@ -47,10 +47,10 @@ async def test_agents_share_one_connection_without_using_other_connections_or_cl
         await cloud.count_attempt(request())
         await cloud.record_cost(Decimal("0.1"))
     formatted = format_agent_metrics(trace.snapshot(), "ollama")
-    assert "OpenRouter · HTTP-попыток 1 из 1" in formatted
-    assert "OpenRouter · 0,1 кред." in formatted
+    assert "OpenRouter · HTTP attempts 1 of 1" in formatted
+    assert "OpenRouter · 0.1 credits" in formatted
     assert "Ollama · qwen" in formatted
-    assert "данные по" not in formatted
+    assert "attempts reported" not in formatted
     assert [s.provider_id for s in trace.snapshot().steps] == [gpu.id, gpu.id, other.id, None]
 
 

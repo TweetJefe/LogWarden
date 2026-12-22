@@ -586,7 +586,7 @@ async def test_budget_fallback_report_notification_and_usage(api, worker_session
     assert result["agent_metrics"]["steps"][0]["blocked_cost_scope"] == "day"
     assert (await api.get(url + "/report", params={"format": "json"})).json() == result["final_report"]
     markdown = (await api.get(url + "/report")).text
-    assert "Локальный анализ без ИИ" in markdown and "суточного бюджета" in markdown
+    assert "Local analysis without AI" in markdown and "daily budget" in markdown
     assert "test-key" not in markdown and "legacy.jsonl" not in markdown
     notices = (await api.get(NOTICES)).json()
     event, = [item for item in notices if item["investigation_id"] == run["id"]]

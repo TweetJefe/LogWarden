@@ -10,42 +10,42 @@ from logwarden.notifications.enums import NotificationKind
 
 POLL_MS = 15_000
 LABELS = {
-    NotificationKind.BUDGET_WARNING: "Бюджет близок к лимиту",
-    NotificationKind.BUDGET_EXHAUSTED: "Бюджет исчерпан",
-    NotificationKind.BUDGET_BLOCKED: "Недостаточно бюджета",
-    NotificationKind.INCIDENT_CREATED: "Новый инцидент",
-    NotificationKind.INCIDENT_ACKNOWLEDGED: "Инцидент принят в работу",
-    NotificationKind.INCIDENT_RESOLVED: "Инцидент закрыт",
-    NotificationKind.INCIDENT_REOPENED: "Инцидент открыт повторно",
-    NotificationKind.INVESTIGATION_COMPLETED: "Расследование завершено",
-    NotificationKind.INVESTIGATION_FAILED: "Ошибка расследования",
+    NotificationKind.BUDGET_WARNING: "Budget nearing limit",
+    NotificationKind.BUDGET_EXHAUSTED: "Budget exhausted",
+    NotificationKind.BUDGET_BLOCKED: "Insufficient budget",
+    NotificationKind.INCIDENT_CREATED: "New incident",
+    NotificationKind.INCIDENT_ACKNOWLEDGED: "Incident acknowledged",
+    NotificationKind.INCIDENT_RESOLVED: "Incident resolved",
+    NotificationKind.INCIDENT_REOPENED: "Incident reopened",
+    NotificationKind.INVESTIGATION_COMPLETED: "Investigation completed",
+    NotificationKind.INVESTIGATION_FAILED: "Investigation failed",
 }
 
 
 def notification_label(item):
     if item.local_fallback:
-        return "Локальный отчёт готов"
+        return "Local report ready"
     return LABELS[item.kind]
 
 
 def budget_scope(budget):
-    return "Суточный" if budget.period == "day" else "Месячный"
+    return "Daily" if budget.period == "day" else "Monthly"
 
 
 def show_budget(ui, item, back):
     budget = item.budget
-    ui.screen(LABELS[item.kind], back, section="Уведомления")
+    ui.screen(LABELS[item.kind], back, section="Notifications")
     period = UsagePeriod.TODAY if budget.period == "day" else UsagePeriod.MONTH
-    label = "Расходы AI за сегодня" if period == UsagePeriod.TODAY else "Расходы AI за текущий месяц"
+    label = "Today's AI usage" if period == UsagePeriod.TODAY else "AI usage this month"
     ui.button(label, partial(ui.refresh_view, partial(show_usage, ui, period)), primary=True)
     text = text_panel(ui.content, ui.family)
     start = budget.starts_on.strftime("%d.%m.%Y" if budget.period == "day" else "%m.%Y")
-    text.insert("end", f"{budget_scope(budget)} бюджет OpenRouter · {start} UTC\n", "heading")
-    text.insert("end", f"На момент события занято {budget.used:f} из {budget.limit:f} кред. с учётом резервов.\n")
+    text.insert("end", f"{budget_scope(budget)} OpenRouter budget · {start} UTC\n", "heading")
+    text.insert("end", f"At the time of this event, {budget.used:f} of {budget.limit:f} credits were in use, including reserves.\n")
     if budget.requested is not None:
-        text.insert("end", f"Для запроса требовалось {budget.requested:f} кред. Запрос не отправлен.\n")
-    text.insert("end", "После ответа модели резерв может уменьшиться. В расходах AI видны подтверждённые суммы.\n")
-    text.insert("end", f"Время уведомления · {local_time(item.created_at)}")
+        text.insert("end", f"The request required {budget.requested:f} credits and was not sent.\n")
+    text.insert("end", "The reserve may decrease after the model responds. See AI usage for confirmed spending.\n")
+    text.insert("end", f"Notification time · {local_time(item.created_at)}")
     text.configure(state="disabled")
 
 
@@ -57,7 +57,7 @@ class NotificationCenter:
 
     def start(self):
         self.stop()
-        self.button.configure(text="Уведомления", style="TButton")
+        self.button.configure(text="Notifications", style="TButton")
         self.button.pack(side="right", padx=(0, 10))
         self.refresh_count()
 
@@ -86,11 +86,11 @@ class NotificationCenter:
                 self.ui.connection(str(exc))
                 return
             except ApiError:
-                self.button.configure(text="Уведомления · ?", style="TButton")
+                self.button.configure(text="Notifications · ?", style="TButton")
             else:
                 number = str(count) if count <= 99 else "99+"
                 self.button.configure(
-                    text=f"Уведомления · {number}" if count else "Уведомления",
+                    text=f"Notifications · {number}" if count else "Notifications",
                     style="Primary.TButton" if count else "TButton",
                 )
             self.timer = self.ui.root.after(POLL_MS, self.refresh_count)
@@ -101,19 +101,19 @@ class NotificationCenter:
         ui = self.ui
         api = ui.api
         reload = partial(self.show, offset, unread_only)
-        ui.screen("Уведомления", section="Уведомления")
+        ui.screen("Notifications", section="Notifications")
         bar = ttk.Frame(ui.content)
         bar.pack(fill="x")
-        label = "Показать все" if unread_only else "Только непрочитанные"
+        label = "Show all" if unread_only else "Unread only"
         ui.button(label, lambda: self.show(0, not unread_only), bar)
-        ui.button("Обновить", partial(ui.refresh_view, reload), bar)
+        ui.button("Refresh", partial(ui.refresh_view, reload), bar)
 
         def loaded(items):
             if not items and offset:
                 self.show(max(0, offset - PAGE_SIZE), unread_only)
                 return
             if not items:
-                text = "Непрочитанных уведомлений нет." if unread_only else "Пока нет уведомлений."
+                text = "No unread notifications." if unread_only else "No notifications yet."
                 ttk.Label(ui.content, text=text).pack(anchor="w", pady=16)
                 return
             page = items[:PAGE_SIZE]
@@ -122,14 +122,14 @@ class NotificationCenter:
                 def mark_page():
                     ui.request(partial(api.mark_read, unread), lambda _: self.show(offset, unread_only))
 
-                ui.button("Прочитать страницу", mark_page, bar)
+                ui.button("Mark page as read", mark_page, bar)
             rows = [
-                ("Новое" if item.read_at is None else "", notification_label(item),
+                ("New" if item.read_at is None else "", notification_label(item),
                  budget_scope(item.budget) if item.budget else item.service_name,
                  item.error_code or "—", local_time(item.created_at))
                 for item in page
             ]
-            columns = [("Статус", 78), ("Событие", 245), ("Сервис / бюджет", 155), ("HTTP", 65), ("Время", 145)]
+            columns = [("Status", 78), ("Event", 245), ("Service / budget", 155), ("HTTP", 65), ("Time", 145)]
             action = table(ui.content, columns, rows, lambda n: self.open(page[n], reload))
             ui.pager(items, offset, partial(self.show, unread_only=unread_only), action)
 

@@ -139,9 +139,9 @@ def test_local_run_rejects_cloud_and_recovers_from_gateway_failure(stack, deskto
     run = desktop.create_run(InvestigationCreate(
         incident_id=incident.id, model_profile_id=primary.id, local_only=True, fallback_profile_ids=[backup.id],
     ))
-    with pytest.raises(ApiError, match="локальные модели"):
+    with pytest.raises(ApiError, match="local models"):
         desktop.update_run(run.id, InvestigationUpdate(fallback_profile_ids=[remote.id]))
-    with pytest.raises(ApiError, match="локальные модели"):
+    with pytest.raises(ApiError, match="local models"):
         desktop.update_run(run.id, InvestigationUpdate(agent_profile_ids={"api": remote.id}))
     draft = desktop.detail(run.id)
     assert draft.local_only and draft.fallback_profile_ids == [backup.id] and not draft.agent_profile_ids
@@ -188,9 +188,9 @@ def test_desktop_configures_ollama_and_opens_local_report(stack, desktop_root, c
 
     with desktop_session(stack, desktop_root) as (ui, controls, click):
         incident = incident_with_logs(stack, ui.api, "local-checkout")
-        click("Модели")
-        click("Подключения")
-        click("Добавить подключение")
+        click("Models")
+        click("Connections")
+        click("Add connection")
         provider, output = controls(ttk.Combobox)
         provider.set("Ollama")
         provider.event_generate("<<ComboboxSelected>>")
@@ -199,33 +199,33 @@ def test_desktop_configures_ollama_and_opens_local_report(stack, desktop_root, c
         name.insert(0, "Developer workstation")
         url.insert(0, OLLAMA)
         key.insert(0, "ollama-test")
-        click("Сохранить")
-        click("Проверить")
-        assert "доступно" in ui.notice.get()
-        click("Новый профиль")
-        click("Загрузить каталог")
+        click("Save")
+        click("Test")
+        assert "Connected" in ui.notice.get()
+        click("New profile")
+        click("Load catalog")
         _, model = controls(ttk.Combobox)
         assert tuple(model.cget("values")) == ("qwen:7b",)
         model.current(0)
         next(controls(ttk.Entry)).insert(0, "On device")
-        click("Сохранить")
-        click("Инциденты")
+        click("Save")
+        click("Incidents")
         table, = controls(ttk.Treeview)
         row, = [item for item in table.get_children() if table.item(item, "values")[0] == incident.service_name]
         table.selection_set(row)
-        click("Открыть")
-        click("Новое расследование")
+        click("Open")
+        click("New investigation")
         click(next(button for button in controls(ttk.Radiobutton) if button.cget("value") == "profile"))
         selector = next(controls(ttk.Combobox))
         selector.current(next(i for i, label in enumerate(selector.cget("values")) if label.startswith("On device ")))
         click(next(controls(ttk.Checkbutton)))
-        click("Создать расследование")
-        click("Запустить")
+        click("Create investigation")
+        click("Start")
         run, = ui.api.runs(incident.id, 0)
         assert run.local_only and run.model_provider == "ollama" and run.model_profile_id
         detail = wait_for_run(ui.api, run.id)
         assert detail.status == "completed", detail.error_message
-        click("Обновить")
+        click("Refresh")
         report, = controls(tk.Text)
         assert "Database timeout observed" in report.get("1.0", "end")
         assert report.tag_ranges("line-2")

@@ -42,7 +42,7 @@ async def _run_optional(data: AgentInput, analysis: Awaitable[AgentResult]) -> A
         )
         result = AgentResult(
             investigation_id=data.context.investigation_id, agent=data.agent,
-            status=AgentStatus.FAILED, summary="Не удалось завершить дополнительный анализ.",
+            status=AgentStatus.FAILED, summary="Could not complete the additional analysis.",
         )
     return result
 
@@ -160,7 +160,7 @@ async def run_investigation(
                 ):
                     analysis = RootCauseAnalysis(
                         investigation_id=state.context.investigation_id, status=AgentStatus.SKIPPED,
-                        summary="Сопоставление пропущено из-за лимита. Доступные выводы аналитиков сохранены.",
+                        summary="Comparison skipped because a limit was reached. Available findings were preserved.",
                     )
                 else:
                     analysis = await investigator.run(state)

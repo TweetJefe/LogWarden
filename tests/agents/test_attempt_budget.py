@@ -31,15 +31,15 @@ async def test_attempt_limit_shared_by_all_stages(monkeypatch, limit):
     for step in blocked:
         assert step.http_attempts == 0 and step.status == "skipped"
         section, = [item for item in state.final_report.sections if item.source == step.stage]
-        assert "лимит" in section.summary and not section.findings
-    assert f"HTTP-попыток {limit} из {limit}" in format_agent_metrics(metrics)
-    assert ("исчерпан лимит запросов" in format_agent_metrics(metrics)) == bool(blocked)
+        assert "limit" in section.summary and not section.findings
+    assert f"HTTP attempts {limit} of {limit}" in format_agent_metrics(metrics)
+    assert ("request limit reached" in format_agent_metrics(metrics)) == bool(blocked)
 
 
 async def test_blocked_log_retry_stops_graph_before_optional_agents(monkeypatch):
     calls = configure_provider(monkeypatch, fail_on={"log"})
     trace = AnalysisTrace(max_http_attempts=2)
-    with pytest.raises(AttemptLimitExceeded, match="Повтор"):
+    with pytest.raises(AttemptLimitExceeded, match="Retry"):
         await investigate(trace)
     assert calls == ["log", "log"]
     step, = trace.snapshot().steps
@@ -56,7 +56,7 @@ async def test_blocked_optional_retry_preserves_report(monkeypatch, agent):
     failed, = [step for step in trace.snapshot().steps if step.limit_blocked]
     assert failed.stage == agent and failed.status == "failed" and failed.http_attempts == 1
     section, = [item for item in state.final_report.sections if item.source == agent]
-    assert "Повтор" in section.summary and not section.findings
+    assert "Retry" in section.summary and not section.findings
     assert state.require_report().summary == draft(1).summary
 
 
@@ -74,7 +74,7 @@ async def test_old_metrics_remain_readable():
         "steps": [{"stage": "log", "status": "completed", "http_attempts": 1, "duration_ms": 80}],
     })
     assert metrics.max_http_attempts is None and not metrics.steps[0].limit_blocked
-    assert "HTTP-попыток 1 из" not in format_agent_metrics(metrics)
+    assert "HTTP attempts 1 of" not in format_agent_metrics(metrics)
 
 
 async def test_worker_settings_reject_nonpositive_limits(monkeypatch):

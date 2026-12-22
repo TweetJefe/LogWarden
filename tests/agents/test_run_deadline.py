@@ -62,11 +62,11 @@ async def test_deadline_interrupts_active_branch_and_preserves_completed_finding
     assert api.accounted_output_tokens > 0 and api.output_tokens is None
     assert investigator.status == "skipped" and investigator.deadline_exceeded
     assert investigator.http_attempts == investigator.accounted_output_tokens == 0
-    assert "лимит времени" in state.root_cause_analysis.summary
+    assert "time limit" in state.root_cause_analysis.summary
     assert any(section.source == "git" and section.findings for section in state.final_report.sections)
     assert not report.deadline_exceeded
     assert AnalysisMetrics.model_validate_json(result.model_dump_json()) == result
-    assert "истёк общий лимит времени" in format_agent_metrics(result)
+    assert "overall time limit reached" in format_agent_metrics(result)
 
 
 async def test_retry_wait_uses_only_remaining_run_time(monkeypatch):
@@ -138,4 +138,4 @@ def test_run_timeout_settings_and_existing_reports(monkeypatch):
         "steps": [{"stage": "log", "status": "completed", "http_attempts": 1, "duration_ms": 8}],
     })
     assert old.run_timeout_seconds is None and not old.steps[0].deadline_exceeded
-    assert "лимит времени" not in format_agent_metrics(old)
+    assert "time limit" not in format_agent_metrics(old)

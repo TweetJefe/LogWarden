@@ -62,7 +62,7 @@ class InvestigatorAgent:
         if not selected:
             return RootCauseAnalysis(
                 investigation_id=investigation_id, status=AgentStatus.SKIPPED,
-                summary="Для сопоставления нужны гипотезы хотя бы двух аналитиков.",
+                summary="Comparison requires hypotheses from at least two analysts.",
             )
 
         try:
@@ -92,5 +92,5 @@ class InvestigatorAgent:
             logger.warning("Root cause analysis failed for investigation %s (%s)", investigation_id, type(exc).__name__)
             return RootCauseAnalysis(
                 investigation_id=investigation_id, status=AgentStatus.FAILED,
-                summary="Не удалось получить проверяемый сводный анализ. Выводы аналитиков доступны отдельно.",
+                summary="The combined analysis could not be verified. Individual analysts' findings are available separately.",
             )

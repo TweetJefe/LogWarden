@@ -64,7 +64,7 @@ class CostBudget:
         self, reserved: Decimal, actual: Decimal, reserved_on: date | None, *, connection: ConnectionLimits | None = None,
     ) -> None:
         if self.periods.enabled and reserved_on is None:
-            raise ReportGenerationError("Неизвестен период резерва OpenRouter.")
+            raise ReportGenerationError("Unknown OpenRouter reservation period.")
         delta = actual - reserved
         change = CostChange(self.accounted + delta, delta, self.periods, reserved_on)
         await self._apply(change, connection, reserving=False)
@@ -73,7 +73,7 @@ class CostBudget:
         self, change: CostChange, connection: ConnectionLimits | None, *, reserving: bool,
     ) -> date | None:
         if self.unavailable:
-            raise ReportGenerationError("Не удалось сохранить расход OpenRouter.")
+            raise ReportGenerationError("Could not save OpenRouter spending.")
         if connection is not None:
             key = str(connection.id)
             amount = Decimal(self.provider_costs.get(key, "0")) + change.delta

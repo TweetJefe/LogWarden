@@ -33,24 +33,24 @@ class ServerManager:
     def show(self, selected=None):
         app = self.app
         self.disconnect()
-        app.screen("Мои серверы", app.connection)
+        app.screen("My servers", app.connection)
         actions = ttk.Frame(app.content)
         actions.pack(side="bottom", fill="x", pady=(12, 0))
         try:
             profiles = self.store.entries()
         except ProfileError as exc:
             app.notice.set(str(exc))
-            app.button("Обновить", self.show, actions)
+            app.button("Refresh", self.show, actions)
             return
         if not profiles:
-            ttk.Label(app.content, text="Добавьте SSH-подключение к установленному LogWarden.").pack(anchor="w")
-            app.button("Добавить сервер", self.edit, actions, primary=True)
+            ttk.Label(app.content, text="Add an SSH connection to an existing LogWarden installation.").pack(anchor="w")
+            app.button("Add server", self.edit, actions, primary=True)
             return
         frame = ttk.Frame(app.content)
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=("name", "target", "ssh", "api"), show="headings", selectmode="browse")
         for key, title, size in (
-            ("name", "Название", 190), ("target", "Пользователь и сервер", 270),
+            ("name", "Name", 190), ("target", "User and host", 270),
             ("ssh", "SSH", 70), ("api", "API", 70),
         ):
             tree.heading(key, text=title)
@@ -74,12 +74,12 @@ class ServerManager:
 
         tree.bind("<Return>", lambda event: choose(self.login))
         tree.bind("<Double-1>", lambda event: choose(self.login) if tree.identify_row(event.y) else None)
-        app.button("Подключиться", lambda: choose(self.login), actions, primary=True)
-        app.button("Добавить", self.edit, actions)
-        app.button("Изменить", lambda: choose(self.edit), actions)
-        app.button("Обновить", lambda: choose(self.update), actions)
-        app.button("Копии", lambda: choose(self.backups), actions)
-        app.button("Удалить", lambda: choose(self.remove), actions)
+        app.button("Connect", lambda: choose(self.login), actions, primary=True)
+        app.button("Add", self.edit, actions)
+        app.button("Edit", lambda: choose(self.edit), actions)
+        app.button("Update", lambda: choose(self.update), actions)
+        app.button("Backups", lambda: choose(self.backups), actions)
+        app.button("Delete", lambda: choose(self.remove), actions)
         for button in actions.winfo_children():
             button.configure(width=0)
 
@@ -97,26 +97,26 @@ class ServerManager:
         app = self.app
         source = profile or plan
         target = source.server if source else None
-        app.screen("Настройки сервера" if profile else "Добавить сервер", self.show)
+        app.screen("Server settings" if profile else "Add server", self.show)
         form = ttk.Frame(app.content)
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
-        name = field(form, "Название", profile.name if profile else (target.host[:80] if target else ""))
-        host = field(form, "Сервер", target.host if target else "")
-        username = field(form, "Пользователь SSH", target.username if target else "")
-        port = field(form, "Порт SSH", str(target.port) if target else "22")
+        name = field(form, "Name", profile.name if profile else (target.host[:80] if target else ""))
+        host = field(form, "Server", target.host if target else "")
+        username = field(form, "SSH user", target.username if target else "")
+        port = field(form, "SSH port", str(target.port) if target else "22")
         path = profile.private_key if profile else private_key or Path.home() / ".ssh" / "id_ed25519"
-        key = field(form, "Приватный ключ", str(path))
+        key = field(form, "Private key", str(path))
 
         def choose_key():
-            value = filedialog.askopenfilename(parent=app.root, title="Выберите приватный ключ SSH")
+            value = filedialog.askopenfilename(parent=app.root, title="Select an SSH private key")
             if value:
                 key.delete(0, "end")
                 key.insert(0, value)
 
-        ttk.Button(form, text="Обзор…", command=choose_key).grid(row=4, column=2, padx=(8, 0))
-        directory = field(form, "Каталог установки", source.install_dir if source else "/opt/logwarden")
-        api = field(form, "Порт API", str(source.api_port) if source else "8000")
+        ttk.Button(form, text="Browse…", command=choose_key).grid(row=4, column=2, padx=(8, 0))
+        directory = field(form, "Installation directory", source.install_dir if source else "/opt/logwarden")
+        api = field(form, "API port", str(source.api_port) if source else "8000")
 
         def save():
             try:
@@ -127,22 +127,22 @@ class ServerManager:
                 )
                 self.store.save(item, previous=profile)
             except (ValueError, RuntimeError):
-                app.notice.set("Проверьте название, адрес, имя пользователя, абсолютные пути и номера портов.")
+                app.notice.set("Check the name, address, username, absolute paths, and port numbers.")
                 return
             except ProfileError as exc:
                 app.notice.set(str(exc))
                 return
             self.show(item.id)
 
-        app.button("Сохранить", save, primary=True)
-        app.notice.set("На этом компьютере сохранятся настройки и путь к ключу. Пароли вводятся при подключении.")
+        app.button("Save", save, primary=True)
+        app.notice.set("Settings and the key path are saved on this computer. Enter passwords when connecting.")
         name.focus_set()
 
     def remove(self, profile):
         app = self.app
-        app.screen("Удалить подключение?", self.show)
+        app.screen("What do you want to remove?", lambda: self.show(profile.id))
         ttk.Label(app.content, text=f"{profile.name} · {profile.server.host}", wraplength=620).pack(anchor="w")
-        ttk.Label(app.content, text="Удалится только локальный профиль. Установка и данные на сервере сохранятся.").pack(
+        ttk.Label(app.content, text="Removing the profile affects only this computer. The server will keep running.").pack(
             anchor="w", pady=8,
         )
 
@@ -154,20 +154,34 @@ class ServerManager:
                 return
             self.show()
 
-        app.button("Удалить профиль", confirm).configure(style="Danger.TButton")
+        def uninstall():
+            from logwarden.desktop.uninstall import Uninstall
+
+            Uninstall(app, profile).open()
+
+        app.button("Remove profile", confirm).configure(style="Danger.TButton")
+        ttk.Separator(app.content).pack(fill="x", pady=16)
+        ttk.Label(app.content, wraplength=620, text=(
+            "Uninstalling LogWarden will interrupt access for the entire team. "
+            "The profile will stay on this computer. You can create a backup first."
+        )).pack(anchor="w")
+        actions = ttk.Frame(app.content)
+        actions.pack(anchor="w", pady=12)
+        app.button("Backups", lambda: self.backups(profile), actions)
+        app.button("Uninstall from server…", uninstall, actions).configure(style="Danger.TButton")
 
     def login(self, profile, message=""):
         app = self.app
         self.disconnect()
-        app.screen("Вход через SSH", lambda: self.show(profile.id))
+        app.screen("Sign in over SSH", lambda: self.show(profile.id))
         target = profile.server
         ttk.Label(app.content, wraplength=620, text=(
             f"{profile.name} · {target.username}@{target.host} · SSH {target.port} · API {profile.api_port}"
         )).pack(anchor="w")
-        phrase = app.entry("Парольная фраза ключа SSH (если есть)")
+        phrase = app.entry("SSH key passphrase (optional)")
         phrase.configure(show="•")
-        username = app.entry("Имя пользователя LogWarden")
-        password = app.entry("Пароль LogWarden")
+        username = app.entry("LogWarden username")
+        password = app.entry("LogWarden password")
         password.configure(show="•")
         actions = ttk.Frame(app.content)
         actions.pack(anchor="w", pady=(12, 0))
@@ -178,7 +192,7 @@ class ServerManager:
             try:
                 credentials = None if check else LoginRequest(username=username.get().strip(), password=password.get())
             except ValidationError:
-                app.notice.set("Введите имя пользователя и пароль LogWarden.")
+                app.notice.set("Enter your LogWarden username and password.")
                 return
             connector = AsyncSSHConnector(
                 private_key=profile.private_key, passphrase=SecretStr(phrase.get()) if phrase.get() else None,
@@ -187,18 +201,18 @@ class ServerManager:
             password.delete(0, "end")
             self.connect(ServerConnection(profile, connector, credentials))
 
-        app.button("Войти", start, actions, primary=True)
-        app.button("Проверить подключение", lambda: start(True), actions)
+        app.button("Sign in", start, actions, primary=True)
+        app.button("Test connection", lambda: start(True), actions)
         password.bind("<Return>", lambda event: start())
         username.focus_set()
-        app.notice.set(message or "Ключ сервера проверяется по ~/.ssh/known_hosts.")
+        app.notice.set(message or "The server key is verified against ~/.ssh/known_hosts.")
 
     def connect(self, connection):
         app = self.app
         self.disconnect()
         self.current = connection
         app.busy = True
-        app.notice.set("Подключаемся по SSH и проверяем API…")
+        app.notice.set("Connecting over SSH and checking the API…")
         future = app.pool.submit(connection.run)
         profile = connection.profile
 
@@ -214,12 +228,12 @@ class ServerManager:
                 except ApiError as exc:
                     message = str(exc)
                 except Exception:
-                    message = "Ошибка подключения. Проверьте параметры сервера и ключ SSH."
+                    message = "Connection failed. Check the server settings and SSH key."
                 else:
-                    message = "Проверка пройдена. API и база данных доступны через SSH."
+                    message = "Connection verified. The API and database are accessible over SSH."
                 if app.api is not None:
                     app.connection()
-                    message = "SSH-соединение прервано. Войдите заново."
+                    message = "SSH connection lost. Sign in again."
                 self.login(profile, message)
                 return
             if connection.ready.done() and app.api is None:

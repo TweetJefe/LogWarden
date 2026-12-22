@@ -96,7 +96,7 @@ async def test_upgrade_verifies_release_and_reuses_configuration_and_admin(api_s
     assert docker.await_count == int(sudo)
     admin.assert_not_awaited()
     review = confirm.await_args.args[0]
-    assert "0.0.9" in describe(review) and VERSION in describe(review) and "\u0440\u0435\u0437\u0435\u0440\u0432\u043d\u0443\u044e" in describe(review)
+    assert "0.0.9" in describe(review) and VERSION in describe(review) and "database backup" in describe(review)
     assert DeploymentState.model_validate_json(result.model_dump_json()) == result
 
 

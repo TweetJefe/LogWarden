@@ -30,8 +30,8 @@ class LogAnalystAgent:
         if not data.evidence:
             return AgentResult(
                 investigation_id=investigation_id, agent=Analyst.LOG, status=AgentStatus.SKIPPED,
-                summary="В снимке нет строк, доступных для анализа после отбора.",
-                next_steps=("Проверьте источник логов и время сбоя.",),
+                summary="No lines in the snapshot matched the analysis filters.",
+                next_steps=("Check the log source and incident time.",),
             )
 
         rows = [item for item in data.evidence if isinstance(item, LogEvidence)]

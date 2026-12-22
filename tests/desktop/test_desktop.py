@@ -81,9 +81,9 @@ def test_api_failure_and_unexpected_response():
         raise httpx.ConnectError("unavailable", request=request)
 
     for handler, message in [
-        (unavailable, "недоступен"),
+        (unavailable, "unavailable"),
         (lambda _: httpx.Response(404, json={"detail": "Snapshot missing"}), "Snapshot missing"),
-        (lambda _: httpx.Response(200, text="unexpected"), "формату"),
+        (lambda _: httpx.Response(200, text="unexpected"), "format"),
     ]:
         api = DesktopApi("http://server", transport=httpx.MockTransport(handler))
         with pytest.raises(ApiError, match=message):

@@ -67,7 +67,7 @@ def desktop_session(stack, desktop_root):
         _, username, password = controls(ttk.Entry)
         username.insert(0, stack.credentials["username"])
         password.insert(0, stack.credentials["password"])
-        click("Войти")
+        click("Sign in")
         assert ui.api is not None, ui.notice.get()
         yield ui, controls, click
     finally:

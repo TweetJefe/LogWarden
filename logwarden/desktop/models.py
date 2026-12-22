@@ -10,31 +10,31 @@ from logwarden.desktop.widgets import PROVIDERS, field, flag, table
 from logwarden.model_profiles.schemas import ProfileCreate, ProfileUpdate
 from logwarden.providers.schemas import ProviderCreate, ProviderUpdate
 
-SECTION = "Модели"
+SECTION = "Models"
 LIMITS = {
-    "max_http_attempts_per_run": "HTTP-попытки",
-    "max_input_bytes_per_run": "Входные данные, байт",
-    "max_output_tokens_per_run": "Выходные токены",
-    "max_cost_per_run": "Кредиты OpenRouter",
+    "max_http_attempts_per_run": "HTTP attempts",
+    "max_input_bytes_per_run": "Input bytes",
+    "max_output_tokens_per_run": "Output tokens",
+    "max_cost_per_run": "OpenRouter credits",
 }
 STATUS = {
-    "ok": "Подключение доступно",
-    "disabled": "Подключение отключено",
-    "missing_key": "Требуется ключ API",
-    "invalid_key": "Сервер отклонил ключ API",
-    "forbidden": "Сервер запретил доступ",
-    "insufficient_credits": "Недостаточно средств",
-    "endpoint_not_found": "Проверьте базовый URL",
-    "rate_limited": "Слишком много запросов. Повторите позже",
-    "timeout": "Сервер не ответил вовремя",
-    "unreachable": "Сервер недоступен",
-    "invalid_response": "Не удалось прочитать ответ сервера",
-    "provider_error": "Ошибка провайдера",
+    "ok": "Connected",
+    "disabled": "Connection disabled",
+    "missing_key": "API key required",
+    "invalid_key": "Server rejected the API key",
+    "forbidden": "Access denied by server",
+    "insufficient_credits": "Insufficient credits",
+    "endpoint_not_found": "Check the base URL",
+    "rate_limited": "Too many requests. Try again later",
+    "timeout": "Server timed out",
+    "unreachable": "Server unavailable",
+    "invalid_response": "Could not read the server response",
+    "provider_error": "Provider error",
 }
 
 
 def check_message(result):
-    latency = f" · {result.latency_ms} мс" if result.latency_ms is not None else ""
+    latency = f" · {result.latency_ms} ms" if result.latency_ms is not None else ""
     return STATUS[result.status] + latency
 
 
@@ -78,29 +78,29 @@ class Models:
         ui = self.ui
         if not ui.api.allows(Permission.MODEL_PROFILE_READ):
             return ui.incidents()
-        ui.screen("Профили моделей", section=SECTION)
+        ui.screen("Model profiles", section=SECTION)
         bar = ttk.Frame(ui.content)
         bar.pack(fill="x")
         admin = ui.api.allows(Permission.MODEL_PROFILE_MANAGE)
         if admin:
-            ui.button("Новый профиль", self.new_profile, bar, primary=True)
+            ui.button("New profile", self.new_profile, bar, primary=True)
         if ui.api.allows(Permission.PROVIDER_MANAGE):
-            ui.button("Подключения", self.providers, bar)
-        ui.button("Обновить", self.profiles, bar)
+            ui.button("Connections", self.providers, bar)
+        ui.button("Refresh", self.profiles, bar)
 
         def loaded(profiles):
             if not profiles:
-                text = "Добавьте подключение, затем создайте профиль." if admin else "Профилей пока нет."
+                text = "Add a connection, then create a profile." if admin else "No profiles yet."
                 ttk.Label(ui.content, text=text, style="Muted.TLabel").pack(anchor="w", pady=14)
                 return
             rows = [
                 (p.name, PROVIDERS[p.provider_type], p.model_name, p.max_output_tokens or "—",
-                 "Доступен" if p.is_enabled and p.provider_enabled else "Отключён")
+                 "Available" if p.is_enabled and p.provider_enabled else "Disabled")
                 for p in profiles
             ]
-            columns = [("Профиль", 152), ("Провайдер", 145), ("Модель", 195), ("Токены", 78), ("Статус", 100)]
+            columns = [("Profile", 152), ("Provider", 145), ("Model", 195), ("Tokens", 78), ("Status", 100)]
             open_row = table(ui.content, columns, rows, lambda n: self.profile(profiles[n]))
-            ui.button("Открыть профиль", open_row, actions(ui))
+            ui.button("Open profile", open_row, actions(ui))
 
         ui.request(ui.api.model_profiles, loaded)
 
@@ -108,26 +108,26 @@ class Models:
         ui = self.ui
         if not ui.api.allows(Permission.PROVIDER_MANAGE):
             return ui.incidents()
-        ui.screen("Подключения", self.profiles, section=SECTION)
+        ui.screen("Connections", self.profiles, section=SECTION)
         bar = ttk.Frame(ui.content)
         bar.pack(fill="x")
-        ui.button("Добавить подключение", self.provider, bar, primary=True)
-        ui.button("Обновить", self.providers, bar)
+        ui.button("Add connection", self.provider, bar, primary=True)
+        ui.button("Refresh", self.providers, bar)
 
         def loaded(items):
             if not items:
-                ttk.Label(ui.content, text="Сохранённых подключений пока нет.", style="Muted.TLabel").pack(
+                ttk.Label(ui.content, text="No saved connections yet.", style="Muted.TLabel").pack(
                     anchor="w", pady=14,
                 )
                 return
             rows = [
-                (p.name, PROVIDERS[p.provider_type], "Включено" if p.is_enabled else "Отключено",
-                 "Да" if p.is_default else "—", "Сохранён" if p.has_api_key else "—") for p in items
+                (p.name, PROVIDERS[p.provider_type], "Enabled" if p.is_enabled else "Disabled",
+                 "Yes" if p.is_default else "—", "Saved" if p.has_api_key else "—") for p in items
             ]
-            columns = [("Название", 175), ("Провайдер", 150), ("Статус", 104), ("По умолчанию", 128), ("Ключ", 92)]
+            columns = [("Name", 175), ("Provider", 150), ("Status", 104), ("Default", 128), ("Key", 92)]
             open_row = table(ui.content, columns, rows, lambda n: self.provider(items[n]))
-            ui.button("Открыть подключение", open_row, actions(ui), primary=True)
-            ui.notice.set("Проверка соединения, ключи и бюджеты доступны в карточке подключения.")
+            ui.button("Open connection", open_row, actions(ui), primary=True)
+            ui.notice.set("Open a connection to test it or manage keys and budgets.")
 
         ui.request(ui.api.providers, loaded)
 
@@ -135,34 +135,34 @@ class Models:
         ui = self.ui
         if not ui.api.allows(Permission.PROVIDER_MANAGE):
             return ui.incidents()
-        ui.screen("Подключение" if item else "Новое подключение", self.providers, section=SECTION)
+        ui.screen("Connection" if item else "New connection", self.providers, section=SECTION)
         bar = actions(ui)
         book = ttk.Notebook(ui.content)
         book.pack(fill="both", expand=True)
-        main = tab(book, "Настройки")
-        access = tab(book, "Ключ API")
-        budget = tab(book, "Лимиты на запуск")
-        name = field(main, "Название", item.name if item else "")
-        kind = field(main, "Провайдер", PROVIDERS[item.provider_type] if item else "OpenRouter", list(PROVIDERS.values()))
-        url = field(main, "Базовый URL", (item.base_url or "") if item else "")
-        output = field(main, "Режим ответа", (item.output_mode or "native") if item else "native",
+        main = tab(book, "Settings")
+        access = tab(book, "API key")
+        budget = tab(book, "Per-run limits")
+        name = field(main, "Name", item.name if item else "")
+        kind = field(main, "Provider", PROVIDERS[item.provider_type] if item else "OpenRouter", list(PROVIDERS.values()))
+        url = field(main, "Base URL", (item.base_url or "") if item else "")
+        output = field(main, "Response format", (item.output_mode or "native") if item else "native",
                        ["native", "tool", "prompted"])
-        enabled = flag(main, "Включить подключение", item.is_enabled if item else True)
-        default = flag(main, "Использовать по умолчанию для этого провайдера", item.is_default if item else False)
-        hint(main, "Адрес задаётся со стороны сервера LogWarden. Для OpenRouter адрес фиксирован.")
+        enabled = flag(main, "Enable connection", item.is_enabled if item else True)
+        default = flag(main, "Use as the default for this provider", item.is_default if item else False)
+        hint(main, "The LogWarden server connects to this URL. OpenRouter uses a fixed URL.")
         stored = bool(item and item.has_api_key)
-        key = field(access, "Новый ключ" if stored else "Ключ API", "")
+        key = field(access, "New key" if stored else "API key", "")
         key.configure(show="•", exportselection=False)
-        clear = flag(access, "Удалить сохранённый ключ", False) if stored else None
-        hint(access, "Ключ сохранён на сервере. Оставьте поле пустым, чтобы сохранить его." if stored else
-             "Сохранённого ключа нет. Если поле пустое, сервер может использовать ключ из окружения.")
-        hint(access, "При смене адреса или типа провайдера замените либо удалите сохранённый ключ.")
+        clear = flag(access, "Remove saved key", False) if stored else None
+        hint(access, "A key is stored on the server. Leave this field blank to keep it." if stored else
+             "No saved key. If left blank, the server may use a key from its environment.")
+        hint(access, "Replace or remove the saved key when changing the URL or provider type.")
         limits = {}
         for attr, title in LIMITS.items():
             value = getattr(item, attr, None)
             limits[attr] = field(budget, title, "" if value is None else str(value))
-        hint(budget, "Пустое поле снимает ограничение подключения. Лимиты общие для всех агентов этого подключения. "
-                     "Общие лимиты сервера продолжают действовать. Ноль кредитов блокирует платный резерв.")
+        hint(budget, "Leave a field blank to remove its connection limit. All agents on this connection share these limits. "
+                     "Server limits still apply. Zero credits prevents reservations for paid requests.")
 
         def provider_type():
             return next(code for code, label in PROVIDERS.items() if label == kind.get())
@@ -184,7 +184,7 @@ class Models:
             remove = bool(clear and clear.get())
             if (secret and remove) or (secret and (not secret.isascii() or not secret.isprintable() or len(secret) > 4096)):
                 book.select(access)
-                ui.notice.set("Введите корректный ключ или выберите удаление ключа.")
+                ui.notice.set("Enter a valid key or choose to remove the saved key.")
                 return
             fields = {}
             if secret or remove:
@@ -203,27 +203,27 @@ class Models:
                 attr = location[0] if location else None
                 if attr in LIMITS:
                     book.select(budget)
-                    ui.notice.set(f"{LIMITS[attr]} · проверьте лимит. Укажите целое число от 1 или сумму от 0 для кредитов.")
+                    ui.notice.set(f"{LIMITS[attr]} · Check the limit. Use a positive whole number, or a nonnegative amount for credits.")
                 else:
                     book.select(main)
-                    ui.notice.set("Проверьте название и базовый URL подключения.")
+                    ui.notice.set("Check the connection name and base URL.")
                 return
             except ValueError:
                 book.select(budget)
-                ui.notice.set("Количество запросов, байтов и токенов задаётся целыми числами.")
+                ui.notice.set("Requests, bytes, and tokens must be whole numbers.")
                 return
             if item:
                 patch = changes(data, item) | fields
                 if "provider_type" in patch and data.is_default:
                     patch["is_default"] = True
                 if not patch:
-                    ui.notice.set("Нет изменений для сохранения.")
+                    ui.notice.set("No changes to save.")
                     return
                 if stored and not fields and {"provider_type", "base_url"} & patch.keys():
                     book.select(access)
-                    ui.notice.set("Замените или удалите ключ перед сменой адреса или провайдера.")
+                    ui.notice.set("Replace or remove the key before changing the URL or provider.")
                     return
-                if remove and not confirm(ui, "Удалить ключ?", "Сохранённый ключ будет удалён с сервера."):
+                if remove and not confirm(ui, "Remove key?", "The saved key will be removed from the server."):
                     return
                 work = partial(ui.api.update_provider, item.id, ProviderUpdate(**patch))
             else:
@@ -231,21 +231,21 @@ class Models:
             key.delete(0, "end")
             ui.request(work, self.provider)
 
-        ui.button("Сохранить", save, bar, primary=True)
+        ui.button("Save", save, bar, primary=True)
         if item:
             def delete():
-                if confirm(ui, "Удалить подключение?", f"Удалить «{item.name}» и его ключ? Для подключения по умолчанию "
-                           "снова будут использоваться настройки окружения сервера."):
+                if confirm(ui, "Delete connection?", f"Delete “{item.name}” and its key? If this is the default connection, "
+                           "the server will revert to its environment settings."):
                     ui.request(partial(ui.api.delete_provider, item.id), lambda _: self.providers())
 
             def test():
                 ui.request(partial(ui.api.test_provider, item.id), lambda result: ui.notice.set(check_message(result)))
 
-            ui.button("Проверить", test, bar)
-            ui.button("Новый профиль", partial(self.new_profile, item.id), bar)
-            ui.button("Расходы", partial(show_usage, ui, connection=item), bar)
-            ui.button("Удалить", delete, bar).configure(style="Danger.TButton")
-            ui.notice.set("Проверка использует сохранённые настройки.")
+            ui.button("Test", test, bar)
+            ui.button("New profile", partial(self.new_profile, item.id), bar)
+            ui.button("Usage", partial(show_usage, ui, connection=item), bar)
+            ui.button("Delete", delete, bar).configure(style="Danger.TButton")
+            ui.notice.set("The test uses the saved settings.")
 
     def new_profile(self, provider_id=None):
         self.profile(None, provider_id)
@@ -254,14 +254,14 @@ class Models:
         ui = self.ui
         if not ui.api.allows(Permission.MODEL_PROFILE_READ):
             return ui.incidents()
-        ui.screen("Профиль модели" if item else "Новый профиль", self.profiles, section=SECTION)
+        ui.screen("Model profile" if item else "New profile", self.profiles, section=SECTION)
         if not ui.api.allows(Permission.MODEL_PROFILE_MANAGE):
             if item:
                 for label, value in (
-                    ("Название", item.name), ("Провайдер", PROVIDERS[item.provider_type]), ("Модель", item.model_name),
-                    ("Температура", item.temperature if item.temperature is not None else "По умолчанию"),
-                    ("Лимит токенов", item.max_output_tokens or "По умолчанию"),
-                    ("Доступность", "Доступен" if item.is_enabled and item.provider_enabled else "Отключён"),
+                    ("Name", item.name), ("Provider", PROVIDERS[item.provider_type]), ("Model", item.model_name),
+                    ("Temperature", item.temperature if item.temperature is not None else "Default"),
+                    ("Token limit", item.max_output_tokens or "Default"),
+                    ("Availability", "Available" if item.is_enabled and item.provider_enabled else "Disabled"),
                 ):
                     ttk.Label(ui.content, text=f"{label}    {value}", wraplength=630).pack(anchor="w", pady=4)
             return
@@ -270,30 +270,30 @@ class Models:
     def profile_form(self, item, provider_id, providers):
         ui = self.ui
         if not providers:
-            ui.notice.set("Сначала добавьте подключение к провайдеру.")
-            ui.button("Добавить подключение", self.provider, primary=True)
+            ui.notice.set("Add a provider connection first.")
+            ui.button("Add connection", self.provider, primary=True)
             return
         bar = actions(ui)
         form = ttk.Frame(ui.content)
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
-        name = field(form, "Название", item.name if item else "")
-        labels = [f"{p.name} · {PROVIDERS[p.provider_type]}" + ("" if p.is_enabled else " · отключено") for p in providers]
+        name = field(form, "Name", item.name if item else "")
+        labels = [f"{p.name} · {PROVIDERS[p.provider_type]}" + ("" if p.is_enabled else " · disabled") for p in providers]
         selected = item.provider_id if item else provider_id
         index = next((i for i, provider in enumerate(providers) if provider.id == selected), 0)
         if selected and providers[index].id != selected:
-            ui.notice.set("Подключение больше недоступно. Обновите список.")
+            ui.notice.set("Connection no longer available. Refresh the list.")
             return
-        provider = field(form, "Подключение", labels[index], labels)
+        provider = field(form, "Connection", labels[index], labels)
         model = ttk.Combobox(form)
         model.grid(row=2, column=1, sticky="ew", pady=2)
-        ttk.Label(form, text="Модель").grid(row=2, column=0, sticky="w")
+        ttk.Label(form, text="Model").grid(row=2, column=0, sticky="w")
         model.set(item.model_name if item else "")
-        temp = field(form, "Температура", item.temperature if item and item.temperature is not None else "")
-        limit = field(form, "Выходные токены", item.max_output_tokens if item and item.max_output_tokens else "")
-        enabled = flag(form, "Включить профиль", item.is_enabled if item else True)
-        hint(form, "Введите модель вручную или загрузите каталог. Температура от 0 до 2. "
-                   "Оставьте параметры пустыми, чтобы использовать настройки по умолчанию.")
+        temp = field(form, "Temperature", item.temperature if item and item.temperature is not None else "")
+        limit = field(form, "Output tokens", item.max_output_tokens if item and item.max_output_tokens else "")
+        enabled = flag(form, "Enable profile", item.is_enabled if item else True)
+        hint(form, "Enter a model manually or load the catalog. Set the temperature between 0 and 2. "
+                   "Leave optional fields blank to use the defaults.")
 
         def reset(event):
             model.configure(values=())
@@ -312,9 +312,9 @@ class Models:
                 if result.status != "ok":
                     ui.notice.set(check_message(result))
                 elif not result.models:
-                    ui.notice.set("Каталог пуст. Укажите модель вручную.")
+                    ui.notice.set("The catalog is empty. Enter a model manually.")
                 else:
-                    ui.notice.set(f"В каталоге моделей — {len(result.models)}. Выберите модель из списка.")
+                    ui.notice.set(f"Models in catalog: {len(result.models)}. Select one from the list.")
                     model.focus_set()
 
             ui.request(partial(ui.api.provider_models, chosen.id), loaded)
@@ -327,23 +327,23 @@ class Models:
                     is_enabled=enabled.get(),
                 )
             except ValueError:
-                ui.notice.set("Проверьте имя и модель, температуру от 0 до 2 и целое число токенов от 1.")
+                ui.notice.set("Check the name and model. Use a temperature from 0 to 2 and a positive whole number of tokens.")
                 return
             if item:
                 patch = changes(data, item)
                 if not patch:
-                    ui.notice.set("Нет изменений для сохранения.")
+                    ui.notice.set("No changes to save.")
                     return
                 work = partial(ui.api.update_model_profile, item.id, ProfileUpdate(**patch))
             else:
                 work = partial(ui.api.create_model_profile, data)
             ui.request(work, lambda _: self.profiles())
 
-        ui.button("Сохранить", save, bar, primary=True)
-        ui.button("Загрузить каталог", catalog, bar)
+        ui.button("Save", save, bar, primary=True)
+        ui.button("Load catalog", catalog, bar)
         if item:
             def delete():
-                if confirm(ui, "Удалить профиль?", f"Удалить профиль «{item.name}»?"):
+                if confirm(ui, "Delete profile?", f"Delete the profile “{item.name}”?"):
                     ui.request(partial(ui.api.delete_model_profile, item.id), lambda _: self.profiles())
 
-            ui.button("Удалить", delete, bar).configure(style="Danger.TButton")
+            ui.button("Delete", delete, bar).configure(style="Danger.TButton")

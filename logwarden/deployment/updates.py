@@ -85,7 +85,7 @@ def parse_installation(
 
 
 async def inspect_installation(
-    session: RemoteSession, report: ServerDiagnostics, use_sudo: bool, *, allow_stopped_api: bool = False,
+    session: RemoteSession, report: ServerDiagnostics, use_sudo: bool, *, allow_stopped: bool = False,
 ) -> InstalledRelease:
     identity = await session.execute(configuration_command(report, identify=True), timeout=30)
     project, _, environment_digest = identity.stdout.removesuffix("\n").partition("\n")
@@ -97,10 +97,10 @@ async def inspect_installation(
     ):
         raise SSHError(FailureCode.CONFIGURATION_CONFLICT)
     template = INSPECT_FORMAT
-    if allow_stopped_api:
+    if allow_stopped:
         template = template.replace(
             "{{json .NetworkSettings.Ports}}",
-            '{{if and (eq (index .Config.Labels "com.docker.compose.service") "api") (eq .State.Status "exited")}}'
+            '{{if eq .State.Status "exited"}}'
             '{{json .HostConfig.PortBindings}}{{else}}{{json .NetworkSettings.Ports}}{{end}}',
         )
     result = await session.execute((
@@ -114,7 +114,7 @@ async def inspect_installation(
 
 
 async def existing_installation(
-    session: RemoteSession, report: ServerDiagnostics, confirm: ConfirmDocker | None, *, allow_stopped_api: bool = False,
+    session: RemoteSession, report: ServerDiagnostics, confirm: ConfirmDocker | None, *, allow_stopped: bool = False,
 ) -> InstalledRelease | None:
     socket = await session.execute(("test", "-S", LOCAL_SOCKET), timeout=10)
     if socket.exit_code:
@@ -125,7 +125,7 @@ async def existing_installation(
             raise SSHError(FailureCode.DOCKER_CONFIRMATION_REQUIRED)
         if await confirm(DockerRequest(report.plan, DockerAction.USE_SUDO, (), True)) is not True:
             return None
-    return await inspect_installation(session, report, use_sudo, allow_stopped_api=allow_stopped_api)
+    return await inspect_installation(session, report, use_sudo, allow_stopped=allow_stopped)
 
 
 async def check_update(

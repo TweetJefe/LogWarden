@@ -27,7 +27,7 @@ def local_version():
 
 
 def show_update(app, profile):
-    app.screen("Обновление LogWarden", lambda: app.servers.show(profile.id))
+    app.screen("Update LogWarden", lambda: app.servers.show(profile.id))
     try:
         version = local_version()
         plan = DeploymentPlan(
@@ -35,15 +35,15 @@ def show_update(app, profile):
             api_port=profile.api_port, update_existing=True,
         )
     except (OSError, ValueError, KeyError, TypeError):
-        app.notice.set("Проверьте параметры профиля и версию проекта в pyproject.toml.")
+        app.notice.set("Check profile settings and the project version in pyproject.toml.")
         return
     target = profile.server
     ttk.Label(app.content, text=profile.name, style="Heading.TLabel").pack(anchor="w")
     ttk.Label(app.content, wraplength=620, text=(
         f"{target.username}@{target.host} · SSH {target.port} · API {plan.api_port}\n"
-        f"Каталог · {plan.install_dir}\nВерсия локальных исходников · {version}"
+        f"Directory · {plan.install_dir}\nLocal source version · {version}"
     )).pack(anchor="w", pady=8)
-    phrase = app.entry("Парольная фраза ключа SSH (если есть)")
+    phrase = app.entry("SSH key passphrase (optional)")
     phrase.configure(show="•")
 
     def start():
@@ -53,33 +53,33 @@ def show_update(app, profile):
         phrase.delete(0, "end")
         InstallationProgress(app, plan, SSHDeploymentEngine(connector), profile=profile)
 
-    app.button("Проверить обновление", start, primary=True)
-    app.notice.set("Сначала проверим установку и сравним версии. Для обновления потребуется подтверждение.")
+    app.button("Check for updates", start, primary=True)
+    app.notice.set("LogWarden will check the installation and compare versions. You will be asked to confirm the update.")
 
 
 def show_installation(app):
     if app.busy:
         return
-    app.screen("Установка на сервер", app.connection)
+    app.screen("Install on server", app.connection)
     form = ttk.Frame(app.content)
     form.pack(fill="x")
     form.columnconfigure(1, weight=1)
-    host = field(form, "Сервер", "")
-    user = field(form, "Пользователь SSH", "")
-    port = field(form, "Порт SSH", "22")
-    key = field(form, "Приватный ключ", str(Path.home() / ".ssh" / "id_ed25519"))
+    host = field(form, "Server", "")
+    user = field(form, "SSH user", "")
+    port = field(form, "SSH port", "22")
+    key = field(form, "Private key", str(Path.home() / ".ssh" / "id_ed25519"))
 
     def choose_key():
-        path = filedialog.askopenfilename(parent=app.root, title="Выберите приватный ключ SSH")
+        path = filedialog.askopenfilename(parent=app.root, title="Select an SSH private key")
         if path:
             key.delete(0, "end")
             key.insert(0, path)
 
-    ttk.Button(form, text="Обзор…", command=choose_key).grid(row=3, column=2, padx=(8, 0))
-    phrase = field(form, "Парольная фраза ключа", "")
+    ttk.Button(form, text="Browse…", command=choose_key).grid(row=3, column=2, padx=(8, 0))
+    phrase = field(form, "Key passphrase", "")
     phrase.configure(show="•")
-    directory = field(form, "Каталог установки", "/opt/logwarden")
-    api_port = field(form, "Порт API", "8000")
+    directory = field(form, "Installation directory", "/opt/logwarden")
+    api_port = field(form, "API port", "8000")
 
     def start():
         try:
@@ -93,7 +93,7 @@ def show_installation(app):
                 server=server, version=version, install_dir=directory.get().strip(), api_port=int(api_port.get()),
             )
         except ValueError:
-            app.notice.set("Проверьте адрес, пользователя, абсолютный путь и порты. Порты должны различаться.")
+            app.notice.set("Check the address, username, absolute path, and ports. Use a different number for each port.")
             return
         path = Path(key.get().strip())
         try:
@@ -101,14 +101,14 @@ def show_installation(app):
         except (OSError, ValueError):
             valid_key = False
         if not valid_key:
-            app.notice.set("Выберите файл приватного ключа SSH.")
+            app.notice.set("Select an SSH private key file.")
             return
         connector = AsyncSSHConnector(private_key=path, passphrase=SecretStr(phrase.get()) if phrase.get() else None)
         phrase.delete(0, "end")
         InstallationProgress(app, plan, SSHDeploymentEngine(connector), private_key=path.absolute())
 
-    app.button("Проверить сервер", start, primary=True)
-    app.notice.set("Ключ сервера должен быть в ~/.ssh/known_hosts. Установка начнётся только после подтверждения.")
+    app.button("Check server", start, primary=True)
+    app.notice.set("The server key must be in ~/.ssh/known_hosts. Installation starts only after confirmation.")
     host.focus_set()
 
 
@@ -118,7 +118,7 @@ class InstallationProgress:
         self.private_key = private_key
         self.profile = profile
         self.updating = plan.update_existing
-        app.screen("Обновление LogWarden" if self.updating else "Установка LogWarden")
+        app.screen("Update LogWarden" if self.updating else "Install LogWarden")
         self.job = DeploymentJob()
         app.deployment_job = self.job
         app.busy = True
@@ -133,7 +133,7 @@ class InstallationProgress:
         self.bar.pack(fill="x", pady=(8, 14))
         self.actions = ttk.Frame(app.content)
         self.actions.pack(side="bottom", fill="x", pady=(10, 0))
-        app.button("Отменить", self.cancel, self.actions)
+        app.button("Cancel", self.cancel, self.actions)
         stages = ttk.Frame(app.content)
         stages.pack(side="left", fill="y", padx=(0, 20))
         self.rows = []
@@ -161,32 +161,32 @@ class InstallationProgress:
         self.state = state
         count = completed_steps(state)
         if state.status == DeploymentStatus.UP_TO_DATE:
-            self.counter.configure(text="Проверка завершена")
+            self.counter.configure(text="Check complete")
         else:
-            self.counter.configure(text=f"Готово {count} из {len(STEPS)}")
+            self.counter.configure(text=f"{count} of {len(STEPS)} complete")
         self.bar.configure(value=len(STEPS) if state.status == DeploymentStatus.UP_TO_DATE else count)
         status = state.status
         title, current, color = {
-            DeploymentStatus.PENDING: ("Подготовка", "Ожидает", MUTED),
-            DeploymentStatus.RUNNING: (STAGES.get(state.step), "В работе", INK),
-            DeploymentStatus.AWAITING_CONFIRMATION: ("Результаты проверки", "Подтвердите", WAIT),
-            DeploymentStatus.AWAITING_ADMIN: ("Первый администратор", "Нужны данные", WAIT),
-            DeploymentStatus.CANCELLED: ("Установка отменена", "Отменено", MUTED),
-            DeploymentStatus.FAILED: ("Ошибка установки", "Ошибка", RED),
-            DeploymentStatus.UP_TO_DATE: ("Версия актуальна", "Готово", TEAL),
-            DeploymentStatus.SUCCEEDED: ("Установка завершена", "Готово", TEAL),
+            DeploymentStatus.PENDING: ("Preparing", "Waiting", MUTED),
+            DeploymentStatus.RUNNING: (STAGES.get(state.step), "In progress", INK),
+            DeploymentStatus.AWAITING_CONFIRMATION: ("Check results", "Confirm", WAIT),
+            DeploymentStatus.AWAITING_ADMIN: ("First administrator", "Input required", WAIT),
+            DeploymentStatus.CANCELLED: ("Installation cancelled", "Cancelled", MUTED),
+            DeploymentStatus.FAILED: ("Installation failed", "Failed", RED),
+            DeploymentStatus.UP_TO_DATE: ("Up to date", "Done", TEAL),
+            DeploymentStatus.SUCCEEDED: ("Installation complete", "Done", TEAL),
         }[status]
         if self.updating:
             title = {
-                DeploymentStatus.CANCELLED: "Обновление отменено",
-                DeploymentStatus.FAILED: "Ошибка обновления",
-                DeploymentStatus.SUCCEEDED: "Обновление завершено",
+                DeploymentStatus.CANCELLED: "Update cancelled",
+                DeploymentStatus.FAILED: "Update failed",
+                DeploymentStatus.SUCCEEDED: "Update complete",
             }.get(status, title)
         if waiting:
-            current, color = "Подтвердите", WAIT
+            current, color = "Confirm", WAIT
         for index, row in enumerate(self.rows):
             if index < count:
-                row.configure(text="Готово", foreground=TEAL)
+                row.configure(text="Done", foreground=TEAL)
             elif STEPS[index] == state.step:
                 row.configure(text=current, foreground=color)
             else:
@@ -197,46 +197,46 @@ class InstallationProgress:
         request = event.request
         if isinstance(request, DockerRequest):
             self.render(self.state, waiting=True)
-            self.detail("Разрешение для Docker", docker_text(request), WAIT)
-            label = "Разрешить"
+            self.detail("Docker permissions", docker_text(request), WAIT)
+            label = "Allow"
         elif request.status == DeploymentStatus.AWAITING_ADMIN:
             self.render(request)
             self.admin_form(event)
             return
         else:
             self.render(request)
-            label = "Обновить" if self.updating else "Установить"
+            label = "Update" if self.updating else "Install"
         self.accept = self.app.button(label, lambda: self.reply(event, True), self.actions, primary=True)
 
     def admin_form(self, event):
         for widget in self.panel.winfo_children():
             widget.destroy()
-        ttk.Label(self.panel, text="Первый администратор", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(self.panel, text="First administrator", style="Heading.TLabel").pack(anchor="w")
         form = ttk.Frame(self.panel)
         form.pack(fill="x", pady=8)
         form.columnconfigure(1, weight=1)
-        name = field(form, "Имя", "")
-        password = field(form, "Пароль", "")
-        repeat = field(form, "Повторите", "")
+        name = field(form, "Username", "")
+        password = field(form, "Password", "")
+        repeat = field(form, "Confirm password", "")
         for entry in (password, repeat):
             entry.configure(show="•")
         name.focus_set()
-        self.app.notice.set("Имя от 3 до 64 символов (a–z, цифры и _). Пароль от 15 до 128 символов.")
+        self.app.notice.set("Use 3–64 characters (a–z, digits, and _) for the username and 15–128 characters for the password.")
 
         def submit():
             if password.get() != repeat.get():
-                self.app.notice.set("Пароли не совпадают.")
+                self.app.notice.set("Passwords do not match.")
                 return
             try:
                 data = UserCreate(username=name.get().strip(), password=password.get())
             except ValidationError:
-                self.app.notice.set("Проверьте имя (3–64 символа a–z, цифры и _) и длину пароля (15–128).")
+                self.app.notice.set("Check the username (3–64 characters using a–z, digits, and _) and password length (15–128).")
                 return
             password.delete(0, "end")
             repeat.delete(0, "end")
             self.reply(event, data)
 
-        self.accept = self.app.button("Создать администратора", submit, self.actions, primary=True)
+        self.accept = self.app.button("Create administrator", submit, self.actions, primary=True)
 
     def reply(self, event, value):
         self.accept.destroy()
@@ -244,7 +244,7 @@ class InstallationProgress:
         if self.state.status == DeploymentStatus.AWAITING_ADMIN:
             self.render(self.state.resume_bootstrap())
         elif self.state.status == DeploymentStatus.AWAITING_CONFIRMATION:
-            self.detail("Подтверждено", "Переходим к подготовке Docker.")
+            self.detail("Confirmed", "Preparing Docker.")
         else:
             self.render(self.state)
         if not event.reply.done():
@@ -254,7 +254,7 @@ class InstallationProgress:
         self.job.cancel()
         for button in self.actions.winfo_children():
             button.configure(state="disabled")
-        self.detail("Останавливаем операцию", CANCEL_NOTE)
+        self.detail("Stopping operation", CANCEL_NOTE)
         self.app.notice.set("")
 
     def poll(self):
@@ -284,8 +284,8 @@ class InstallationProgress:
             result = self.future.result()
         except Exception:
             if self.state.step is not None:
-                self.rows[STEPS.index(self.state.step)].configure(text="Ошибка", foreground=RED)
-            self.detail("Ошибка", "Не удалось завершить операцию. Проверьте состояние сервера.", RED)
+                self.rows[STEPS.index(self.state.step)].configure(text="Failed", foreground=RED)
+            self.detail("Failed", "Could not complete the operation. Check the server status.", RED)
         else:
             if result is not None:
                 self.render(result)
@@ -295,16 +295,16 @@ class InstallationProgress:
             }:
                 self.render(self.state.cancel())
         if self.profile:
-            self.app.button("Мои серверы", lambda: self.app.servers.show(self.profile.id), self.actions)
+            self.app.button("My servers", lambda: self.app.servers.show(self.profile.id), self.actions)
             if self.state.status in (DeploymentStatus.SUCCEEDED, DeploymentStatus.UP_TO_DATE):
-                self.app.button("Подключиться", lambda: self.app.servers.login(self.profile), self.actions, primary=True)
+                self.app.button("Connect", lambda: self.app.servers.login(self.profile), self.actions, primary=True)
             return
-        self.app.button("Ко входу", self.app.connection, self.actions)
+        self.app.button("Back to sign-in", self.app.connection, self.actions)
         if self.state.status == DeploymentStatus.SUCCEEDED and self.private_key is not None:
             self.app.button(
-                "Сохранить сервер",
+                "Save server",
                 lambda: self.app.servers.edit(plan=self.state.plan, private_key=self.private_key),
                 self.actions, primary=True,
             )
         elif self.state.status != DeploymentStatus.SUCCEEDED:
-            self.app.button("Настройки установки", lambda: show_installation(self.app), self.actions)
+            self.app.button("Installation settings", lambda: show_installation(self.app), self.actions)

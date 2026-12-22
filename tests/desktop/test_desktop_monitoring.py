@@ -141,22 +141,22 @@ def entries(controls):
 def test_service_lifecycle_and_confirmation(window, server, monkeypatch):
     ui, controls, click = window
     _, calls, _ = server
-    click("Сервисы")
+    click("Services")
     enter(entries(controls)[0], "pay")
     environment, monitoring = controls(ttk.Combobox)
     environment.set("staging")
-    monitoring.set("Выключен")
-    click("Найти")
+    monitoring.set("Disabled")
+    click("Search")
     assert calls[-1][3] == {
         "search": "pay", "environment": "staging", "is_monitoring_enabled": "false",
         "limit": str(PAGE_SIZE + 1), "offset": "0",
     }
-    click("Новый сервис")
+    click("New service")
     name, path, description, model = entries(controls)
     enter(name, "payments")
     enter(path, "../wrong.jsonl")
-    click("Сохранить сервис")
-    assert "относительный" in ui.notice.get()
+    click("Save service")
+    assert "relative" in ui.notice.get()
     enter(path, "payments/app.jsonl")
     enter(description, "Payments")
     enter(model, "vendor/model")
@@ -164,21 +164,21 @@ def test_service_lifecycle_and_confirmation(window, server, monkeypatch):
         flag.invoke()
     with monkeypatch.context() as patch:
         patch.setattr("logwarden.desktop.management.messagebox.askyesno", lambda *a, **kw: False)
-        click("Сохранить сервис")
+        click("Save service")
         assert not any(path == "services" and method == "POST" for method, path, *_ in calls)
-    click("Сохранить сервис")
+    click("Save service")
     payload, = [body for method, route, body, _ in calls if (method, route) == ("POST", "services")]
     assert payload["is_monitoring_enabled"] and payload["auto_investigation"]
     assert payload["auto_openrouter_model"] == "vendor/model" and payload["environment"] == "production"
     details = controls(tk.Text)[0].get("1.0", "end")
     assert "123" in details and "456" in details and "payments/app.jsonl" in details
-    click("Настройки")
+    click("Settings")
     enter(entries(controls)[-1], "")
     controls(ttk.Checkbutton)[0].invoke()
-    click("Сохранить сервис")
+    click("Save service")
     updates = [body for method, path, body, _ in calls if method == "PATCH" and path == BASE]
     assert updates == [{"auto_openrouter_model": None, "is_monitoring_enabled": False}]
-    click("Удалить сервис")
+    click("Delete service")
     assert calls[-2][:2] == ("DELETE", BASE)
     assert calls[-1][3]["search"] == "pay"
 
@@ -186,33 +186,33 @@ def test_service_lifecycle_and_confirmation(window, server, monkeypatch):
 def test_rule_lifecycle_and_nullable_filter(window, server):
     ui, controls, click = window
     _, calls, _ = server
-    click("Сервисы")
-    click("Открыть")
-    click("Новое правило")
+    click("Services")
+    click("Open")
+    click("New rule")
     name, code, threshold, seconds, dedup = entries(controls)
     enter(name, "Timeout")
-    click("Сохранить правило")
-    assert "уровень" in ui.notice.get()
+    click("Save rule")
+    assert "level" in ui.notice.get()
     controls(ttk.Combobox)[0].set("CRITICAL")
     enter(code, "xyz")
-    click("Сохранить правило")
+    click("Save rule")
     assert "HTTP" in ui.notice.get()
     enter(code, "504")
     enter(dedup, "0")
     enter(seconds, "90")
     enter(threshold, "5")
-    click("Сохранить правило")
+    click("Save rule")
     assert ("POST", RULES, {
         "name": "Timeout", "level": "CRITICAL", "status_code": 504, "threshold": 5,
         "window_seconds": 90, "dedup_window_seconds": 0, "is_enabled": True,
     }, {}) in calls
-    click("Открыть")
-    click("Изменить правило")
+    click("Open")
+    click("Edit rule")
     enter(entries(controls)[1], "")
     controls(ttk.Checkbutton)[0].invoke()
-    click("Сохранить правило")
+    click("Save rule")
     assert ("PATCH", RULES + "/" + RULE, {"status_code": None, "is_enabled": False}, {}) in calls
-    click("Удалить правило")
+    click("Delete rule")
     assert any(call[:2] == ("DELETE", RULES + "/" + RULE) for call in calls)
 
 
@@ -220,25 +220,25 @@ def test_engineer_views_groups_and_incident_without_writes(window, server):
     _, controls, click = window
     _, calls, profile = server
     profile["role"] = "engineer"
-    click("Сервисы")
-    assert "Новый сервис" not in {b.cget("text") for b in controls()}
-    click("Открыть")
-    assert {"Новое правило", "Настройки", "Удалить сервис"}.isdisjoint(b.cget("text") for b in controls())
-    click("Открыть")
-    assert {"Изменить правило", "Удалить правило"}.isdisjoint(b.cget("text") for b in controls())
-    click("Срабатывания правила")
+    click("Services")
+    assert "New service" not in {b.cget("text") for b in controls()}
+    click("Open")
+    assert {"New rule", "Settings", "Delete service"}.isdisjoint(b.cget("text") for b in controls())
+    click("Open")
+    assert {"Edit rule", "Delete rule"}.isdisjoint(b.cget("text") for b in controls())
+    click("Rule triggers")
     assert calls[-1][3]["rule_id"] == RULE
-    click("Открыть")
+    click("Open")
     assert calls[-1][3]["group_id"] == GROUP
-    click("Открыть инцидент")
+    click("Open incident")
     assert calls[-2][1] == f"incidents/{INCIDENT}"
     assert calls[-1][3]["incident_id"] == INCIDENT
-    click("‹  Назад")
+    click("‹  Back")
     assert calls[-1][3]["group_id"] == GROUP
     assert all(call[0] == "GET" for call in calls[1:])
     profile["role"] = "viewer"
-    click("Инциденты")
-    assert "Сервисы" not in {b.cget("text") for b in controls()}
+    click("Incidents")
+    assert "Services" not in {b.cget("text") for b in controls()}
 
 
 def test_paging_and_conflicts(server):
@@ -248,7 +248,7 @@ def test_paging_and_conflicts(server):
         load(PAGE_SIZE)
         assert calls[-1][3]["offset"] == str(PAGE_SIZE)
         assert calls[-1][3]["limit"] == str(PAGE_SIZE + 1)
-    with pytest.raises(ApiError, match="уже есть"):
+    with pytest.raises(ApiError, match="already exists"):
         api.update_service(key, ServiceUpdate(name="duplicate"))
 
 
@@ -262,13 +262,13 @@ def test_compact_monitoring_controls(window):
         button = next(item for item in controls() if item.cget("text") == label)
         assert button.winfo_height() >= button.winfo_reqheight()
 
-    click("Сервисы")
-    click("Новый сервис")
-    check_button("Сохранить сервис")
-    click("‹  Назад")
-    click("Открыть")
+    click("Services")
+    click("New service")
+    check_button("Save service")
+    click("‹  Back")
+    click("Open")
     details = controls(tk.Text)[0].get("1.0", "end")
-    assert details.splitlines()[0] == "Ошибка чтения · Cannot read the log file"
-    check_button("Открыть")
-    click("Новое правило")
-    check_button("Сохранить правило")
+    assert details.splitlines()[0] == "Read error · Cannot read the log file"
+    check_button("Open")
+    click("New rule")
+    check_button("Save rule")

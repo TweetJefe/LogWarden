@@ -66,9 +66,9 @@ class ServerProfiles:
                 """)
                 yield db
         except sqlite3.IntegrityError:
-            raise ProfileError("Сервер с таким именем уже сохранён.") from None
+            raise ProfileError("A server with this name is already saved.") from None
         except (OSError, sqlite3.Error):
-            raise ProfileError("Не удалось открыть список серверов. Проверьте доступ к ~/.logwarden.") from None
+            raise ProfileError("Could not open the server list. Check access to ~/.logwarden.") from None
 
     def entries(self) -> list[ServerProfile]:
         with self._database() as db:
@@ -78,9 +78,9 @@ class ServerProfiles:
                 try:
                     profile = ServerProfile.model_validate_json(data)
                 except ValidationError:
-                    raise ProfileError("Повреждён профиль сервера. Проверьте локальный список серверов.") from None
+                    raise ProfileError("Corrupt server profile. Check the local server list.") from None
                 if str(profile.id) != key or profile.name.casefold() != name:
-                    raise ProfileError("Нарушена целостность локального списка серверов.")
+                    raise ProfileError("The local server list is corrupted.")
                 profiles.append(profile)
             return profiles
 
@@ -95,7 +95,7 @@ class ServerProfiles:
                     (*values, previous.model_dump_json()),
                 )
                 if result.rowcount != 1:
-                    raise ProfileError("Профиль изменён или удалён. Обновите список серверов.")
+                    raise ProfileError("Profile changed or deleted. Refresh the server list.")
 
     def remove(self, profile: ServerProfile) -> None:
         with self._database() as db:
@@ -103,4 +103,4 @@ class ServerProfiles:
                 "DELETE FROM servers WHERE id = ? AND profile = ?", (str(profile.id), profile.model_dump_json()),
             )
             if result.rowcount != 1:
-                raise ProfileError("Профиль изменён или удалён. Обновите список серверов.")
+                raise ProfileError("Profile changed or deleted. Refresh the server list.")

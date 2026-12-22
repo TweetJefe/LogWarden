@@ -233,25 +233,25 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         table, = controls(ttk.Treeview)
         target, = [
             row for row in table.get_children()
-            if table.item(row, "values")[:3] == ("Новое", "Расследование завершено", service.name)
+            if table.item(row, "values")[:3] == ("New", "Investigation completed", service.name)
         ]
         table.selection_set(target)
-        click("Открыть")
+        click("Open")
         report, = controls(tk.Text)
         content = report.get("1.0", "end")
-        assert f"Итог расследования · {service.name}" in content
-        assert content.count("Что проверить дальше") == 1
-        assert "Выполнение агентов" in content and "HTTP-попыток 4 из 4" in content
-        assert "токены на входе 400, на выходе 15" in content
-        assert "Учтено выходных токенов с резервом 60 из 4096" in content
+        assert f"Investigation summary · {service.name}" in content
+        assert content.count("Next steps") == 1
+        assert "Agent activity" in content and "HTTP attempts 4 of 4" in content
+        assert "input tokens 400, output tokens 15" in content
+        assert "Output tokens including reserves 60 of 4096" in content
         used = sum(step.input_bytes for step in run.result.agent_metrics.steps)
-        assert f"Объём запросов {used} из 131072 байт" in content
-        assert "Общий лимит времени OpenRouter 90 с" in content
-        assert "OpenRouter · 0,001 кред." in content
-        assert "Бюджет расследования с резервом · 0,001 из 0,1 кред." in content
-        assert "Суточный бюджет установки (UTC) · 2 кред." in content
-        assert "Месячный бюджет установки (UTC) · 20 кред." in content
-        assert "0,0004 кред." in content
+        assert f"Request size {used} of 131072 bytes" in content
+        assert "OpenRouter time limit 90 s" in content
+        assert "OpenRouter · 0.001 credits" in content
+        assert "Investigation budget including reserves · 0.001 of 0.1 credits" in content
+        assert "Daily installation budget (UTC) · 2 credits" in content
+        assert "Monthly installation budget (UTC) · 20 credits" in content
+        assert "0.0004 credits" in content
         assert all(content.count(step) == 1 for step in run.result.final_report.next_steps)
         assert all(content.count(section.summary) == 1 for section in run.result.final_report.sections)
         assert run.result.report.summary in content
@@ -259,7 +259,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert run.result.root_cause_analysis.summary in synthesis
         assert "Compare pool usage with the deployment timeline" in synthesis
         assert run.result.git.commits[0].commit_sha[:12] in synthesis
-        assert "POST /checkout/{id}" in synthesis and "Строка 3" in synthesis
+        assert "POST /checkout/{id}" in synthesis and "Line 3" in synthesis
         assert run.result.git_analysis.summary in report.get("1.0", "end")
         assert run.result.git.commits[0].commit_sha[:12] in report.get("1.0", "end")
         assert "Compare the deployed revision" in report.get("1.0", "end")
@@ -272,8 +272,8 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
             return str(tmp_path / options["initialfile"])
 
         monkeypatch.setattr("logwarden.desktop.app.filedialog.asksaveasfilename", select_file)
-        click("Сохранить Markdown")
-        click("Сохранить JSON")
+        click("Save Markdown")
+        click("Save JSON")
         markdown = (tmp_path / f"logwarden-{run.id}.md").read_text(encoding="utf-8")
         assert "`api:line-3`" in markdown and "`log:3`" in markdown
         assert run.result.git.commits[0].commit_sha in markdown
@@ -283,7 +283,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert "agent_metrics" not in exported and "log_analyst_v2" not in markdown
         assert ui.api.unread_count() == before - 1
         assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))
-        click("Открыть снимок")
+        click("View snapshot")
         snapshot, = controls(tk.Text)
         third_line, = [line for line in snapshot.get("1.0", "end").splitlines() if line.startswith("3    ")]
         assert "database timeout" in third_line

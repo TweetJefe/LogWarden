@@ -104,12 +104,12 @@ def test_update_from_selected_profile_uses_existing_installation(desktop, store,
     store.save(profile)
     launch = Mock()
     monkeypatch.setattr("logwarden.desktop.deployment.InstallationProgress", launch)
-    click(desktop, "Мои серверы")
-    click(desktop, "Обновить")
+    click(desktop, "My servers")
+    click(desktop, "Update")
     phrase, = widgets(desktop.content, ttk.Entry)
     assert phrase.cget("show")
     phrase.insert(0, "temporary phrase")
-    click(desktop, "Проверить обновление")
+    click(desktop, "Check for updates")
     _, plan, engine = launch.call_args.args
     assert plan.server == profile.server and plan.install_dir == profile.install_dir
     assert plan.api_port == profile.api_port and plan.update_existing and plan.version == local_version()
@@ -119,25 +119,25 @@ def test_update_from_selected_profile_uses_existing_installation(desktop, store,
 
 
 def test_server_management_view(desktop, profile, store):
-    click(desktop, "Мои серверы")
-    click(desktop, "Добавить сервер")
-    click(desktop, "Сохранить")
+    click(desktop, "My servers")
+    click(desktop, "Add server")
+    click(desktop, "Save")
     assert not store.entries() and desktop.notice.get()
     values = ["Payments", "node.test", "admin", "2222", str(profile.private_key), "/srv/logwarden", "9000"]
     for entry, value in zip(widgets(desktop.content, ttk.Entry), values, strict=True):
         entry.delete(0, "end")
         entry.insert(0, value)
-    click(desktop, "Сохранить")
+    click(desktop, "Save")
     saved, = store.entries()
     assert saved == profile.model_copy(update={"id": saved.id})
-    click(desktop, "Изменить")
+    click(desktop, "Edit")
     name = next(widgets(desktop.content, ttk.Entry))
     name.insert("end", " prod")
-    click(desktop, "Сохранить")
+    click(desktop, "Save")
     assert store.entries()[0].name == "Payments prod"
-    click(desktop, "Удалить")
+    click(desktop, "Delete")
     assert store.entries()
-    click(desktop, "Удалить профиль")
+    click(desktop, "Remove profile")
     assert not store.entries() and profile.private_key.exists()
 
 
@@ -173,14 +173,14 @@ def test_saved_connection_is_kept_until_logout_or_disconnect(desktop, store, pro
     build = Mock(return_value=session)
     monkeypatch.setattr("logwarden.desktop.servers.ServerConnection", build)
     direct = desktop.address.get()
-    click(desktop, "Мои серверы")
-    click(desktop, "Подключиться")
+    click(desktop, "My servers")
+    click(desktop, "Connect")
     phrase, username, password = widgets(desktop.content, ttk.Entry)
     assert phrase.cget("show") and password.cget("show")
     phrase.insert(0, "private phrase")
     username.insert(0, "alex")
     password.insert(0, "private password")
-    click(desktop, "Войти")
+    click(desktop, "Sign in")
     wait_for(desktop, lambda: desktop.api is session.api and not desktop.busy)
     saved, connector, login = build.call_args.args
     assert saved == profile and connector.private_key == profile.private_key
@@ -196,7 +196,7 @@ def test_saved_connection_is_kept_until_logout_or_disconnect(desktop, store, pro
     wait_for(desktop, lambda: desktop.api is None and session.closed.is_set())
     assert desktop.address.get() == direct and desktop.root.title() == "LogWarden"
     if drop:
-        assert "прервано" in desktop.notice.get()
+        assert "lost" in desktop.notice.get()
         session.api.logout.assert_not_called()
     else:
         session.api.logout.assert_called_once_with()
@@ -209,11 +209,11 @@ def test_profile_check_does_not_use_account_credentials(desktop, store, profile,
     build = Mock(return_value=session)
     monkeypatch.setattr("logwarden.desktop.servers.ServerConnection", build)
     desktop.servers.login(profile)
-    click(desktop, "Проверить подключение")
+    click(desktop, "Test connection")
     wait_for(desktop, lambda: not desktop.busy)
     assert build.call_args.args[-1] is None
     assert session.closed.is_set() and desktop.api is None
-    assert "Проверка пройдена" in desktop.notice.get()
+    assert "Connection verified" in desktop.notice.get()
 
 
 def test_manage_server_backups(desktop, profile, store, monkeypatch, tmp_path):
@@ -237,24 +237,69 @@ def test_manage_server_backups(desktop, profile, store, monkeypatch, tmp_path):
 
     monkeypatch.setattr("logwarden.desktop.backups.BackupService.run", run)
     monkeypatch.setattr("logwarden.desktop.backups.filedialog.asksaveasfilename", lambda **kwargs: str(destination))
-    click(desktop, "Мои серверы")
-    click(desktop, "Копии")
+    click(desktop, "My servers")
+    click(desktop, "Backups")
     phrase, = widgets(desktop.content, ttk.Entry)
     assert phrase.cget("show")
-    for caption in ("Загрузить список", "Создать копию", "Скачать"):
+    for caption in ("Load backups", "Create backup", "Download"):
         click(desktop, caption)
         wait_for(desktop, lambda: not desktop.busy)
     assert events == [
         (BackupOperation.LIST, {}), (BackupOperation.CREATE, {}),
         (BackupOperation.DOWNLOAD, {"backup": item, "destination": destination}),
     ]
-    click(desktop, "Восстановить")
-    click(desktop, "Заменить базу")
+    click(desktop, "Restore")
+    click(desktop, "Replace database")
     assert len(events) == 3
     code, = widgets(desktop.content, ttk.Entry)
     code.insert(0, item.id[-8:])
-    click(desktop, "Заменить базу")
+    click(desktop, "Replace database")
     wait_for(desktop, lambda: not desktop.busy)
     assert events[-1] == (BackupOperation.RESTORE, {"backup": item, "confirmation": item.id[-8:]})
     tree, = widgets(desktop.content, ttk.Treeview)
     assert len(tree.get_children()) == 2 and tree.selection() == ("c" * 32,)
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_uninstall_keeps_profile_and_requires_confirmation(desktop, profile, store, monkeypatch, delete):
+    from logwarden.deployment.uninstall import UninstallPreview
+
+    store.save(profile)
+    project = "logwarden-" + "a" * 16
+    events = []
+
+    async def preview(service):
+        assert not service.allow_sudo and service.plan.server == profile.server
+        events.append("preview")
+        return UninstallPreview(service.plan, SimpleNamespace(project=project, version="0.1.0"), "f" * 64)
+
+    async def remove(service, review, *, confirmation, delete_database):
+        events.append((review.installation.project, confirmation, delete_database))
+
+    monkeypatch.setattr("logwarden.desktop.uninstall.UninstallService.preview", preview)
+    monkeypatch.setattr("logwarden.desktop.uninstall.UninstallService.remove", remove)
+    click(desktop, "My servers")
+    click(desktop, "Delete")
+    click(desktop, "Uninstall from server…")
+    phrase, = widgets(desktop.content, ttk.Entry)
+    assert phrase.cget("show") and not events
+    click(desktop, "Check installation")
+    wait_for(desktop, lambda: not desktop.busy)
+    purge, = widgets(desktop.content, ttk.Checkbutton)
+    assert not purge.instate(["selected"])
+    code, = widgets(desktop.content, ttk.Entry)
+    click(desktop, "Uninstall LogWarden")
+    assert events == ["preview"]
+    code.insert(0, project)
+    if delete:
+        purge.invoke()
+        assert not code.get()
+        code.insert(0, project)
+        click(desktop, "Uninstall LogWarden")
+        assert events == ["preview"]
+        code.insert(0, "DELETE ")
+    click(desktop, "Uninstall LogWarden")
+    wait_for(desktop, lambda: not desktop.busy)
+    assert events == ["preview", (project, "DELETE " + project if delete else project, delete)]
+    assert store.entries() == [profile] and profile.private_key.exists()
+    assert profile.server.host in desktop.notice.get()

@@ -43,19 +43,19 @@ class Backup(BaseModel):
 
 
 FAILURES = {
-    20: "Установка изменилась. Проверьте профиль и обновите список.",
-    21: "Проверьте владельца и права доступа к каталогам копий и файлам.",
-    30: "Копия отсутствует или повреждена. Проверьте файлы на сервере.",
-    31: "Проверьте совпадение .env, ревизии Alembic и наличие активного администратора.",
-    32: "Не удалось создать копию. Проверьте PostgreSQL и свободное место.",
-    33: "Не удалось развернуть копию во временной базе. Рабочая база сохранена.",
-    34: "Не удалось остановить сервисы. Проверьте состояние установки.",
-    35: "Не удалось переключить базы. Проверьте подключения к PostgreSQL.",
-    36: "База заменена, но запуск сервисов не подтверждён. Проверьте сервер.",
-    37: "База восстановлена. Удалите оставшуюся базу lw_before после проверки.",
-    75: "На сервере уже выполняется операция. Повторите позже.",
+    20: "Installation changed. Check the profile and refresh the list.",
+    21: "Check ownership and permissions for backup directories and files.",
+    30: "Backup missing or corrupted. Check the files on the server.",
+    31: "Check that .env and the Alembic revision match and that an active administrator exists.",
+    32: "Could not create a backup. Check PostgreSQL and available disk space.",
+    33: "Could not restore the backup to a temporary database. The live database is unchanged.",
+    34: "Could not stop services. Check the installation status.",
+    35: "Could not switch databases. Check active PostgreSQL connections.",
+    36: "Database replaced, but service startup could not be verified. Check the server.",
+    37: "Database restored. After verification, remove the remaining database with the lw_before prefix.",
+    75: "An operation is already running on the server. Try again later.",
 }
-UNKNOWN = "Результат операции неизвестен. Проверьте сервер и обновите список перед повтором."
+UNKNOWN = "Operation outcome unknown. Check the server and refresh the list before trying again."
 
 
 def parse_backups(output: str, project: str) -> tuple[Backup, ...]:
@@ -67,7 +67,7 @@ def parse_backups(output: str, project: str) -> tuple[Backup, ...]:
         if len({item.id for item in items}) != len(items) or any(item.project != project for item in items):
             raise ValueError
     except ValueError:
-        raise BackupError("Некорректный список резервных копий.") from None
+        raise BackupError("Invalid backup list.") from None
     return tuple(sorted(items, key=lambda item: item.created_at, reverse=True))
 
 
@@ -83,11 +83,11 @@ class BackupService:
     ) -> tuple[Backup, ...]:
         operation = BackupOperation(operation)
         if (operation in (BackupOperation.DOWNLOAD, BackupOperation.RESTORE)) != (backup is not None):
-            raise BackupError("Проверьте выбор копии.")
+            raise BackupError("Check the selected backup.")
         if operation == BackupOperation.RESTORE and confirmation != backup.id[-8:]:
-            raise BackupError("Введите последние 8 символов номера копии.")
+            raise BackupError("Enter the last 8 characters of the backup ID.")
         if operation == BackupOperation.DOWNLOAD and (not destination or not destination.is_absolute()):
-            raise BackupError("Выберите путь для сохранения копии.")
+            raise BackupError("Choose where to save the backup.")
 
         async def consent(request):
             return self.allow_sudo is True
@@ -95,9 +95,9 @@ class BackupService:
         async with self.connector.connect(self.plan.server) as session:
             report = await ServerChecks(session).inspect(self.plan)
             if report.blockers:
-                raise BackupError("Проверьте совместимость сервера, права на каталог и свободное место.")
+                raise BackupError("Check server compatibility, directory permissions, and available disk space.")
             current = await existing_installation(
-                session, report, consent if self.allow_sudo else None, allow_stopped_api=True,
+                session, report, consent if self.allow_sudo else None, allow_stopped=True,
             )
             if current is None or (backup and backup.project != current.project):
                 raise SSHError(FailureCode.INSTALLATION_MISMATCH)

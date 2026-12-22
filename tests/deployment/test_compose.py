@@ -62,7 +62,8 @@ async def test_checked_release_and_clean_environment_used_for_all_compose_comman
     assert env.args[0] == configuration_command(state.diagnostics, verify_only=True)
     assert release.args[0] == ("/bin/sh", "-eu", "-c", CHECK_RELEASE, "logwarden", root, directory)
     assert config.args[0] == (*command, "config", "--quiet")
-    assert up.args[0][4:] == (*command, "up", "--detach", "--build", "--wait", "--wait-timeout", "180")
+    assert up.args[0][:5] == ("/usr/bin/flock", "-n", "-E", "75", root)
+    assert up.args[0][9:] == (*command, "up", "--detach", "--build", "--wait", "--wait-timeout", "180")
     assert up.kwargs["timeout"] > 180
     assert ps.args[0] == (*command, "ps", "--all", "--format", STATUS_FORMAT)
 
@@ -73,6 +74,7 @@ async def test_checked_release_and_clean_environment_used_for_all_compose_comman
     (1, 1, FailureCode.RELEASE_CONFLICT),
     (2, 1, FailureCode.COMPOSE_INVALID),
     (3, 1, FailureCode.SERVICE_START_FAILED),
+    (3, 75, FailureCode.UPDATE_BUSY),
     (4, 1, FailureCode.NOT_READY),
 ])
 async def test_first_error_stops_commands_and_discards_output(index, code, failure):

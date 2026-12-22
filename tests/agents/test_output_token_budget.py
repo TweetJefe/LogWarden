@@ -62,7 +62,7 @@ async def test_unused_tokens_return_to_budget_after_confirmed_response(monkeypat
     assert limits == [90, 83]
     metrics = trace.snapshot()
     assert [s.accounted_output_tokens for s in metrics.steps] == [7, 7]
-    assert "14 из 90" in format_agent_metrics(metrics)
+    assert "14 of 90" in format_agent_metrics(metrics)
     assert AnalysisMetrics.model_validate_json(metrics.model_dump_json()) == metrics
 
 
@@ -98,8 +98,8 @@ async def test_missing_usage_keeps_reservation_and_preserves_partial_report(monk
         assert step.http_attempts == 0 and not step.limit_blocked
     assert not investigator.output_limit_blocked and investigator.status == "skipped"
     assert report.status == "completed" and report.accounted_output_tokens == 0
-    assert "резерв без подтверждения 950" in format_agent_metrics(metrics)
-    assert "недостаточно выходных токенов" in format_agent_metrics(metrics)
+    assert "unconfirmed reserve 950" in format_agent_metrics(metrics)
+    assert "insufficient output tokens" in format_agent_metrics(metrics)
 
 
 async def test_synthesis_cannot_exceed_budget_even_with_attempts_left(monkeypatch):
@@ -108,7 +108,7 @@ async def test_synthesis_cannot_exceed_budget_even_with_attempts_left(monkeypatc
     state = await investigate(trace)
     assert sorted(calls) == ["api", "git", "log"]
     assert state.root_cause_analysis.status == "skipped"
-    assert "токенов" in state.root_cause_analysis.summary
+    assert "tokens" in state.root_cause_analysis.summary
     assert trace.snapshot().steps[-2].output_limit_blocked
     assert state.final_report is not None
 
@@ -123,7 +123,7 @@ async def test_blocked_retry_does_not_consume_a_second_reservation(monkeypatch, 
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace(max_output_tokens=200, max_http_attempts=http_limit)
-    with pytest.raises(error, match="Повтор"):
+    with pytest.raises(error, match="Retry"):
         await run_stage(trace, Stage.LOG)
     step, = trace.snapshot().steps
     assert sent == [SPEC.max_tokens]
@@ -174,4 +174,4 @@ async def test_worker_settings_and_existing_metrics(monkeypatch):
         "steps": [{"stage": "log", "status": "completed", "http_attempts": 1, "duration_ms": 8}],
     })
     assert old.max_output_tokens is None and not old.steps[0].output_limit_blocked
-    assert "резерв" not in format_agent_metrics(old)
+    assert "reserve" not in format_agent_metrics(old)

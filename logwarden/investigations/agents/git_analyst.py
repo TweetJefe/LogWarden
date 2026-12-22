@@ -69,13 +69,13 @@ class GitAnalystAgent:
         if not log_summary or not log_summary.strip() or SENSITIVE.search(log_summary):
             return AgentResult(
                 investigation_id=investigation_id, agent=Analyst.GIT, status=AgentStatus.SKIPPED,
-                summary="Нет подходящего резюме сбоя для сопоставления с коммитами.",
+                summary="No incident summary is available to compare with commits.",
             )
         payload, references = prepare_commits(data, log_summary)
         if not references:
             return AgentResult(
                 investigation_id=investigation_id, agent=Analyst.GIT, status=AgentStatus.SKIPPED,
-                summary="В снимке Git нет подходящих коммитов для анализа.",
+                summary="The Git snapshot contains no matching commits.",
             )
 
         try:
@@ -90,7 +90,7 @@ class GitAnalystAgent:
         except (ReportGenerationError, TimeoutError, ValidationError):
             return AgentResult(
                 investigation_id=investigation_id, agent=Analyst.GIT, status=AgentStatus.FAILED,
-                summary="Не удалось получить корректный ответ модели для анализа Git.",
+                summary="The model returned an invalid response for Git analysis.",
             )
 
         findings = []
@@ -98,7 +98,7 @@ class GitAnalystAgent:
             if any(sha not in references for sha in hypothesis.commit_shas):
                 return AgentResult(
                     investigation_id=investigation_id, agent=Analyst.GIT, status=AgentStatus.FAILED,
-                    summary="Модель сослалась на коммит вне переданной выборки. Выводы Git отклонены.",
+                    summary="The model cited a commit outside the supplied set. Git findings were rejected.",
                 )
             findings.append(Finding(
                 explanation=hypothesis.explanation, confidence=hypothesis.confidence,

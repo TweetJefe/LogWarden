@@ -71,7 +71,7 @@ async def test_missing_usage_is_unknown(monkeypatch):
     result = trace.snapshot()
     api, = result.steps
     assert api.http_attempts == 1 and api.input_tokens is None and api.output_tokens is None
-    assert "расход токенов неизвестен" in format_agent_metrics(result)
+    assert "token usage unknown" in format_agent_metrics(result)
 
 
 async def test_parallel_branches_and_investigations_keep_counters_separate(monkeypatch):

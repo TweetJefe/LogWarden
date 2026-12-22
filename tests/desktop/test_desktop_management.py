@@ -117,7 +117,7 @@ def test_incorrect_password_does_not_refresh_or_discard_session(client):
     data = PasswordChange(current_password="wrong", new_password=NEXT)
     member = UUID(MEMBER["id"])
     for target in (None, member):
-        with pytest.raises(ApiError, match="Неверный текущий пароль"):
+        with pytest.raises(ApiError, match="Incorrect current password"):
             api.change_password(data, target)
     assert not any(path == "auth/refresh" for _, path, *_ in calls)
     assert api.profile is not None
@@ -227,30 +227,30 @@ def test_admin_opens_budget_notification_and_usage(window, client):
     api.transport = httpx.MockTransport(serve)
     ui.notifications.show()
     click()
-    assert controls(ttk.Treeview)[0].item("0", "values")[1:3] == ("Недостаточно бюджета", "Суточный")
-    click("Открыть")
+    assert controls(ttk.Treeview)[0].item("0", "values")[1:3] == ("Insufficient budget", "Daily")
+    click("Open")
     assert event["read_at"] == NOW
     text = controls(tk.Text)[0].get("1.0", "end")
-    assert "0.91 из 1" in text and "0.15" in text and "02.01.2026 UTC" in text
-    click("Расходы AI за сегодня")
+    assert "0.91 of 1" in text and "0.15" in text and "02.01.2026 UTC" in text
+    click("Today's AI usage")
     assert any(path == "investigations/usage" and params == {"period": "today"} for _, path, _, params in calls)
 
 
 def test_admin_usage_periods_and_breakdowns(window, client):
     ui, controls, click = window
     _, calls, _ = client
-    click("Расходы AI")
+    click("AI usage")
     assert calls[-1][1:] == ("investigations/usage", {}, {"period": "month"})
     models, agents = controls(ttk.Treeview)
-    assert models.item("0", "values") == ("vendor/main", "1", "2", "1 000", "60", "0,001")
-    assert agents.item("0", "values")[0] == "Логи"
-    assert any("1 из 2" in label.cget("text") for label in controls(ttk.Label))
-    click("Сегодня")
+    assert models.item("0", "values") == ("vendor/main", "1", "2", "1,000", "60", "0.001")
+    assert agents.item("0", "values")[0] == "Logs"
+    assert any("1 of 2" in label.cget("text") for label in controls(ttk.Label))
+    click("Today")
     assert calls[-1][3] == {"period": "today"}
     assert not controls(ttk.Treeview)
-    assert any("расследований с OpenRouter нет" in label.cget("text") for label in controls(ttk.Label))
-    click("7 дней")
-    click("Обновить")
+    assert any("No investigations using OpenRouter" in label.cget("text") for label in controls(ttk.Label))
+    click("7 days")
+    click("Refresh")
     assert calls[-1][3] == {"period": "7d"}
     assert len(controls(ttk.Treeview)) == 2
 
@@ -258,32 +258,32 @@ def test_admin_usage_periods_and_breakdowns(window, client):
 def test_team_actions_and_filtered_history(window, client):
     ui, controls, click = window
     _, calls, _ = client
-    click("Команда")
-    click("Добавить участника")
+    click("Team")
+    click("Add member")
     name, password, repeat = controls(ttk.Entry)
     assert password.cget("show") and repeat.cget("show")
     name.insert(0, "member")
     password.insert(0, PASSWORD)
-    click("Создать участника")
-    assert "не совпадают" in ui.notice.get()
+    click("Create member")
+    assert "do not match" in ui.notice.get()
     repeat.insert(0, PASSWORD)
-    click("Создать участника")
-    controls(ttk.Combobox)[0].set("Инженер")
-    click("Изменить роль")
+    click("Create member")
+    controls(ttk.Combobox)[0].set("Engineer")
+    click("Change role")
     assert calls[-1][2] == {"role": "engineer"}
-    click("Заблокировать")
-    click("Разблокировать")
-    click("История")
+    click("Block")
+    click("Unblock")
+    click("History")
     assert calls[-1][3]["target_user_id"] == MEMBER["id"]
-    click("Открыть")
-    assert "Наблюдатель → Инженер" in controls(tk.Text)[0].get("1.0", "end")
-    click("‹  Назад")
-    click("‹  Назад")
-    click("Сбросить пароль")
+    click("Open")
+    assert "Viewer → Engineer" in controls(tk.Text)[0].get("1.0", "end")
+    click("‹  Back")
+    click("‹  Back")
+    click("Reset password")
     for field, value in zip(controls(ttk.Entry), (PASSWORD, NEXT, NEXT), strict=True):
         assert field.cget("show")
         field.insert(0, value)
-    click("Сбросить пароль")
+    click("Reset password")
     assert calls[-1][1] == f"users/{MEMBER['id']}/password"
     assert ui.api.profile is not None
 
@@ -292,16 +292,16 @@ def test_viewer_navigation_and_current_session(window, client):
     ui, controls, click = window
     _, _, owner = client
     owner["role"] = "viewer"
-    click("Команда")
+    click("Team")
     links = {button.cget("text") for button in controls()}
-    assert {"Команда", "Журнал действий", "Расходы AI"}.isdisjoint(links)
-    click("Мой профиль")
-    click("Мои сессии")
+    assert {"Team", "Audit log", "AI usage"}.isdisjoint(links)
+    click("My profile")
+    click("My sessions")
     tree = controls(ttk.Treeview)[0]
-    assert tree.item("0", "values")[0] == "Текущая"
-    click("Завершить выбранную")
+    assert tree.item("0", "values")[0] == "Current"
+    click("End selected")
     assert ui.api is None
-    assert "Войти" in {button.cget("text") for button in controls()}
+    assert "Sign in" in {button.cget("text") for button in controls()}
 
 
 @pytest.mark.parametrize("role, fallback", [("viewer", False), ("engineer", False), ("engineer", True)])
@@ -363,25 +363,25 @@ def test_notification_center_respects_role_and_read_state(window, client, role, 
 
     api.transport = httpx.MockTransport(serve)
     ui.notifications.start()
-    wait_count("Уведомления · 2")
+    wait_count("Notifications · 2")
     ui.notifications.button.invoke()
     click()
-    click("Только непрочитанные")
+    click("Unread only")
     assert len(controls(ttk.Treeview)[0].get_children()) == 2
     if fallback:
-        assert controls(ttk.Treeview)[0].item("0", "values")[1] == "Локальный отчёт готов"
-    click("Открыть")
+        assert controls(ttk.Treeview)[0].item("0", "values")[1] == "Local report ready"
+    click("Open")
     if fallback:
-        assert any("Локальный отчёт вместо OpenRouter" in w.cget("text") for w in controls(ttk.Label))
+        assert any("Local report instead of OpenRouter" in w.cget("text") for w in controls(ttk.Label))
     assert (f"investigations/{run_id}" in paths) == (role == "engineer")
     assert (f"incidents/{incident_id}" in paths) == (role == "viewer")
-    wait_count("Уведомления · 1")
-    click("‹  Назад")
+    wait_count("Notifications · 1")
+    click("‹  Back")
     assert len(controls(ttk.Treeview)[0].get_children()) == 1
-    click("Прочитать страницу")
-    wait_count("Уведомления")
+    click("Mark page as read")
+    wait_count("Notifications")
     assert not controls(ttk.Treeview)
-    click("Показать все")
+    click("Show all")
     assert len(controls(ttk.Treeview)[0].get_children()) == 2
     ui.connection()
     assert ui.notifications.timer is None and not ui.notifications.button.winfo_manager()

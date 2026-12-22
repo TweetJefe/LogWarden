@@ -75,9 +75,12 @@ class ServiceStartup:
                     return state.fail(failure)
             else:
                 started = await self.session.execute((
+                    "/usr/bin/flock", "-n", "-E", "75", state.diagnostics.install_dir,
                     "/bin/sh", "-c", 'exec "$@" >/dev/null 2>&1', "logwarden",
                     *command, "up", "--detach", "--build", "--wait", "--wait-timeout", "180",
                 ), timeout=1200)
+                if started.exit_code == 75:
+                    return state.fail(FailureCode.UPDATE_BUSY)
                 if started.exit_code:
                     return state.fail(FailureCode.SERVICE_START_FAILED)
             status = await self.session.execute((*command, "ps", "--all", "--format", STATUS_FORMAT), timeout=30)
