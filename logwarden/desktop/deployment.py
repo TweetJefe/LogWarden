@@ -10,7 +10,7 @@ from logwarden.deployment.docker_install import DockerRequest
 from logwarden.deployment.engine import SSHDeploymentEngine
 from logwarden.deployment.schemas import DeploymentPlan, ServerTarget
 from logwarden.deployment.ssh import AsyncSSHConnector
-from logwarden.deployment.state import STEPS, DeploymentState, DeploymentStatus, FailureCode
+from logwarden.deployment.state import STEPS, DeploymentState, DeploymentStatus, DeploymentStep, FailureCode
 from logwarden.desktop.deployment_job import DeploymentJob, Prompt
 from logwarden.desktop.deployment_progress import (
     CANCEL_NOTE, ERRORS, STAGES, completed_steps, describe, docker_text,
@@ -22,12 +22,36 @@ RED = "#a72e28"
 WAIT = "#885000"
 
 
+class SetupSteps:
+    def __init__(self, parent, *, updating=False):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="x", pady=(0, 6))
+        self.labels = []
+        steps = ("Connection", "Review", "Update" if updating else "Install", "Finish")
+        for index, name in enumerate(steps):
+            frame.columnconfigure(index, weight=1, uniform="steps")
+            label = ttk.Label(frame, text=f"{index + 1}   {name}", anchor="center", padding=(4, 3))
+            label.grid(row=0, column=index, sticky="ew", padx=(0, 3))
+            self.labels.append(label)
+        self.select(0)
+
+    def select(self, active):
+        for index, label in enumerate(self.labels):
+            if index == active:
+                label.configure(background=TEAL, foreground="white")
+            elif index < active:
+                label.configure(background="#d6ede7", foreground=TEAL)
+            else:
+                label.configure(background="#e7edec", foreground=MUTED)
+
+
 def local_version():
     return tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
 def show_update(app, profile):
     app.screen("Update LogWarden", lambda: app.servers.show(profile.id))
+    SetupSteps(app.content, updating=True)
     try:
         version = local_version()
         plan = DeploymentPlan(
@@ -57,17 +81,19 @@ def show_update(app, profile):
     app.notice.set("LogWarden will check the installation and compare versions. You will be asked to confirm the update.")
 
 
-def show_installation(app):
+def show_installation(app, *, back=None, previous=None, private_key=None):
     if app.busy:
         return
-    app.screen("Install on server", app.connection)
+    app.screen("Install on server", back or app.connection)
+    SetupSteps(app.content)
+    target = previous.server if previous else None
     form = ttk.Frame(app.content)
     form.pack(fill="x")
     form.columnconfigure(1, weight=1)
-    host = field(form, "Server", "")
-    user = field(form, "SSH user", "")
-    port = field(form, "SSH port", "22")
-    key = field(form, "Private key", str(Path.home() / ".ssh" / "id_ed25519"))
+    host = field(form, "Server", target.host if target else "")
+    user = field(form, "SSH user", target.username if target else "")
+    port = field(form, "SSH port", str(target.port) if target else "22")
+    key = field(form, "Private key", str(private_key or Path.home() / ".ssh" / "id_ed25519"))
 
     def choose_key():
         path = filedialog.askopenfilename(parent=app.root, title="Select an SSH private key")
@@ -78,8 +104,8 @@ def show_installation(app):
     ttk.Button(form, text="Browse…", command=choose_key).grid(row=3, column=2, padx=(8, 0))
     phrase = field(form, "Key passphrase", "")
     phrase.configure(show="•")
-    directory = field(form, "Installation directory", "/opt/logwarden")
-    api_port = field(form, "API port", "8000")
+    directory = field(form, "Installation directory", previous.install_dir if previous else "/opt/logwarden")
+    api_port = field(form, "API port", str(previous.api_port) if previous else "8000")
 
     def start():
         try:
@@ -95,17 +121,17 @@ def show_installation(app):
         except ValueError:
             app.notice.set("Check the address, username, absolute path, and ports. Use a different number for each port.")
             return
-        path = Path(key.get().strip())
         try:
+            path = Path(key.get().strip()).expanduser().absolute()
             valid_key = path.is_file()
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             valid_key = False
         if not valid_key:
             app.notice.set("Select an SSH private key file.")
             return
         connector = AsyncSSHConnector(private_key=path, passphrase=SecretStr(phrase.get()) if phrase.get() else None)
         phrase.delete(0, "end")
-        InstallationProgress(app, plan, SSHDeploymentEngine(connector), private_key=path.absolute())
+        InstallationProgress(app, plan, SSHDeploymentEngine(connector), private_key=path, back=back)
 
     app.button("Check server", start, primary=True)
     app.notice.set("The server key must be in ~/.ssh/known_hosts. Installation starts only after confirmation.")
@@ -113,12 +139,16 @@ def show_installation(app):
 
 
 class InstallationProgress:
-    def __init__(self, app, plan, engine, *, private_key=None, profile=None):
+    def __init__(self, app, plan, engine, *, private_key=None, profile=None, back=None):
         self.app = app
         self.private_key = private_key
         self.profile = profile
+        self.back = back
+        self.edit_requested = False
+        self.edit_button = None
         self.updating = plan.update_existing
         app.screen("Update LogWarden" if self.updating else "Install LogWarden")
+        self.steps = SetupSteps(app.content, updating=self.updating)
         self.job = DeploymentJob()
         app.deployment_job = self.job
         app.busy = True
@@ -130,7 +160,7 @@ class InstallationProgress:
         ttk.Label(header, text=f"{server.username}@{server.host} · SSH {server.port} · API {plan.api_port}",
                   style="Muted.TLabel").pack(side="left", fill="x", expand=True)
         self.bar = ttk.Progressbar(app.content, maximum=len(STEPS))
-        self.bar.pack(fill="x", pady=(8, 14))
+        self.bar.pack(fill="x", pady=(5, 7))
         self.actions = ttk.Frame(app.content)
         self.actions.pack(side="bottom", fill="x", pady=(10, 0))
         app.button("Cancel", self.cancel, self.actions)
@@ -138,7 +168,7 @@ class InstallationProgress:
         stages.pack(side="left", fill="y", padx=(0, 20))
         self.rows = []
         for index, step in enumerate(STEPS):
-            ttk.Label(stages, text=f"{index + 1}. {STAGES[step]}").grid(row=index, column=0, sticky="w", pady=3)
+            ttk.Label(stages, text=f"{index + 1}. {STAGES[step]}").grid(row=index, column=0, sticky="w", pady=1)
             label = ttk.Label(stages, width=13, anchor="e")
             label.grid(row=index, column=1, padx=(8, 0))
             self.rows.append(label)
@@ -166,6 +196,14 @@ class InstallationProgress:
             self.counter.configure(text=f"{count} of {len(STEPS)} complete")
         self.bar.configure(value=len(STEPS) if state.status == DeploymentStatus.UP_TO_DATE else count)
         status = state.status
+        if status in (DeploymentStatus.SUCCEEDED, DeploymentStatus.UP_TO_DATE):
+            self.steps.select(3)
+        elif state.step in (None, DeploymentStep.CONNECT):
+            self.steps.select(0)
+        elif state.step == DeploymentStep.DIAGNOSTICS:
+            self.steps.select(1)
+        else:
+            self.steps.select(2)
         title, current, color = {
             DeploymentStatus.PENDING: ("Preparing", "Waiting", MUTED),
             DeploymentStatus.RUNNING: (STAGES.get(state.step), "In progress", INK),
@@ -205,6 +243,8 @@ class InstallationProgress:
             return
         else:
             self.render(request)
+            if not self.updating:
+                self.edit_button = self.app.button("Edit settings", self.edit_settings, self.actions)
             label = "Update" if self.updating else "Install"
         self.accept = self.app.button(label, lambda: self.reply(event, True), self.actions, primary=True)
 
@@ -238,7 +278,17 @@ class InstallationProgress:
 
         self.accept = self.app.button("Create administrator", submit, self.actions, primary=True)
 
+    def edit_settings(self):
+        self.edit_requested = True
+        self.cancel()
+
+    def settings(self):
+        show_installation(self.app, previous=self.state.plan, private_key=self.private_key, back=self.back)
+
     def reply(self, event, value):
+        if self.edit_button is not None:
+            self.edit_button.destroy()
+            self.edit_button = None
         self.accept.destroy()
         self.app.notice.set("")
         if self.state.status == DeploymentStatus.AWAITING_ADMIN:
@@ -294,12 +344,18 @@ class InstallationProgress:
                 DeploymentStatus.AWAITING_ADMIN, DeploymentStatus.AWAITING_CONFIRMATION,
             }:
                 self.render(self.state.cancel())
+        if self.edit_requested:
+            self.settings()
+            return
         if self.profile:
             self.app.button("My servers", lambda: self.app.servers.show(self.profile.id), self.actions)
             if self.state.status in (DeploymentStatus.SUCCEEDED, DeploymentStatus.UP_TO_DATE):
                 self.app.button("Connect", lambda: self.app.servers.login(self.profile), self.actions, primary=True)
             return
-        self.app.button("Back to sign-in", self.app.connection, self.actions)
+        if self.back:
+            self.app.button("My servers", self.back, self.actions)
+        else:
+            self.app.button("Back to sign-in", self.app.connection, self.actions)
         if self.state.status == DeploymentStatus.SUCCEEDED and self.private_key is not None:
             self.app.button(
                 "Save server",
@@ -307,4 +363,4 @@ class InstallationProgress:
                 self.actions, primary=True,
             )
         elif self.state.status != DeploymentStatus.SUCCEEDED:
-            self.app.button("Installation settings", lambda: show_installation(self.app), self.actions)
+            self.app.button("Installation settings", self.settings, self.actions)

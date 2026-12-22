@@ -106,6 +106,11 @@ async def api_server():
     async def respond(reader, writer):
         try:
             headers = await reader.readuntil(b"\r\n\r\n")
+            for line in headers.splitlines():
+                name, _, value = line.partition(b":")
+                if name.lower() == b"content-length":
+                    await reader.readexactly(int(value))
+                    break
             path = headers.split(b" ")[1].decode()
             api.paths.append(path)
             api.headers.append(headers)

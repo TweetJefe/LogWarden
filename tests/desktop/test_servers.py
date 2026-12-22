@@ -303,3 +303,60 @@ def test_uninstall_keeps_profile_and_requires_confirmation(desktop, profile, sto
     assert events == ["preview", (project, "DELETE " + project if delete else project, delete)]
     assert store.entries() == [profile] and profile.private_key.exists()
     assert profile.server.host in desktop.notice.get()
+
+
+def test_manage_server_requires_confirmation_and_refreshes_health(desktop, profile, store, monkeypatch):
+    from logwarden.deployment.service_control import ServiceAction, ServiceSnapshot
+    from tests.deployment.test_service_control import HEALTHY, INVENTORY, MIGRATION, STOPPED
+
+    store.save(profile)
+    calls = []
+
+    async def run(service, action, previous):
+        assert service.plan.server == profile.server and not service.allow_sudo
+        assert (previous is None) == (action == ServiceAction.STATUS)
+        calls.append(action)
+        state = STOPPED if action == ServiceAction.STOP else HEALTHY
+        output = "\n".join((INVENTORY, state, MIGRATION))
+        return ServiceSnapshot.parse(service.plan, SimpleNamespace(version="0.1.0"), output)
+
+    monkeypatch.setattr("logwarden.desktop.server_dashboard.ServiceControl.run", run)
+    click(desktop, "My servers")
+    click(desktop, "Manage")
+    phrase, = widgets(desktop.content, ttk.Entry)
+    assert phrase.cget("show") and not calls
+    click(desktop, "Check status")
+    wait_for(desktop, lambda: not desktop.busy)
+    tree, = widgets(desktop.content, ttk.Treeview)
+    assert len(tree.get_children()) == 6 and tree.item("api", "values")[2] == "Healthy"
+    assert tree.item("migrations", "values")[1] == "Completed"
+    click(desktop, "Stop services")
+    click(desktop, "Cancel")
+    wait_for(desktop, lambda: not desktop.busy)
+    assert calls == [ServiceAction.STATUS, ServiceAction.STATUS]
+    click(desktop, "Stop services")
+    click(desktop, "Confirm stop")
+    wait_for(desktop, lambda: not desktop.busy)
+    click(desktop, "Start services")
+    assert calls[-1] == ServiceAction.STOP
+    click(desktop, "Confirm start")
+    wait_for(desktop, lambda: not desktop.busy)
+    assert calls[-1] == ServiceAction.START
+    click(desktop, "Connect")
+    assert len(list(widgets(desktop.content, ttk.Entry))) == 3
+
+
+def test_install_from_server_list_and_save_for_login(desktop, profile, store):
+    from logwarden.deployment.schemas import DeploymentPlan
+
+    click(desktop, "My servers")
+    click(desktop, "Install on server")
+    click(desktop, "‹  Back")
+    click(desktop, "Add server")
+    plan = DeploymentPlan(server=profile.server, version="0.1.0", install_dir=profile.install_dir, api_port=9000)
+    desktop.servers.edit(plan=plan, private_key=profile.private_key)
+    click(desktop, "Save and connect")
+    saved, = store.entries()
+    assert saved.server == profile.server and saved.private_key == profile.private_key
+    assert saved.api_port == 9000 and saved.install_dir == profile.install_dir
+    assert all(not entry.get() for entry in widgets(desktop.content, ttk.Entry))

@@ -138,7 +138,10 @@ def desktop(desktop_root):
 
 def test_connection_form_validates_before_connecting(desktop, monkeypatch, tmp_path):
     captured = []
-    monkeypatch.setattr("logwarden.desktop.deployment.InstallationProgress", lambda *args, private_key: captured.append((*args, private_key)))
+    monkeypatch.setattr(
+        "logwarden.desktop.deployment.InstallationProgress",
+        lambda *args, private_key, back: captured.append((*args, private_key)),
+    )
     buttons(desktop)["Install on server"].invoke()
     submit = buttons(desktop)["Check server"]
     submit.invoke()
@@ -235,3 +238,15 @@ def test_error_does_not_leak_server_output_or_show_success(desktop, unexpected):
     assert "Installation settings" in buttons(desktop)
     if not unexpected:
         assert ".env" in output and view.rows[3].cget("text") == "Failed"
+
+
+def test_edit_settings_leaves_review_without_installing_or_reusing_secrets(desktop, tmp_path):
+    engine = Engine()
+    path = tmp_path / "key"
+    view = InstallationProgress(desktop, PLAN, engine, private_key=path)
+    wait_for(desktop, lambda: "Edit settings" in buttons(desktop))
+    buttons(desktop)["Edit settings"].invoke()
+    wait_for(desktop, lambda: "Check server" in buttons(desktop))
+    assert view.future.done() and engine.stopped.is_set() and not engine.approved
+    fields = [entry.get() for entry in widgets(desktop.content, ttk.Entry)]
+    assert fields == [PLAN.server.host, PLAN.server.username, "22", str(path), "", PLAN.install_dir, "8000"]

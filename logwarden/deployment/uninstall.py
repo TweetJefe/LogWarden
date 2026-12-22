@@ -1,11 +1,10 @@
 import re
-import shlex
 from dataclasses import dataclass, field
 
 from logwarden.deployment.contracts import RemoteConnector
 from logwarden.deployment.diagnostics import InstalledRelease
-from logwarden.deployment.docker_runtime import docker_command
 from logwarden.deployment.exceptions import SSHError
+from logwarden.deployment.inventory import maintenance_command
 from logwarden.deployment.schemas import DeploymentPlan
 from logwarden.deployment.server_checks import ServerChecks
 from logwarden.deployment.state import FailureCode
@@ -71,14 +70,11 @@ class UninstallService:
             )
             if current is None or (preview and current != preview.installation):
                 raise UninstallError(FAILURES[20])
-            ids = "\n".join((current.api_id, current.postgres_id, current.redis_id))
-            script = "docker() { " + shlex.join(docker_command(current.use_sudo)) + ' "$@"; }\n' + UNINSTALL_SCRIPT
+            command = maintenance_command(
+                report.install_dir, current, UNINSTALL_SCRIPT, action, preview.inventory if preview else "",
+            )
             try:
-                result = await session.execute((
-                    "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/usr/bin/flock", "-n", "-E", "75",
-                    report.install_dir, "/bin/sh", "-eu", "-c", script, "logwarden", report.install_dir,
-                    current.project, current.environment_digest, ids, action, preview.inventory if preview else "",
-                ), timeout=300)
+                result = await session.execute(command, timeout=300)
             except SSHError:
                 if preview:
                     raise UninstallError(UNKNOWN) from None

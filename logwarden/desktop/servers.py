@@ -42,10 +42,19 @@ class ServerManager:
             app.notice.set(str(exc))
             app.button("Refresh", self.show, actions)
             return
+        setup = ttk.Frame(app.content)
+        setup.pack(fill="x", pady=(0, 12))
         if not profiles:
-            ttk.Label(app.content, text="Add an SSH connection to an existing LogWarden installation.").pack(anchor="w")
-            app.button("Add server", self.edit, actions, primary=True)
+            ttk.Label(setup, text="Set up your first server", style="Heading.TLabel").pack(anchor="w")
+            ttk.Label(setup, wraplength=620, text=(
+                "Install LogWarden on a Linux server over SSH, or add a profile for an existing installation."
+            )).pack(anchor="w", pady=8)
+            app.button("Install on server", self.install, actions, primary=True)
+            app.button("Add server", self.edit, actions)
             return
+        ttk.Label(setup, text="Saved connections", style="Heading.TLabel").pack(side="left", expand=True, anchor="w")
+        app.button("Add", self.edit, setup)
+        app.button("Install on server", self.install, setup)
         frame = ttk.Frame(app.content)
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=("name", "target", "ssh", "api"), show="headings", selectmode="browse")
@@ -75,13 +84,23 @@ class ServerManager:
         tree.bind("<Return>", lambda event: choose(self.login))
         tree.bind("<Double-1>", lambda event: choose(self.login) if tree.identify_row(event.y) else None)
         app.button("Connect", lambda: choose(self.login), actions, primary=True)
-        app.button("Add", self.edit, actions)
+        app.button("Manage", lambda: choose(self.manage), actions)
         app.button("Edit", lambda: choose(self.edit), actions)
         app.button("Update", lambda: choose(self.update), actions)
         app.button("Backups", lambda: choose(self.backups), actions)
         app.button("Delete", lambda: choose(self.remove), actions)
         for button in actions.winfo_children():
             button.configure(width=0)
+
+    def install(self):
+        from logwarden.desktop.deployment import show_installation
+
+        show_installation(self.app, back=self.show)
+
+    def manage(self, profile):
+        from logwarden.desktop.server_dashboard import ServerDashboard
+
+        ServerDashboard(self.app, profile).open()
 
     def backups(self, profile):
         from logwarden.desktop.backups import Backups
@@ -97,7 +116,12 @@ class ServerManager:
         app = self.app
         source = profile or plan
         target = source.server if source else None
-        app.screen("Server settings" if profile else "Add server", self.show)
+        title = "Save installed server" if plan else "Server settings" if profile else "Add server"
+        app.screen(title, self.show)
+        if plan:
+            from logwarden.desktop.deployment import SetupSteps
+
+            SetupSteps(app.content).select(3)
         form = ttk.Frame(app.content)
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
@@ -118,7 +142,7 @@ class ServerManager:
         directory = field(form, "Installation directory", source.install_dir if source else "/opt/logwarden")
         api = field(form, "API port", str(source.api_port) if source else "8000")
 
-        def save():
+        def save(connect=False):
             try:
                 target = ServerTarget(host=host.get().strip(), username=username.get().strip(), port=int(port.get()))
                 item = ServerProfile(
@@ -132,9 +156,16 @@ class ServerManager:
             except ProfileError as exc:
                 app.notice.set(str(exc))
                 return
-            self.show(item.id)
+            if connect:
+                self.login(item)
+            else:
+                self.show(item.id)
 
-        app.button("Save", save, primary=True)
+        actions = ttk.Frame(app.content)
+        actions.pack(anchor="w", pady=(12, 0))
+        app.button("Save", save, actions, primary=plan is None)
+        if plan is not None:
+            app.button("Save and connect", lambda: save(True), actions, primary=True)
         app.notice.set("Settings and the key path are saved on this computer. Enter passwords when connecting.")
         name.focus_set()
 
