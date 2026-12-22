@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from 'react'
-import { ArrowLeft, ArrowUpRight, Check, Globe, LogOut, Pencil, Plus, RefreshCw, Server as ServerIcon, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, Globe, Wrench, Pencil, Plus, RefreshCw, Server as ServerIcon, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { Button, Dialog, Segments } from '../../shared/ui'
 import { call, address, ClientError, type Draft, type Server, type Session } from '../../shared/client'
+import { Maintenance } from '../admin/Maintenance'
+import { Console } from '../operations/Console'
 import './servers.css'
 
-type Panel = { view: 'edit'; server?: Server } | { view: 'login' | 'remove'; server: Server }
+type Panel = { view: 'edit'; server?: Server } | { view: 'login' | 'remove' | 'maintenance'; server: Server }
 type Run = (action: () => Promise<void>) => Promise<void>
 
 function Field({ label, ...props }: { label: string } & InputHTMLAttributes<HTMLInputElement>) {
@@ -95,8 +97,8 @@ function Login({ server, run, connected }: { server: Server; run: Run; connected
   )
 }
 
-function Account({ session, refresh, logout, offline }: {
-  session: Session; refresh: () => void; logout: () => void; offline: boolean
+function Account({ session, refresh, offline }: {
+  session: Session; refresh: () => void; offline: boolean
 }) {
   const { t, i18n } = useTranslation()
   const { user, server } = session
@@ -104,7 +106,6 @@ function Account({ session, refresh, logout, offline }: {
     <section className="account">
       <div className="account-top">
         <span className={offline ? 'micro' : 'micro online'}>{t(offline ? 'offline' : 'connected')}</span>
-        <Button variant="outline" onClick={logout}><LogOut size={16} />{t('signOut')}</Button>
       </div>
       <h1>{server.name}</h1>
       <p>{address(server)}</p>
@@ -119,7 +120,7 @@ function Account({ session, refresh, logout, offline }: {
   )
 }
 
-export function Servers() {
+export function Servers({ setConnected }: { setConnected: (connected: boolean) => void }) {
   const { t } = useTranslation()
   const [session, setSession] = useState<Session | null>(null)
   const [servers, setServers] = useState<Server[]>([])
@@ -133,27 +134,31 @@ export function Servers() {
     setPanel(panel)
   }
 
+  async function handleFailure(reason: unknown) {
+    const code = reason instanceof ClientError ? reason.message : 'bridge'
+    setError(code)
+    if (code === 'expired' || code === 'bridge') {
+      setSession(null)
+      setPanel(undefined)
+      setLoaded(false)
+      if (code === 'expired') {
+        try {
+          setServers(await call('servers'))
+          setLoaded(true)
+        } catch {
+          setError('bridge')
+        }
+      }
+    }
+  }
+
   async function run(action: () => Promise<void>) {
     setBusy(true)
     setError('')
     try {
       await action()
     } catch (reason) {
-      const code = reason instanceof ClientError ? reason.message : 'bridge'
-      setError(code)
-      if (code === 'expired' || code === 'bridge') {
-        setSession(null)
-        setPanel(undefined)
-        setLoaded(false)
-        if (code === 'expired') {
-          try {
-            setServers(await call('servers'))
-            setLoaded(true)
-          } catch {
-            setError('bridge')
-          }
-        }
-      }
+      await handleFailure(reason)
     } finally {
       setBusy(false)
     }
@@ -172,6 +177,10 @@ export function Servers() {
   }
 
   useEffect(() => { void run(load) }, [])
+  useEffect(() => {
+    setConnected(Boolean(session))
+    return () => setConnected(false)
+  }, [setConnected, session])
 
   useEffect(() => {
     if (!session || busy || error) return
@@ -206,11 +215,13 @@ export function Servers() {
   const add = <Button onClick={() => open({ view: 'edit' })}><Plus size={17} />{t('addServer')}</Button>
 
   return (
-    <main className="servers">
+    <main className={session ? 'servers signed-in' : 'servers'}>
       <fieldset disabled={busy}>
         {session ? (
-          <Account session={session} logout={signOut} offline={Boolean(error)}
-            refresh={() => void run(async () => setSession(await call('refresh')))} />
+          <Console key={session.user.id + session.user.role + session.server.id}
+            session={session} logout={signOut} fail={handleFailure}
+            account={<Account session={session} offline={Boolean(error)}
+              refresh={() => void run(async () => setSession(await call('refresh')))} />} />
         ) : (
           <>
             <Link to="/" className="return-link"><ArrowLeft size={16} />{t('back')}</Link>
@@ -231,6 +242,8 @@ export function Servers() {
                 {server.kind === 'ssh' ? <ServerIcon size={22} /> : <Globe size={22} />}
                 <div className="destination"><strong>{server.name}</strong><span>{address(server)}</span></div>
                 <span className="micro">{t(server.kind)}</span>
+                {server.kind === 'ssh' && <Button variant="icon" aria-label={t('maintenance') + ' ' + server.name}
+                  title={t('maintenance')} onClick={() => open({ view: 'maintenance', server })}><Wrench size={17}/></Button>}
                 <Button variant="icon" aria-label={t('editServer') + ' ' + server.name}
                   onClick={() => open({ view: 'edit', server })}><Pencil size={16} /></Button>
                 <Button variant="icon" aria-label={t('removeServer') + ' ' + server.name}
@@ -246,7 +259,8 @@ export function Servers() {
       {!panel && feedback}
       {!loaded && !busy && <Button variant="outline" onClick={() => void run(load)}>{t('retry')}</Button>}
 
-      {panel && (
+      {panel?.view === 'maintenance' && <Maintenance server={panel.server} close={() => open()}/>}
+      {panel && panel.view !== 'maintenance' && (
         <Dialog title={t(panel.view === 'edit' ? (panel.server ? 'editServer' : 'newServer')
           : panel.view === 'login' ? 'signIn' : 'removeServer')} onClose={() => open()} locked={busy}>
           <fieldset disabled={busy}>

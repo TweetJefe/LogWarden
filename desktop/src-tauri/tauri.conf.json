@@ -27,8 +27,11 @@
     }
   },
   "bundle": {
-    "active": true,
+    "active": false,
     "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Desktop client for self-hosted incident investigation",
+    "longDescription": "Monitor services, investigate incidents and manage LogWarden servers from a desktop workspace.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

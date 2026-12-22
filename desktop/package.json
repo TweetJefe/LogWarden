@@ -7,6 +7,8 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
+    "build:bridge": "uv run --directory .. --python 3.12 --locked --isolated --no-default-groups --group desktop --group packaging python desktop/scripts/build_bridge.py",
+    "package": "tauri build --config src-tauri/tauri.release.conf.json",
     "preview": "vite preview",
     "test": "vitest run",
     "tauri": "tauri"

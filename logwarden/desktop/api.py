@@ -32,6 +32,12 @@ class ApiError(Exception):
     pass
 
 
+class ResponseError(ApiError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 class InvalidLogin(ApiError):
     pass
 
@@ -129,7 +135,7 @@ class DesktopApi:
                 "Invalid user request": "Check the user details.",
             }
             fallback = f"HTTP {response.status_code}" if sensitive else f"HTTP {response.status_code} · {detail}"
-            raise ApiError(messages.get(detail, fallback))
+            raise ResponseError(response.status_code, messages.get(detail, fallback))
         if schema is None:
             return None
         try:
@@ -197,7 +203,7 @@ class DesktopApi:
                 except ValueError:
                     detail = None
                 if isinstance(detail, dict) and detail.get("detail") == "Invalid username or password":
-                    raise ApiError("Incorrect current password.")
+                    raise InvalidLogin("Incorrect current password.")
             if attempt:
                 break
             refresh = self._tokens.refresh_token
@@ -398,6 +404,9 @@ class DesktopApi:
     def services(self, filters: ServiceFilters) -> list[ServiceResponse]:
         params = filters.model_dump(mode="json", exclude_none=True)
         return self.request("GET", "services", list[ServiceResponse], params=params)
+
+    def service_options(self) -> list[ServiceResponse]:
+        return self._all_pages("services", ServiceResponse)
 
     def service(self, service_id: UUID) -> ServiceResponse:
         return self.request("GET", f"services/{service_id}", ServiceResponse)

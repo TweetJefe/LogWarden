@@ -16,11 +16,12 @@ export function App() {
   const { t, i18n } = useTranslation()
   const [settings, setSettings] = useState(readPreferences)
   const [light, setLight] = useState(media.matches)
+  const [connected, setConnected] = useState(false)
   const [persistent, setPersistent] = useState(true)
   const [panel, setPanel] = useState<'preferences' | 'about' | null>(null)
   const location = useLocation()
   const home = location.pathname === '/'
-  const section = location.pathname === '/servers' ? 'servers' : 'demo'
+  const section = location.pathname === '/servers' ? (connected ? 'workspace' : 'servers') : 'demo'
   const theme = resolveTheme(settings.theme, light)
   const next = theme === 'dark' ? 'light' : 'dark'
   const toggleLabel = t('switchTheme', { theme: t(next) })
@@ -87,7 +88,7 @@ export function App() {
 
       <Routes>
         <Route path="/" element={<Welcome />} />
-        <Route path="/servers" element={<Servers />} />
+        <Route path="/servers" element={<Servers setConnected={setConnected} />} />
         <Route path="/demo" element={<Workspace onPreferences={preferences} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
