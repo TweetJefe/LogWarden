@@ -14,13 +14,16 @@ from logwarden.investigations.automatic import queue_automatic_investigations
 from logwarden.logs.exceptions import LogSourceError
 from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.reader import Position, read_batch
+from logwarden.providers.privacy import ProviderPrivacy
 from logwarden.services.models import Service
 
 logger = logging.getLogger(__name__)
 SERVICES_PER_POLL = 50
 
 
-async def poll_service(session: AsyncSession, root: Path, service_id: UUID, *, local_only: bool = False) -> None:
+async def poll_service(
+    session: AsyncSession, root: Path, service_id: UUID, *, privacy: ProviderPrivacy = ProviderPrivacy(),
+) -> None:
     statement = (
         select(Service)
         .where(Service.id == service_id, Service.is_monitoring_enabled.is_(True))
@@ -50,7 +53,7 @@ async def poll_service(session: AsyncSession, root: Path, service_id: UUID, *, l
 
         events = await detect(session, service.id, batch.entries, cursor.last_checked_at)
         created = await record_detections(IncidentRepository(session), service, events)
-        await queue_automatic_investigations(session, service, created, batch.position, local_only)
+        await queue_automatic_investigations(session, service, created, batch.position, privacy)
         cursor.last_error = None
         cursor.file_key = batch.position.file_key
         cursor.byte_offset = batch.position.offset
@@ -60,7 +63,9 @@ async def poll_service(session: AsyncSession, root: Path, service_id: UUID, *, l
         cursor.invalid_lines += batch.invalid_lines
 
 
-async def poll_logs(sessions: async_sessionmaker[AsyncSession], root: Path, *, local_only: bool = False) -> None:
+async def poll_logs(
+    sessions: async_sessionmaker[AsyncSession], root: Path, *, privacy: ProviderPrivacy = ProviderPrivacy(),
+) -> None:
     statement = (
         select(Service.id)
         .outerjoin(LogCursor, LogCursor.service_id == Service.id)
@@ -74,6 +79,6 @@ async def poll_logs(sessions: async_sessionmaker[AsyncSession], root: Path, *, l
     for service_id in service_ids:
         try:
             async with sessions() as session:
-                await poll_service(session, root, service_id, local_only=local_only)
+                await poll_service(session, root, service_id, privacy=privacy)
         except Exception:
             logger.exception("Log monitoring failed for service %s", service_id)

@@ -5,12 +5,13 @@ from decimal import Decimal
 import pytest
 
 from logwarden.desktop.api import ApiError, DesktopApi
+from logwarden.detection.schemas import RuleCreate
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationUpdate
 from logwarden.model_profiles.schemas import ProfileCreate, ProfileUpdate
 from logwarden.providers.schemas import ProviderCreate, ProviderUpdate
 from logwarden.services.schemas import ServiceCreate
-from tests.e2e.helpers import desktop_session, provider_calls, wait_for_run
+from tests.e2e.helpers import desktop_session, provider_calls, wait_for, wait_for_run
 from tests.e2e.model_server import GATEWAY, OLLAMA, ROUTER
 from tests.support.git_history import build_history
 
@@ -260,3 +261,35 @@ def test_report_generation_diagnostics(stack, desktop, calls, model, limit, expe
         assert [item.http_attempt for item in attempts] == [1, 2]
         assert detail.result.agent_metrics.steps[0].output_tokens == 4096
         assert "unfinished" not in detail.model_dump_json()
+
+
+def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, calls):
+    connection = desktop.create_provider(ProviderCreate(
+        name="Automatic Router", provider_type="openrouter", api_key="router-test",
+        max_http_attempts_per_run=2, max_output_tokens_per_run=8192,
+    ))
+    selected = profile(desktop, connection, "vendor/reasoner", max_output_tokens=4096, temperature=0.25)
+    path = stack.workspace / "automatic.jsonl"
+    path.touch()
+    service = desktop.create_service(ServiceCreate(
+        name="automatic", environment="production", log_path=path.name, is_monitoring_enabled=True,
+        auto_investigation=True, auto_model_profile_id=selected.id,
+    ))
+    desktop.create_rule(service.id, RuleCreate(
+        name="Repeated errors", level="ERROR", threshold=1, window_seconds=60,
+    ))
+    wait_for("the first poll", lambda: desktop.monitoring_status(service.id).last_checked_at)
+    with path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({
+            "timestamp": "2026-01-01T10:00:00Z", "service_name": "automatic",
+            "level": "ERROR", "message": "database timeout",
+        }) + "\n")
+    groups = wait_for("an automatic incident", lambda: desktop.detection_groups(service.id, 0))
+    run, = desktop.runs(groups[0].incident_id, 0)
+    detail = wait_for_run(desktop, run.id)
+    assert detail.source == "automatic" and detail.model_profile_id == selected.id
+    assert detail.status == "completed" and detail.result.final_report
+    request, = [item["body"] for item in calls() if item["method"] == "POST"]
+    assert request.get("max_completion_tokens", request.get("max_tokens")) == 4096
+    assert request["model"] == selected.model_name and request["temperature"] == 0.25
+    assert detail.result.agent_metrics.steps[0].provider_id == connection.id

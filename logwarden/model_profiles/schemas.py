@@ -86,3 +86,10 @@ class ProfileSnapshot(BaseModel):
     model_name: ModelName
     temperature: Temperature | None
     max_output_tokens: TokenLimit | None
+
+    def investigation_settings(self) -> dict:
+        return {
+            "model_profile": self.model_dump(mode="json"),
+            "model_provider": self.provider_type.value,
+            "model_name": self.model_name,
+        }

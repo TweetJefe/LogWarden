@@ -41,6 +41,8 @@ def condition(rule):
 def analysis(service):
     if not service.auto_investigation:
         return "Off"
+    if service.auto_model_profile_id:
+        return f"Saved profile {service.auto_model_profile_id}"
     return service.auto_openrouter_model or "Local"
 
 

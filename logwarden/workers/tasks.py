@@ -22,7 +22,7 @@ sessions = async_sessionmaker(engine, expire_on_commit=False)
 def monitor_service_logs() -> None:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with asyncio.Runner(loop_factory=loop_factory) as runner:
-        runner.run(poll_logs(sessions, settings.log_source_root, local_only=settings.llm_local_only))
+        runner.run(poll_logs(sessions, settings.log_source_root, privacy=settings.provider_privacy))
 
 
 @app.task(name="logwarden.process_next_investigation")

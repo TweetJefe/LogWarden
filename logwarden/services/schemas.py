@@ -25,7 +25,18 @@ OpenRouterModelName = Annotated[
 ]
 
 
-class ServiceCreate(BaseModel):
+class AutomaticModel(BaseModel):
+    auto_model_profile_id: UUID | None = None
+    auto_openrouter_model: OpenRouterModelName | None = None
+
+    @model_validator(mode="after")
+    def check_model_source(self) -> Self:
+        if self.auto_model_profile_id is not None and self.auto_openrouter_model is not None:
+            raise ValueError("Choose either a saved profile or a legacy OpenRouter model")
+        return self
+
+
+class ServiceCreate(AutomaticModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: ServiceName
@@ -34,10 +45,9 @@ class ServiceCreate(BaseModel):
     log_path: LogPath
     is_monitoring_enabled: StrictBool = False
     auto_investigation: StrictBool = False
-    auto_openrouter_model: OpenRouterModelName | None = None
 
 
-class ServiceUpdate(BaseModel):
+class ServiceUpdate(AutomaticModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: ServiceName | None = None
@@ -46,11 +56,10 @@ class ServiceUpdate(BaseModel):
     log_path: LogPath | None = None
     is_monitoring_enabled: StrictBool | None = None
     auto_investigation: StrictBool | None = None
-    auto_openrouter_model: OpenRouterModelName | None = None
 
     @model_validator(mode="after")
     def validate_changes(self) -> Self:
-        required = self.model_fields_set - {"auto_openrouter_model"}
+        required = self.model_fields_set - {"auto_model_profile_id", "auto_openrouter_model"}
         if not self.model_fields_set or any(getattr(self, key) is None for key in required):
             raise ValueError("Provide at least one field and omit unchanged fields")
         return self
@@ -66,6 +75,7 @@ class ServiceResponse(BaseModel):
     log_path: str
     is_monitoring_enabled: bool
     auto_investigation: bool
+    auto_model_profile_id: UUID | None = None
     auto_openrouter_model: str | None
     created_at: datetime
     updated_at: datetime

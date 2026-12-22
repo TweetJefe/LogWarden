@@ -16,7 +16,7 @@ ServiceRepositoryDependency = Annotated[ServiceRepository, Depends(get_service_r
 
 
 def get_service_registry(repository: ServiceRepositoryDependency) -> ServiceRegistry:
-    return ServiceRegistry(repository, settings.log_source_root, local_only=settings.llm_local_only)
+    return ServiceRegistry(repository, settings.log_source_root, privacy=settings.provider_privacy)
 
 
 ServiceRegistryDependency = Annotated[ServiceRegistry, Depends(get_service_registry)]

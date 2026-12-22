@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.db.database import settings
@@ -22,6 +22,7 @@ from logwarden.integrations.log_source import LogSourceClient
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.investigations.models import Investigation, OpenRouterSpend
 from logwarden.main import app
+from logwarden.model_profiles.models import ModelProfile
 from logwarden.monitoring import watcher
 from logwarden.monitoring.models import LogCursor
 from logwarden.monitoring.watcher import poll_logs
@@ -41,6 +42,8 @@ NOTICES = "/api/v1/notifications"
 SERVICES = "/api/v1/services"
 INCIDENTS = "/api/v1/incidents"
 RUNS = "/api/v1/investigations"
+PROFILES = "/api/v1/model-profiles"
+PROVIDERS = "/api/v1/providers"
 PRODUCTION = {"name": "payments", "environment": "production", "log_path": "production.jsonl"}
 STAGING = {**PRODUCTION, "environment": "staging", "log_path": "staging.jsonl"}
 INCIDENT = {"description": "Timeout", "error_code": 500}
@@ -58,7 +61,8 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (ProviderConfiguration, Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+        for model in (ProviderConfiguration, ModelProfile, Service, LogCursor, DetectionRule, Detection,
+                      Incident, IncidentStatusChange,
                       Investigation, OpenRouterSpend, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
 
@@ -361,7 +365,8 @@ async def test_monitoring_lifecycle(api, session, tmp_path):
 async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions, tmp_path):
     async with auth_sessions.begin() as session:
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
+        for model in (ProviderConfiguration, ModelProfile, Service, LogCursor, DetectionRule, Detection,
+                      Incident, IncidentStatusChange,
                       Investigation, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
         prod = Service(**PRODUCTION, is_monitoring_enabled=True)
@@ -751,7 +756,7 @@ async def test_local_policy_keeps_existing_monitoring_offline(api, worker_sessio
     assert (await api.patch(service_url, json={"auto_openrouter_model": "vendor/other"})).status_code == 409
     assert (await api.post(SERVICES, json={**PRODUCTION, "auto_openrouter_model": "vendor/model"})).status_code == 409
     append_error(path, 0)
-    await poll_logs(worker_sessions, tmp_path, local_only=True)
+    await poll_logs(worker_sessions, tmp_path, privacy=settings.provider_privacy)
     run, = (await api.get(RUNS)).json()
     assert run["model_provider"] == "local" and run["local_only"] and run["model_name"] == "log-errors"
     await process_one(worker_sessions, LogSourceClient(settings), max_concurrent=0)
@@ -759,3 +764,105 @@ async def test_local_policy_keeps_existing_monitoring_offline(api, worker_sessio
     assert detail["status"] == "completed" and detail["result"]["errors"]
     assert detail["result"]["agent_metrics"] is None
     assert (await api.patch(service_url, json={"auto_openrouter_model": None})).status_code == 200
+
+
+@pytest.fixture
+async def automatic_profile(api):
+    connection = await create(api, PROVIDERS, {
+        "name": "Analysis", "provider_type": "ollama", "base_url": "http://127.0.0.1:11434",
+    })
+    return await create(api, PROFILES, {
+        "name": "Analyst", "model_name": "qwen:7b", "provider_id": connection["id"],
+        "temperature": 0.25, "max_output_tokens": 4096,
+    })
+
+
+async def test_monitoring_profile_switch_and_validation(api, automatic_profile):
+    key = automatic_profile["id"]
+    binding = {"auto_model_profile_id": key}
+    legacy = {"auto_openrouter_model": "openrouter/free"}
+    assert (await api.post(SERVICES, json={**PRODUCTION, **binding, **legacy})).status_code == 422
+    service = await create(api, SERVICES, {**PRODUCTION, **legacy})
+    url = f"{SERVICES}/{service['id']}"
+    assert (await api.patch(url, json={"auto_model_profile_id": str(uuid4())})).status_code == 404
+    assert (await api.patch(url, json={**legacy, **binding})).status_code == 422
+    selected = (await api.patch(url, json=binding)).json()
+    assert selected["auto_model_profile_id"] == key and selected["auto_openrouter_model"] is None
+    assert (await api.delete(f"{PROFILES}/{key}")).status_code == 409
+    updated = (await api.patch(url, json={"description": "changed"})).json()
+    assert updated["auto_model_profile_id"] == key
+    old = (await api.patch(url, json=legacy)).json()
+    assert old["auto_model_profile_id"] is None and old["auto_openrouter_model"] == "openrouter/free"
+    assert (await api.patch(url, json=binding)).status_code == 200
+    local = (await api.patch(url, json={"auto_model_profile_id": None})).json()
+    assert local["auto_model_profile_id"] is local["auto_openrouter_model"] is None
+    assert (await api.delete(f"{PROFILES}/{key}")).status_code == 204
+
+
+async def test_monitoring_profile_snapshot_per_incident(api, automatic_profile, worker_sessions, tmp_path, session):
+    key = automatic_profile["id"]
+    prod, path = await enable_automation(api, worker_sessions, tmp_path, auto_model_profile_id=key)
+    assert prod["auto_model_profile_id"] == key
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path)
+    assert (await api.patch(f"{PROFILES}/{key}", json={"max_output_tokens": 512})).status_code == 200
+    append_error(path, 40)
+    await poll_logs(worker_sessions, tmp_path)
+    async with session.begin():
+        runs = list(await session.scalars(select(Investigation).order_by(Investigation.triggered_at)))
+        assert [run.model_profile["max_output_tokens"] for run in runs] == [4096, 512]
+        for run in runs:
+            assert run.model_provider == "ollama" and run.model_name == "qwen:7b"
+            assert str(run.model_profile_id) == key and run.model_profile["temperature"] == 0.25
+            assert run.model_profile["provider_id"] == automatic_profile["provider_id"]
+
+
+@pytest.mark.parametrize("disable_provider", [False, True])
+async def test_disabled_profile_does_not_interrupt_detection(
+    api, automatic_profile, worker_sessions, tmp_path, disable_provider,
+):
+    key = automatic_profile["id"]
+    binding = {"auto_model_profile_id": key}
+    prod, path = await enable_automation(api, worker_sessions, tmp_path, **binding)
+    target = f"{PROVIDERS}/{automatic_profile['provider_id']}" if disable_provider else f"{PROFILES}/{key}"
+    assert (await api.patch(target, json={"is_enabled": False})).status_code == 200
+    assert (await api.post(SERVICES, json={**STAGING, **binding})).status_code == 409
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path)
+    await process_one(worker_sessions, LogSourceClient(settings))
+    run, = (await api.get(RUNS)).json()
+    assert run["status"] == "failed" and run["model_profile_id"] == key
+    assert "no longer available" in run["error_message"]
+    assert (await api.get(f"{SERVICES}/{prod['id']}/monitoring")).json()["entries_read"] == 1
+
+
+async def test_profile_changed_after_binding_cannot_bypass_local_only(
+    api, automatic_profile, monkeypatch, worker_sessions, tmp_path,
+):
+    monkeypatch.setattr(settings, "llm_local_only", True)
+    prod, path = await enable_automation(api, worker_sessions, tmp_path, auto_model_profile_id=automatic_profile["id"])
+    append_error(path, 0)
+    await poll_logs(worker_sessions, tmp_path, privacy=settings.provider_privacy)
+    run, = (await api.get(RUNS)).json()
+    assert run["model_provider"] == "ollama" and run["local_only"]
+    connection = await create(api, PROVIDERS, {"name": "Moved", "provider_type": "openrouter"})
+    update = await api.patch(f"{PROFILES}/{prod['auto_model_profile_id']}", json={
+        "provider_id": connection["id"], "model_name": "openrouter/free",
+    })
+    assert update.status_code == 200
+    append_error(path, 40)
+    await poll_logs(worker_sessions, tmp_path, privacy=settings.provider_privacy)
+    latest, _ = (await api.get(RUNS)).json()
+    assert latest["model_provider"] == "local" and latest["local_only"]
+    assert latest["model_profile_id"] is None
+
+
+async def test_monitoring_profile_respects_local_only(api, automatic_profile, monkeypatch):
+    connection = await create(api, PROVIDERS, {"name": "Cloud", "provider_type": "openrouter"})
+    remote = await create(api, PROFILES, {
+        "name": "External", "provider_id": connection["id"], "model_name": "openrouter/free",
+    })
+    monkeypatch.setattr(settings, "llm_local_only", True)
+    prod = await create(api, SERVICES, {**PRODUCTION, "auto_model_profile_id": automatic_profile["id"]})
+    response = await api.patch(f"{SERVICES}/{prod['id']}", json={"auto_model_profile_id": remote["id"]})
+    assert response.status_code == 409

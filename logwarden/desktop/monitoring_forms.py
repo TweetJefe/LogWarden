@@ -51,8 +51,10 @@ def service_form(ui, back, saved, service=None):
     monitoring = flag(form, "Read new log entries", service.is_monitoring_enabled if service else False)
     auto = flag(form, "Start an investigation for each new incident", service.auto_investigation if service else False)
     model = field(form, "OpenRouter model", (service.auto_openrouter_model or "") if service else "")
+    if service and service.auto_model_profile_id:
+        note(ui, "This service uses a saved profile. Leave the model blank to keep it or use the desktop profile selector to change it.")
     note(ui, "Enter a path relative to LOG_SOURCE_ROOT on the server, such as payments/app.jsonl. "
-             "Leave the model blank for local analysis. For OpenRouter, enter vendor/model.")
+             "For OpenRouter, enter vendor/model.")
 
     def save():
         try:
@@ -60,6 +62,7 @@ def service_form(ui, back, saved, service=None):
                 name=name.get(), environment=env.get(), log_path=path.get(), description=description.get(),
                 is_monitoring_enabled=monitoring.get(), auto_investigation=auto.get(),
                 auto_openrouter_model=model.get().strip() or None,
+                auto_model_profile_id=service.auto_model_profile_id if service and not model.get().strip() else None,
             )
         except ValidationError as exc:
             key = exc.errors()[0]["loc"][0]
@@ -77,6 +80,8 @@ def service_form(ui, back, saved, service=None):
         warnings = []
         if service and {"name", "environment", "log_path", "is_monitoring_enabled"} & patch.keys():
             warnings.append("The read position will reset. Monitoring will start at the end of the file when enabled.")
+        if data.is_monitoring_enabled and data.auto_investigation and data.auto_model_profile_id:
+            warnings.append("The saved profile may send evidence to an external provider and incur charges.")
         if data.is_monitoring_enabled and data.auto_investigation and data.auto_openrouter_model:
             warnings.append(f"Log excerpts will be sent to OpenRouter ({data.auto_openrouter_model}). "
                             "If Git analysis is enabled on the server, a separate request will include the incident summary, "

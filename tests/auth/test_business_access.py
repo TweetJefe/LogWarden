@@ -119,8 +119,9 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (Service, LogCursor, DetectionRule, Detection, Incident, IncidentStatusChange,
-                      Investigation, Evidence, Notification, NotificationRead, ProviderConfiguration, ModelProfile):
+        for model in (ProviderConfiguration, ModelProfile, Service, LogCursor, DetectionRule, Detection,
+                      Incident, IncidentStatusChange,
+                      Investigation, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
         session.add(ProviderConfiguration(id=PROFILE_PROVIDER_ID, name="Profile provider", provider_type="openrouter"))
         await session.flush()

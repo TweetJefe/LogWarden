@@ -5,7 +5,10 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
-from logwarden.providers.privacy import ExternalProviderBlocked
+from logwarden.model_profiles.exceptions import ProfileNotFoundError
+from logwarden.model_profiles.repository import ProfileRepository
+from logwarden.model_profiles.service import snapshot_profile
+from logwarden.providers.privacy import ExternalProviderBlocked, ProviderPrivacy
 from logwarden.services.exceptions import InvalidLogPathError, ServiceConflictError, ServiceNotFoundError
 from logwarden.services.models import Service
 from logwarden.services.repository import ServiceRepository
@@ -13,8 +16,9 @@ from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceF
 
 
 class ServiceRegistry:
-    def __init__(self, repository: ServiceRepository, root: Path, *, local_only: bool = False):
-        self.local_only = local_only
+    def __init__(self, repository: ServiceRepository, root: Path, *, privacy: ProviderPrivacy = ProviderPrivacy()):
+        self.privacy = privacy
+        self.profiles = ProfileRepository(repository.session)
         self.repository = repository
         self.root = root
 
@@ -36,6 +40,8 @@ class ServiceRegistry:
             constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
             if constraint == "uq_services_name_environment":
                 raise ServiceConflictError("Service already exists in this environment") from exc
+            if constraint == "fk_services_auto_profile":
+                raise ProfileNotFoundError() from exc
             if constraint == "fk_incidents_service_id":
                 raise ServiceConflictError("Service has related incidents and cannot be deleted") from exc
             raise
@@ -46,12 +52,19 @@ class ServiceRegistry:
             raise ServiceNotFoundError()
         return service
 
-    async def create(self, data: ServiceCreate) -> ServiceResponse:
-        if self.local_only and data.auto_openrouter_model:
+    async def _validate_automation(self, service: Service) -> None:
+        if service.auto_model_profile_id is not None:
+            profile = await snapshot_profile(self.profiles, service.auto_model_profile_id)
+            self.privacy.check_model(profile.provider_type, profile.model_name)
+            self.privacy.endpoint(profile.provider_type, profile.base_url)
+        elif self.privacy.local_only and service.auto_openrouter_model:
             raise ExternalProviderBlocked()
+
+    async def create(self, data: ServiceCreate) -> ServiceResponse:
         await run_in_threadpool(self._check_path, data.log_path)
         async with self._write():
             service = Service(**data.model_dump())
+            await self._validate_automation(service)
             await self.repository.save(service)
             return ServiceResponse.model_validate(service)
 
@@ -78,13 +91,15 @@ class ServiceRegistry:
             return [ServiceResponse.model_validate(service) for service in services]
 
     async def update(self, service_id: UUID, data: ServiceUpdate) -> ServiceResponse:
-        if self.local_only and data.auto_openrouter_model:
-            raise ExternalProviderBlocked()
         if data.log_path is not None:
             await run_in_threadpool(self._check_path, data.log_path)
         async with self._write():
             service = await self._get(service_id, lock=True)
             changes = data.model_dump(exclude_unset=True)
+            if data.auto_model_profile_id is not None:
+                changes["auto_openrouter_model"] = None
+            elif data.auto_openrouter_model is not None:
+                changes["auto_model_profile_id"] = None
             changes = {key: value for key, value in changes.items() if getattr(service, key) != value}
             if {"name", "environment"} & changes.keys() and await self.repository.has_incidents(service_id):
                 raise ServiceConflictError("Cannot change the name or environment of a service with incidents")
@@ -92,6 +107,9 @@ class ServiceRegistry:
                 await self.repository.reset_cursor(service_id)
             for key, value in changes.items():
                 setattr(service, key, value)
+            if {"auto_model_profile_id", "auto_openrouter_model"} & changes.keys() or data.auto_investigation:
+                with self.repository.session.no_autoflush:
+                    await self._validate_automation(service)
             if changes:
                 await self.repository.save(service)
             return ServiceResponse.model_validate(service)

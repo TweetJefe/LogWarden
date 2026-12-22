@@ -41,6 +41,8 @@ class ProfileService:
             constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
             if constraint == "uq_model_profiles_name":
                 raise ProfileConflictError("Model profile name already exists") from None
+            if constraint == "fk_services_auto_profile":
+                raise ProfileConflictError("This profile is assigned to a monitored service") from None
             if constraint == "fk_model_profiles_provider":
                 raise ProviderNotFoundError() from None
             raise

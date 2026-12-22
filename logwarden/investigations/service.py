@@ -49,11 +49,7 @@ class InvestigationService:
 
     async def _profile_settings(self, profile_id: UUID) -> dict:
         profile = await snapshot_profile(self.profiles, profile_id)
-        return {
-            "model_profile": profile.model_dump(mode="json"),
-            "model_provider": profile.provider_type.value,
-            "model_name": profile.model_name,
-        }
+        return profile.investigation_settings()
 
     async def _agent_profiles(self, assignments: AgentProfileIds) -> dict | None:
         profiles = {}
