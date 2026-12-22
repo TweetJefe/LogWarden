@@ -89,8 +89,8 @@ async def test_invalid_output_keeps_reported_cost(monkeypatch):
     with pytest.raises(ReportGenerationError):
         await analyze(trace, Stage.LOG)
     result = trace.snapshot()
-    assert result.cost == ReportedCost(credits=Decimal("0.00000012"), attempts=1)
-    assert "0.00000012 credits" in format_agent_metrics(result)
+    assert result.cost == ReportedCost(credits=Decimal("0.00000024"), attempts=2)
+    assert "0.00000024 credits" in format_agent_metrics(result)
     assert "private output" not in result.model_dump_json()
 
 

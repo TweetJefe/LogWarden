@@ -3,12 +3,14 @@ from dataclasses import dataclass, field
 
 import httpx
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelAPIError, ModelHTTPError
+from pydantic_ai import Agent, ModelAPIError, ModelHTTPError, UnexpectedModelBehavior, capture_run_messages
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RunUsage, UsageLimits
 
+from logwarden.core.config import DEFAULT_AGENT_OUTPUT_TOKENS
 from logwarden.investigations.agents.prompts import AgentSpec
 from logwarden.investigations.exceptions import (
-    ProviderQuotaError, ProviderUnavailableError, ReportGenerationError, RunLimitExceeded,
+    ProviderQuotaError, ProviderUnavailableError, ReportGenerationError,
 )
 from logwarden.investigations.metrics import current_step
 from logwarden.providers.budgets import ConnectionLimits
@@ -27,10 +29,61 @@ class AgentModel:
     model_name: str
     trust_env: bool = True
     temperature: float | None = None
-    max_output_tokens: int | None = None
+    max_output_tokens: int = DEFAULT_AGENT_OUTPUT_TOKENS
     connection: ConnectionLimits | None = None
     timeout_seconds: float | None = None
     privacy: ProviderPrivacy = ProviderPrivacy()
+
+
+async def _generate[Output: BaseModel](
+    agent: Agent[None, Output], payload: str, provider: str, max_tokens: int,
+) -> Output:
+    step = current_step.get()
+    attempts = 2 if provider.casefold() == "openrouter" else 1
+    for attempt in range(attempts):
+        usage = RunUsage()
+        correction = None
+        if attempt:
+            correction = (
+                "The previous response was incomplete or invalid. Return a concise result using the "
+                "required structured output, with all required fields and no additional commentary."
+            )
+        with capture_run_messages() as messages:
+            try:
+                result = await agent.run(
+                    payload, instructions=correction, usage=usage, usage_limits=UsageLimits(request_limit=1),
+                )
+            except UnexpectedModelBehavior:
+                result = None
+            finally:
+                if step is not None:
+                    step.record_tokens(usage.input_tokens, usage.output_tokens)
+
+        response = next((message for message in reversed(messages) if isinstance(message, ModelResponse)), None)
+        reason = response.finish_reason if response is not None else None
+        if step is not None:
+            if response is not None and step.http_attempts:
+                step.finishes.append((step.http_attempts, reason or "unknown"))
+            step.check_deadline()
+        if reason == "content_filter":
+            raise ReportGenerationError(f"{provider} filtered the response. Review the submitted evidence.")
+        if reason == "error":
+            raise ReportGenerationError(f"{provider} stopped generation with a provider error.")
+        if reason == "length":
+            failure = (
+                f"{provider} truncated the report at the output limit ({max_tokens} tokens). "
+                "Check the profile and investigation limits or choose another model."
+            )
+        elif result is not None:
+            return result.output
+        elif response is None:
+            raise ReportGenerationError(f"{provider} returned no usable model response.")
+        else:
+            failure = (
+                f"{provider} returned an invalid report format. "
+                "Choose a model that supports structured output."
+            )
+    raise ReportGenerationError(failure)
 
 
 async def run_agent[Output: BaseModel](
@@ -46,7 +99,7 @@ async def run_agent[Output: BaseModel](
         step.check_budget()
         step.prompt_version = spec.name
 
-    limit = min(spec.max_tokens, model.max_output_tokens) if model.max_output_tokens is not None else spec.max_tokens
+    limit = min(spec.max_tokens, model.max_output_tokens) if spec.max_tokens is not None else model.max_output_tokens
     max_tokens = step.reserve_output(limit) if step is not None else limit
     prices = None
     if step is not None and step.cost_budget is not None:
@@ -91,16 +144,8 @@ async def run_agent[Output: BaseModel](
                 model_settings=settings,
                 retries=0,
             )
-            usage = RunUsage()
-            try:
-                result = await agent.run(payload, usage=usage, usage_limits=UsageLimits(request_limit=1))
-            finally:
-                if step is not None:
-                    step.record_tokens(usage.input_tokens, usage.output_tokens)
-            if step is not None:
-                step.check_deadline()
-            return result.output
-    except RunLimitExceeded:
+            return await _generate(agent, payload, model.provider, max_tokens)
+    except ReportGenerationError:
         raise
     except (ProviderConfigurationError, ExternalProviderBlocked) as exc:
         raise ReportGenerationError(str(exc)) from None

@@ -79,13 +79,15 @@ async def test_bounded_retries_and_safe_provider_errors(transport, status, attem
     assert str(error.value) == f"OpenRouter request failed (HTTP {status})"
 
 
-async def test_invalid_structured_output_is_not_retried(transport):
+async def test_invalid_structured_output_is_retried_only_once(transport):
     requests, replies = transport
-    replies.append({"other": "private model output"})
+    replies.extend([{"other": "private model output"}] * 2)
     with pytest.raises(ReportGenerationError) as error:
         await run()
-    assert len(requests) == 1
-    assert str(error.value) == "OpenRouter could not produce a valid incident report"
+    assert len(requests) == 2
+    assert "private model output" not in requests[1].content.decode()
+    assert "invalid report format" in str(error.value)
+    assert "private model output" not in str(error.value)
 
 
 @pytest.mark.parametrize("key", [None, SecretStr("  ")])

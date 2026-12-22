@@ -10,7 +10,7 @@ ROUTER = "https://openrouter.ai/api/v1"
 GATEWAY = "http://127.0.0.1:8081/v1"
 OLLAMA = "http://127.0.0.1:11434/v1"
 CATALOGS = {
-    ROUTER: [REPORT_MODEL, INVALID_CITATION_MODEL, "vendor/reasoner"],
+    ROUTER: [REPORT_MODEL, INVALID_CITATION_MODEL, "vendor/reasoner", "vendor/truncated"],
     GATEWAY: ["team-logs", "offline"],
     OLLAMA: ["qwen:7b", "qwen:cloud"],
 }
@@ -107,6 +107,11 @@ async def provider_response(transport, request):
         function = {"name": body["tools"][0]["function"]["name"], "arguments": json.dumps(report)}
         message = {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": function}]}
         reason = "tool_calls"
+        if model == "vendor/truncated":
+            reason = "length"
+            function["arguments"] = '{"summary": "unfinished'
+            limit = body.get("max_completion_tokens", body.get("max_tokens"))
+            usage.update(completion_tokens=limit, total_tokens=tokens + limit)
     else:
         message = {"role": "assistant", "content": json.dumps(report)}
         reason = "stop"

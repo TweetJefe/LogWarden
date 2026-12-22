@@ -32,6 +32,17 @@ class Stage(StrEnum):
     REPORT = "report"
 
 
+FinishReason = Literal["stop", "length", "tool_call", "content_filter", "error", "unknown"]
+
+
+class GenerationAttempt(Contract):
+    stage: Stage
+    fallback_index: int = Field(ge=0)
+    http_attempt: int = Field(gt=0)
+    max_tokens: int = Field(gt=0)
+    finish_reason: FinishReason
+
+
 class ReportedCost(Contract):
     credits: Decimal = Field(ge=0, allow_inf_nan=False)
     attempts: int = Field(ge=1)
@@ -117,6 +128,7 @@ class StepCounter:
     status: AgentStatus = AgentStatus.FAILED
     prompt_version: str | None = None
     http_attempts: int = 0
+    finishes: list[tuple[int, FinishReason]] = field(default_factory=list)
     costs: list[Decimal] = field(default_factory=list)
     reserved_cost: Decimal = Decimal(0)
     reserved_on: date | None = None
@@ -224,8 +236,8 @@ class StepCounter:
 
     def record_tokens(self, input_tokens: int, output_tokens: int) -> None:
         if input_tokens >= 0 and output_tokens >= 0 and (input_tokens or output_tokens):
-            self.input_tokens = input_tokens
-            self.output_tokens = output_tokens
+            self.input_tokens = (self.input_tokens or 0) + input_tokens
+            self.output_tokens = (self.output_tokens or 0) + output_tokens
             if self.http_attempts:
                 adjustment = output_tokens - self.request_limit
                 self.adjust_output(adjustment)
@@ -255,6 +267,7 @@ class AnalysisTrace:
         self._budget = RunBudget(
             max_http_attempts, max_output_tokens, max_input_bytes, deadline_ns=deadline, cost=cost_budget,
         )
+        self.generation_attempts: list[GenerationAttempt] = []
         self._steps: dict[Stage, list[StageMetrics]] = {}
         self._stage_models = dict(stage_models or {})
         self._connections = dict(stage_connections or {})
@@ -318,6 +331,13 @@ class AnalysisTrace:
         if not counter.http_attempts:
             counter.adjust_output(-counter.request_limit)
         provider, model = self._stage_models.get(stage, (None, None))
+        self.generation_attempts.extend(
+            GenerationAttempt(
+                stage=stage, fallback_index=len(self._steps[stage]), http_attempt=attempt,
+                max_tokens=counter.request_limit, finish_reason=reason,
+            )
+            for attempt, reason in counter.finishes
+        )
         self._steps[stage].append(StageMetrics(
             stage=stage, status=status, duration_ms=_elapsed_ms(counter.started_ns),
             fallback_index=len(self._steps[stage]), fallback_trigger=counter.fallback_trigger,

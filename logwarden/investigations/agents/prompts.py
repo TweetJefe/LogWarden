@@ -17,7 +17,7 @@ class AgentSpec[Output: BaseModel]:
     name: str
     task: str
     output_type: type[Output]
-    max_tokens: int = 1800
+    max_tokens: int | None = None
 
     @property
     def instructions(self) -> str:

@@ -47,7 +47,8 @@ async def test_chain_never_forwards_on_permanent_failures_cancellation_or_policy
     expected = {"cancel": asyncio.CancelledError, "budget": InputSizeLimitExceeded}.get(error, ReportGenerationError)
     with pytest.raises(expected), trace.measure(Stage.LOG):
         await route("private data")
-    assert calls == ([] if error == "budget" else [model.model_name])
+    attempts = {"budget": 0, "invalid": 2}.get(error, 1)
+    assert calls == [model.model_name] * attempts
     assert len(trace.snapshot().steps) == 1 and current_step.get() is None
 
 

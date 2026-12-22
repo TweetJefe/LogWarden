@@ -230,3 +230,33 @@ def test_desktop_configures_ollama_and_opens_local_report(stack, desktop_root, c
         assert "Database timeout observed" in report.get("1.0", "end")
         assert report.tag_ranges("line-2")
         assert len(calls()) == 3 and all(item["url"].startswith(OLLAMA + "/") for item in calls())
+
+
+@pytest.mark.parametrize(("model", "limit", "expected"), [
+    ("vendor/reasoner", 4096, "completed"),
+    ("vendor/truncated", 2048, "failed"),
+])
+def test_report_generation_diagnostics(stack, desktop, calls, model, limit, expected):
+    connection = desktop.create_provider(ProviderCreate(
+        name=f"Router {limit}", provider_type="openrouter", api_key="router-test",
+        max_http_attempts_per_run=2, max_output_tokens_per_run=8192,
+    ))
+    selected = profile(desktop, connection, model, max_output_tokens=limit)
+    incident = incident_with_logs(stack, desktop, f"accounting-{limit}")
+    run = desktop.create_run(InvestigationCreate(incident_id=incident.id, model_profile_id=selected.id))
+    desktop.start(run.id)
+    detail = wait_for_run(desktop, run.id)
+    assert detail.status == expected, detail.error_message
+    attempts = detail.result.generation_attempts
+    requests = [item["body"] for item in calls() if item["method"] == "POST"]
+    assert len(attempts) == len(requests) == (1 if expected == "completed" else 2)
+    assert all(body.get("max_completion_tokens", body.get("max_tokens")) == limit for body in requests)
+    assert all(item.stage == "log" and item.max_tokens == limit for item in attempts)
+    if expected == "completed":
+        assert detail.result.final_report and attempts[0].finish_reason == "tool_call"
+    else:
+        assert "truncated" in detail.error_message and "2048 tokens" in detail.error_message
+        assert [item.finish_reason for item in attempts] == ["length", "length"]
+        assert [item.http_attempt for item in attempts] == [1, 2]
+        assert detail.result.agent_metrics.steps[0].output_tokens == 4096
+        assert "unfinished" not in detail.model_dump_json()

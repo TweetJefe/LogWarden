@@ -11,7 +11,8 @@ from sqlalchemy import and_, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from logwarden.core.config import (
-    DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, DEFAULT_CONCURRENT_INVESTIGATIONS, DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_AGENT_OUTPUT_TOKENS, DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, DEFAULT_CONCURRENT_INVESTIGATIONS,
+    DEFAULT_OLLAMA_BASE_URL,
 )
 from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
@@ -213,6 +214,7 @@ async def process_one(
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
+    agent_default_output_tokens: int = DEFAULT_AGENT_OUTPUT_TOKENS,
     max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
     max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
     local_fallback: bool = True, budget_warning_percent: int = 80,
@@ -245,7 +247,8 @@ async def process_one(
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
             models, fallbacks = await resolve_agent_models(
-                session, stages=stages, provider=claim.provider, model_name=claim.model_name,
+                session, agent_default_output_tokens=agent_default_output_tokens,
+                stages=stages, provider=claim.provider, model_name=claim.model_name,
                 model_profile=claim.model_profile, agent_profiles=claim.agent_profiles,
                 fallback_profiles=claim.fallback_profiles, privacy=privacy.for_run(claim.local_only),
                 openrouter_api_key=openrouter_api_key, ollama_base_url=ollama_base_url,
@@ -302,6 +305,7 @@ async def process_one(
                     raise ReportGenerationError("The job deadline expired.") from None
                 finally:
                     analysis.agent_metrics = trace.snapshot()
+                    analysis.generation_attempts = tuple(trace.generation_attempts)
                 analysis.fallback_reason = state.fallback_reason
                 analysis.report = state.require_report()
                 analysis.final_report = state.final_report

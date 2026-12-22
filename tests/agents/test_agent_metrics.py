@@ -55,7 +55,7 @@ async def test_rejected_response_retains_provider_usage(monkeypatch):
         await run_agent(SPEC, "input", model=agent_model())
     log, = trace.snapshot().steps
     assert log.status == AgentStatus.FAILED
-    assert log.http_attempts == 1 and (log.input_tokens, log.output_tokens) == (82, 7)
+    assert log.http_attempts == 2 and (log.input_tokens, log.output_tokens) == (164, 14)
     assert current_step.get() is None
 
 
