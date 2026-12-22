@@ -40,6 +40,7 @@ class ConfigurationStatus(StrEnum):
 
 class FailureCode(StrEnum):
     CONNECTION = "connection"
+    TUNNEL_FAILED = "tunnel_failed"
     HOST_KEY = "host_key"
     HOST_KEY_CHANGED = "host_key_changed"
     CREDENTIAL_STORE = "credential_store"

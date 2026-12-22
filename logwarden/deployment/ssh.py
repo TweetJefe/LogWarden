@@ -113,6 +113,23 @@ class AsyncSSHSession:
         self._connection = connection
         self._upload_timeout = upload_timeout
 
+    @asynccontextmanager
+    async def forward_api(self, api_port: int) -> AsyncIterator[int]:
+        if type(api_port) is not int or not 1 <= api_port <= 65535:
+            raise ValueError("Invalid API port")
+        with _translate_errors(FailureCode.TUNNEL_FAILED):
+            async with asyncio.timeout(10):
+                listener = await self._connection.forward_local_port("127.0.0.1", 0, "127.0.0.1", api_port)
+        try:
+            if self._connection.is_closed():
+                raise SSHError(FailureCode.CONNECTION)
+            yield listener.get_port()
+        finally:
+            listener.close()
+            with suppress(TimeoutError):
+                async with asyncio.timeout(2):
+                    await listener.wait_closed()
+
     async def execute(
         self, argv: tuple[str, ...], *, timeout: float, stdin: SecretStr | None = None,
     ) -> CommandResult:

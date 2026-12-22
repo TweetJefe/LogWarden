@@ -26,7 +26,8 @@ PLAN = DeploymentPlan(server=ServerTarget(host="node", username="operator"), ver
 
 
 class Server:
-    def __init__(self):
+    def __init__(self, api=None):
+        self.api = api
         self.open = False
         self.connections = []
         self.actions = []
@@ -49,6 +50,15 @@ class Server:
             yield self
         finally:
             self.open = False
+
+    @asynccontextmanager
+    async def forward_api(self, api_port):
+        self.record("tunnel")
+        assert api_port == PLAN.api_port
+        try:
+            yield self.api.port
+        finally:
+            self.record("close_tunnel")
 
     async def upload(self, content, destination, *, mode):
         self.record("sftp")
@@ -121,8 +131,8 @@ class Server:
         return CommandResult(0, output + "\n", "sensitive-output")
 
 
-async def test_single_session_reports_real_steps_up_to_verification():
-    remote = Server()
+async def test_single_session_reports_real_steps_through_verification(api_server):
+    remote = Server(api_server)
     progress = []
     confirm = AsyncMock(return_value=True)
     confirm_docker = AsyncMock()
@@ -132,17 +142,20 @@ async def test_single_session_reports_real_steps_up_to_verification():
     assert remote.actions == [
         "connect", "diagnostics", "docker", "configure", "check_env", "sftp", "publish",
         "check_env", "check_release", "config", "up", "ps", "check_env", "check_release", "admin_check",
+        "tunnel", "close_tunnel",
     ]
     assert [state.step for state in progress] == [
         DeploymentStep.CONNECT, DeploymentStep.DIAGNOSTICS, DeploymentStep.DIAGNOSTICS,
         DeploymentStep.PREPARE_DOCKER, DeploymentStep.CONFIGURE, DeploymentStep.UPLOAD,
-        DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY,
+        DeploymentStep.START_SERVICES, DeploymentStep.BOOTSTRAP, DeploymentStep.VERIFY, DeploymentStep.VERIFY,
     ]
     confirm.assert_awaited_once_with(progress[2])
     assert progress[2].status == DeploymentStatus.AWAITING_CONFIRMATION
     assert progress[2].diagnostics.warnings == (DiagnosticIssue.LOW_MEMORY,)
     confirm_docker.assert_not_awaited()
-    assert result is progress[-1] and result.status == DeploymentStatus.RUNNING
+    assert result is progress[-1] and result.status == DeploymentStatus.SUCCEEDED
+    assert progress[-2].status == DeploymentStatus.RUNNING
+    assert api_server.paths == ["/health", "/ready"]
     assert result.services and result.release.sha256 == remote.digest
     assert result.admin == AdminBootstrapStatus.EXISTING
     assert all(state.id == result.id and "sensitive" not in state.model_dump_json() for state in progress)
@@ -160,8 +173,8 @@ async def test_only_explicit_confirmation_can_start_installation(answer):
 
 
 @pytest.mark.parametrize("answer", [False, True])
-async def test_separate_docker_consent(answer):
-    remote = Server()
+async def test_separate_docker_consent(answer, api_server):
+    remote = Server(api_server)
     remote.needs_sudo = True
     approve = AsyncMock(return_value=answer)
     result = await SSHDeploymentEngine(remote).deploy(
@@ -179,7 +192,7 @@ async def test_separate_docker_consent(answer):
     ("docker", DeploymentStep.PREPARE_DOCKER), ("configure", DeploymentStep.CONFIGURE),
     ("sftp", DeploymentStep.UPLOAD), ("publish", DeploymentStep.UPLOAD),
     ("up", DeploymentStep.START_SERVICES), ("ps", DeploymentStep.START_SERVICES),
-    ("admin_check", DeploymentStep.BOOTSTRAP),
+    ("admin_check", DeploymentStep.BOOTSTRAP), ("tunnel", DeploymentStep.VERIFY),
 ])
 async def test_first_transport_error_preserves_step_and_closes_connection(action, step):
     remote = Server()
@@ -212,8 +225,8 @@ async def test_task_cancellation_closes_session_and_propagates():
     assert remote.actions == ["connect", "diagnostics"]
 
 
-async def test_first_admin_can_be_supplied_in_the_same_session():
-    remote = Server()
+async def test_first_admin_can_be_supplied_in_the_same_session(api_server):
+    remote = Server(api_server)
     remote.has_admin = False
     progress = []
     credentials = UserCreate(username="first_admin", password="Example password 119")
@@ -225,13 +238,14 @@ async def test_first_admin_can_be_supplied_in_the_same_session():
     assert state.step == DeploymentStep.VERIFY and state.admin == AdminBootstrapStatus.CREATED
     assert remote.connections == [PLAN.server] and not remote.open
     assert remote.actions.count("admin_create") == 1
-    prompt.assert_awaited_once_with(progress[-2])
+    assert state.status == DeploymentStatus.SUCCEEDED
+    prompt.assert_awaited_once_with(progress[-3])
     assert all(credentials.username not in event.model_dump_json() for event in progress)
 
 
 @pytest.mark.parametrize("already_created", [False, True])
-async def test_resume_only_rechecks_first_admin_without_reinstalling(already_created):
-    remote = Server()
+async def test_resume_checks_first_admin_and_verifies_without_reinstalling(already_created, api_server):
+    remote = Server(api_server)
     remote.has_admin = False
     progress = []
     engine = SSHDeploymentEngine(remote)
@@ -241,7 +255,48 @@ async def test_resume_only_rechecks_first_admin_without_reinstalling(already_cre
     prompt = AsyncMock(return_value=UserCreate(username="first_admin", password="Example password 119"))
     result = await engine.resume_bootstrap(waiting, request_admin=prompt, on_progress=progress.append)
     assert result.step == DeploymentStep.VERIFY and result.id == waiting.id
+    assert progress[-1] is result and result.status == DeploymentStatus.SUCCEEDED
+    assert api_server.paths == ["/health", "/ready"]
     assert result.admin == (AdminBootstrapStatus.EXISTING if already_created else AdminBootstrapStatus.CREATED)
     assert remote.actions.count("up") == remote.actions.count("sftp") == 1
     assert remote.actions.count("admin_check") == 2 and prompt.await_count == int(not already_created)
     assert remote.connections == [PLAN.server, PLAN.server] and not remote.open
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_failed_readiness_never_reports_success(api_server, resume):
+    api_server.responses["/ready"] = (503, b"sensitive-output")
+    remote = Server(api_server)
+    remote.has_admin = not resume
+    progress = []
+    engine = SSHDeploymentEngine(remote)
+    state = await engine.deploy(PLAN, confirm=AsyncMock(return_value=True), on_progress=progress.append)
+    if resume:
+        assert state.status == DeploymentStatus.AWAITING_ADMIN and not api_server.paths
+        remote.has_admin = True
+        state = await engine.resume_bootstrap(state, request_admin=AsyncMock(), on_progress=progress.append)
+    assert state.step == DeploymentStep.VERIFY and state.failure == FailureCode.NOT_READY
+    assert state is progress[-1] and not remote.open
+    assert all(item.status != DeploymentStatus.SUCCEEDED and "sensitive" not in item.model_dump_json() for item in progress)
+    assert remote.actions[-1] == "close_tunnel"
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_cancellation_during_verification_is_reported(api_server, resume):
+    api_server.paused = True
+    remote = Server(api_server)
+    remote.has_admin = not resume
+    progress = []
+    engine = SSHDeploymentEngine(remote)
+    operation = engine.deploy(PLAN, confirm=AsyncMock(return_value=True), on_progress=progress.append)
+    if resume:
+        waiting = await operation
+        remote.has_admin = True
+        operation = engine.resume_bootstrap(waiting, request_admin=AsyncMock(), on_progress=progress.append)
+    task = asyncio.create_task(operation)
+    await asyncio.wait_for(api_server.started.wait(), timeout=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert progress[-1].status == DeploymentStatus.CANCELLED and progress[-1].step == DeploymentStep.VERIFY
+    assert remote.actions[-1] == "close_tunnel" and not remote.open

@@ -19,6 +19,7 @@ async def server(tmp_path):
     root.mkdir()
     connections = set()
     commands = []
+    forwarding = SimpleNamespace(allowed=None, requests=[])
     opened = []
     permissions = []
     started = asyncio.Event()
@@ -32,6 +33,10 @@ async def server(tmp_path):
         def connection_lost(self, exc):
             connections.discard(self.connection)
             closed.set()
+
+        def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
+            forwarding.requests.append((dest_host, dest_port, orig_host))
+            return (dest_host, dest_port) == forwarding.allowed
 
         def public_key_auth_supported(self):
             return True
@@ -83,8 +88,42 @@ async def server(tmp_path):
         try:
             yield SimpleNamespace(
                 connector=connector, target=target, host_key=host_key.convert_to_public(), root=root,
+                forwarding=forwarding, connections=connections,
                 commands=commands, opened=opened, started=started, closed=closed, permissions=permissions,
             )
         finally:
             for connection in tuple(connections):
                 connection.abort()
+
+
+@pytest.fixture
+async def api_server():
+    api = SimpleNamespace(
+        paths=[], headers=[], responses={"/health": (200, b'{"status":"ok"}'), "/ready": (200, b'{"status":"ready"}')},
+        started=asyncio.Event(), paused=False,
+    )
+
+    async def respond(reader, writer):
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            path = headers.split(b" ")[1].decode()
+            api.paths.append(path)
+            api.headers.append(headers)
+            api.started.set()
+            if api.paused:
+                await reader.read()
+                return
+            status, body = api.responses.get(path, (404, b""))
+            writer.write(
+                f"HTTP/1.1 {status} Status\r\nContent-Length: {len(body)}\r\n".encode()
+                + b"Connection: close\r\nContent-Type: application/json\r\nLocation: /redirect\r\n\r\n" + body
+            )
+            await writer.drain()
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+
+    async with await asyncio.start_server(respond, "127.0.0.1", 0) as listener:
+        api.port = listener.sockets[0].getsockname()[1]
+        yield api

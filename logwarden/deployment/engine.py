@@ -13,6 +13,7 @@ from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.schemas import DeploymentPlan
 from logwarden.deployment.server_checks import ServerChecks
 from logwarden.deployment.state import DeploymentState, DeploymentStatus, DeploymentStep, FailureCode
+from logwarden.deployment.tunnel import verify_deployment
 from logwarden.deployment.upload import ReleaseUpload
 
 
@@ -55,6 +56,8 @@ class SSHDeploymentEngine:
                     advance(await stage.run(state))
                 if state.status == DeploymentStatus.RUNNING:
                     advance(await AdminBootstrap(session).run(state, request_admin=request_admin))
+                if state.status == DeploymentStatus.RUNNING:
+                    advance(await verify_deployment(session, state))
         except BundleError:
             advance(state.fail(FailureCode.BUNDLE_INVALID))
         except SSHError as error:
@@ -76,6 +79,10 @@ class SSHDeploymentEngine:
         try:
             async with self.connector.connect(active.plan.server) as session:
                 result = await AdminBootstrap(session).run(active, request_admin=request_admin)
+                if result.status == DeploymentStatus.RUNNING:
+                    active = result
+                    on_progress(active)
+                    result = await verify_deployment(session, active)
         except SSHError as error:
             result = active.fail(error.code)
         except asyncio.CancelledError:

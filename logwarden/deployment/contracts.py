@@ -24,6 +24,8 @@ class CommandResult:
 
 
 class RemoteSession(Protocol):
+    def forward_api(self, api_port: int) -> AbstractAsyncContextManager[int]: ...
+
     async def execute(
         self, argv: tuple[str, ...], *, timeout: float, stdin: SecretStr | None = None,
     ) -> CommandResult: ...

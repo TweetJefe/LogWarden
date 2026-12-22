@@ -49,6 +49,7 @@ class DesktopApi:
             raise ApiError("Введите адрес API в формате http://localhost:8000 или https://server/logwarden.")
         self.address = str(url).rstrip("/").removesuffix(API_PREFIX)
         self.transport = transport
+        self._trust_env = url.host != "127.0.0.1"
 
         self._lock = Lock()
         self._tokens: TokenResponse | None = None
@@ -57,7 +58,9 @@ class DesktopApi:
     def _send(self, method, path, *, public_root=False, **kwargs):
         base_url = self.address if public_root else self.address + API_PREFIX
         try:
-            with httpx.Client(base_url=base_url + "/", timeout=10, transport=self.transport) as client:
+            with httpx.Client(
+                base_url=base_url + "/", timeout=10, transport=self.transport, trust_env=self._trust_env,
+            ) as client:
                 return client.request(method, path, **kwargs)
         except httpx.RequestError as exc:
             raise ApiError("Сервер недоступен. Проверьте адрес, соединение и работу API.") from exc
