@@ -11,11 +11,7 @@ export function Button({ variant = 'solid', className = '', ...props }: ButtonPr
 }
 
 export function Mark() {
-  return (
-    <svg aria-hidden="true" width="46" height="30" viewBox="12 32 104 64" fill="currentColor">
-      <path d="M12 32h19l10 40 14-40h17l10 40 14-40h20L91 96H72L62 60 49 96H29Z" />
-    </svg>
-  )
+  return <img alt="" src="/mark.png" width="46" height="46" />
 }
 
 type DialogProps = { locked?: boolean; title: string; children: ReactNode; onClose: () => void }

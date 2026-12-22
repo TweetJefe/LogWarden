@@ -7,14 +7,19 @@ import { Feedback, Loading, Stamp, useDesk, useLoad } from '../operations/shared
 import { Refresh } from '../operations/Lists'
 import { Add, changes, Check, Edit, Field, Form, Listing, numeric, Remove, text, type Close } from './common'
 import type { Rule, Service } from './types'
+import { availableProfiles, selectedSource, sourceFields } from './automaticModel'
 
 function ServiceForm({ item, close }: { item?: Service; close: Close }) {
   const { t } = useTranslation()
+  const profiles = useLoad(() => call('modelProfiles'))
+  const [selection, setSelection] = useState(() => selectedSource(item))
+  const options = availableProfiles(profiles.value ?? [])
+  const missing = selection && selection !== 'legacy' && !options.some(profile => profile.id === selection)
   async function submit(form: FormData) {
     const data = changes(item, {
       name: text(form, 'name'), environment: text(form, 'environment'), log_path: text(form, 'path'),
       description: text(form, 'description'), is_monitoring_enabled: form.has('enabled'),
-      auto_investigation: form.has('automatic'), auto_openrouter_model: text(form, 'model') || null,
+      auto_investigation: form.has('automatic'), ...sourceFields(selection, item),
     })
     if (Object.keys(data).length) await call('saveService', { id: item?.id, data })
   }
@@ -29,8 +34,24 @@ function ServiceForm({ item, close }: { item?: Service; close: Close }) {
     <label className="field">{t('description')}<textarea name="description" rows={2} maxLength={2000} defaultValue={item?.description}/></label>
     <Check label={t('enableMonitor')} name="enabled" checked={item?.is_monitoring_enabled}/>
     <Check label={t('autoRun')} name="automatic" checked={item?.auto_investigation}/>
-    <Field label={t('autoModel')} name="model" defaultValue={item?.auto_openrouter_model ?? ''} required={false} maxLength={200}/>
-    <p>{t('autoHint')}</p>
+    <label className="field">{t('autoModel')}
+      <select name="autoProfile" value={selection} onChange={event => setSelection(event.target.value)}>
+        <option value="">{t('autoLocal')}</option>
+        {item?.auto_openrouter_model && <option value="legacy">
+          {t('autoLegacy', { model: item.auto_openrouter_model })}
+        </option>}
+        {missing && <option value={selection} disabled>
+          {t(profiles.busy ? 'reading' : 'autoUnavailable')}
+        </option>}
+        {options.map(profile => <option key={profile.id} value={profile.id}>
+          {profile.name} · {profile.provider_type} / {profile.model_name}
+          {profile.max_output_tokens && ' · ' + t('autoTokens', { count: profile.max_output_tokens })}
+        </option>)}
+      </select>
+    </label>
+    <Feedback error={profiles.error} retry={profiles.reload}/>
+    {profiles.value && !options.length && <p>{t('noProfiles')}</p>}
+    {selection && <p>{t(selection === 'legacy' ? 'autoLegacyHint' : 'autoHint')}</p>}
   </Form>
 }
 

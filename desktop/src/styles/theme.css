@@ -69,6 +69,8 @@ svg { flex-shrink: 0; }
 .topbar, footer { justify-content: space-between; }
 .topbar { height: clamp(78px, 11vh, 108px); }
 .signature { gap: 18px; }
+.signature img { height: auto; mix-blend-mode: screen; }
+:root[data-theme="light"] .signature img { filter: invert(1); mix-blend-mode: multiply; }
 .signature .micro { color: var(--muted); border-left: 1px solid var(--outline); padding: 3px 0 3px 17px; }
 .toolbar { gap: 15px; margin-right: -8px; }
 .separator { height: 16px; width: 1px; background: var(--outline); }
@@ -162,7 +164,7 @@ dialog::backdrop { background: #0008; backdrop-filter: blur(9px); }
   .shell { --gutter: 22px; }
   .toolbar { gap: 6px; }
   .signature { gap: 9px; }
-  .signature svg { width: 36px; }
+  .signature img { width: 36px; }
   .signature .micro { padding-left: 9px; font-size: 9px; }
   .barcode { width: 65px; height: 20px; }
   .edition { gap: 10px; }

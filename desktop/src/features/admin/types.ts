@@ -6,7 +6,7 @@ type PageRequest = { offset: number }
 type Edit<T> = { id?: string; data: Partial<T> }
 export type Service = Key & {
   name: string; environment: string; log_path: string; description: string
-  is_monitoring_enabled: boolean; auto_investigation: boolean; auto_openrouter_model: string | null
+  is_monitoring_enabled: boolean; auto_investigation: boolean; auto_model_profile_id: string | null; auto_openrouter_model: string | null
 }
 type Monitor = { entries_read: number; invalid_lines: number; byte_offset: number; last_checked_at: string | null; last_error: string | null }
 export type Rule = Key & {
@@ -21,7 +21,7 @@ export type Provider = Key & {
   max_input_bytes_per_run: number | null; max_cost_per_run: string | null
 }
 export type Model = Key & {
-  name: string; provider_id: string; model_name: string; temperature: number | null
+  name: string; provider_id: string; provider_type: string; model_name: string; temperature: number | null
   is_enabled: boolean; provider_enabled: boolean; max_output_tokens: number | null
 }
 type Check = { status: string; latency_ms: number | null }
