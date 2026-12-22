@@ -98,6 +98,7 @@ class AsyncSSHConnector:
                     server.host, port=server.port, username=server.username,
                     known_hosts=hosts, client_keys=[key], config=None, agent_path=None,
                     preferred_auth="publickey", password_auth=False, kbdint_auth=False,
+                    keepalive_interval=30, keepalive_count_max=3,
                 )
         try:
             if self.remember_passphrase and self.passphrases is not None and self.passphrase is not None:
@@ -112,6 +113,12 @@ class AsyncSSHSession:
     def __init__(self, connection: asyncssh.SSHClientConnection, upload_timeout: float):
         self._connection = connection
         self._upload_timeout = upload_timeout
+
+    def is_closed(self) -> bool:
+        return self._connection.is_closed()
+
+    async def wait_closed(self) -> None:
+        await self._connection.wait_closed()
 
     @asynccontextmanager
     async def forward_api(self, api_port: int) -> AsyncIterator[int]:

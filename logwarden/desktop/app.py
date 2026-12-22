@@ -15,6 +15,7 @@ from logwarden.desktop.models import Models
 from logwarden.desktop.monitoring import Monitoring
 from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.run_form import show_run_form
+from logwarden.desktop.servers import ServerManager
 from logwarden.desktop.usage_view import show_usage
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.evidence.api import group_api_errors
@@ -161,6 +162,7 @@ class Desktop:
         self.server = ttk.Button(header, text="Вход", command=self.logout, state="disabled")
         self.server.pack(side="right")
         self.deployment_job = None
+        self.servers = ServerManager(self)
         self.notifications = NotificationCenter(self, header)
         self.content = ttk.Frame(root, padding=(24, 16))
         ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=660,
@@ -170,6 +172,7 @@ class Desktop:
         self.connection()
 
     def close(self):
+        self.servers.disconnect()
         self.stop_installation()
         if self.timer is not None:
             self.root.after_cancel(self.timer)
@@ -304,7 +307,15 @@ class Desktop:
 
         self.request(disconnect, self.connection)
 
+    def connected(self, api):
+        self.api = api
+        self.notifications.start()
+        self.show_profile(api.profile)
+        self.incident_offset = 0
+        self.incidents()
+
     def connection(self, message=""):
+        self.servers.disconnect()
         self.notifications.stop()
         self.api = None
         self.server.configure(text="Вход", state="disabled")
@@ -327,12 +338,6 @@ class Desktop:
                 return
             try:
                 candidate = DesktopApi(self.address.get())
-            except AccessDenied as exc:
-                if work == self.api.refresh_profile:
-                    self.connection(str(exc))
-                else:
-                    self.refresh_view(self.incidents)
-                return
             except ApiError as exc:
                 self.notice.set(str(exc))
                 return
@@ -340,16 +345,10 @@ class Desktop:
 
             def authenticate():
                 candidate.check()
-                return candidate.login(name, secret)
+                candidate.login(name, secret)
+                return candidate
 
-            def connected(profile):
-                self.api = candidate
-                self.notifications.start()
-                self.show_profile(profile)
-                self.incident_offset = 0
-                self.incidents()
-
-            self.request(authenticate, connected)
+            self.request(authenticate, self.connected)
 
         field.bind("<Return>", lambda _: username.focus_set())
         username.bind("<Return>", lambda _: password.focus_set())
@@ -363,6 +362,7 @@ class Desktop:
         actions = ttk.Frame(self.content)
         actions.pack(anchor="w", pady=(12, 0))
         self.button("Войти", connect, actions, primary=True)
+        self.button("Мои серверы", lambda: None if self.busy else self.servers.show(), actions)
         self.button("Установить на сервер", install, actions)
 
     def show_profile(self, profile):

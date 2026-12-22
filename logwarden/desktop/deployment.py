@@ -70,7 +70,7 @@ def show_installation(app):
             return
         connector = AsyncSSHConnector(private_key=path, passphrase=SecretStr(phrase.get()) if phrase.get() else None)
         phrase.delete(0, "end")
-        InstallationProgress(app, plan, SSHDeploymentEngine(connector))
+        InstallationProgress(app, plan, SSHDeploymentEngine(connector), private_key=path.absolute())
 
     app.button("Проверить сервер", start, primary=True)
     app.notice.set("Ключ сервера должен быть в ~/.ssh/known_hosts. Установка начнётся только после подтверждения.")
@@ -78,8 +78,9 @@ def show_installation(app):
 
 
 class InstallationProgress:
-    def __init__(self, app, plan, engine):
+    def __init__(self, app, plan, engine, *, private_key=None):
         self.app = app
+        self.private_key = private_key
         app.screen("Установка LogWarden")
         self.job = DeploymentJob()
         app.deployment_job = self.job
@@ -247,5 +248,11 @@ class InstallationProgress:
             }:
                 self.render(self.state.cancel())
         self.app.button("Ко входу", self.app.connection, self.actions)
-        if self.state.status != DeploymentStatus.SUCCEEDED:
+        if self.state.status == DeploymentStatus.SUCCEEDED and self.private_key is not None:
+            self.app.button(
+                "Сохранить сервер",
+                lambda: self.app.servers.edit(plan=self.state.plan, private_key=self.private_key),
+                self.actions, primary=True,
+            )
+        elif self.state.status != DeploymentStatus.SUCCEEDED:
             self.app.button("Настройки установки", lambda: show_installation(self.app), self.actions)

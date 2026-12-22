@@ -24,6 +24,10 @@ class CommandResult:
 
 
 class RemoteSession(Protocol):
+    def is_closed(self) -> bool: ...
+
+    async def wait_closed(self) -> None: ...
+
     def forward_api(self, api_port: int) -> AbstractAsyncContextManager[int]: ...
 
     async def execute(

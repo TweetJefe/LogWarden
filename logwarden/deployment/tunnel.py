@@ -35,7 +35,7 @@ async def _check_status(client: httpx.AsyncClient, path: str, expected: str) -> 
 
 
 @asynccontextmanager
-async def _verified_tunnel(session: RemoteSession, api_port: int) -> AsyncIterator[str]:
+async def verified_tunnel(session: RemoteSession, api_port: int) -> AsyncIterator[str]:
     async with session.forward_api(api_port) as port:
         address = f"http://127.0.0.1:{port}"
         try:
@@ -53,12 +53,12 @@ async def _verified_tunnel(session: RemoteSession, api_port: int) -> AsyncIterat
 @asynccontextmanager
 async def open_api_tunnel(connector: RemoteConnector, plan: DeploymentPlan) -> AsyncIterator[str]:
     async with connector.connect(plan.server) as session:
-        async with _verified_tunnel(session, plan.api_port) as address:
+        async with verified_tunnel(session, plan.api_port) as address:
             yield address
 
 
 async def verify_deployment(session: RemoteSession, state: DeploymentState) -> DeploymentState:
     if state.status != DeploymentStatus.RUNNING or state.step != DeploymentStep.VERIFY:
         raise InvalidDeploymentTransition("API verification requires the active verification step")
-    async with _verified_tunnel(session, state.plan.api_port):
+    async with verified_tunnel(session, state.plan.api_port):
         return state.complete_step(DeploymentStep.VERIFY)

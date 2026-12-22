@@ -1,0 +1,196 @@
+import sqlite3
+import time
+from concurrent.futures import Future
+from contextlib import closing
+from threading import Event
+from tkinter import ttk
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from pydantic import ValidationError
+
+from logwarden.deployment.exceptions import SSHError
+from logwarden.deployment.schemas import ServerTarget
+from logwarden.deployment.state import FailureCode
+from logwarden.desktop.app import Desktop
+from logwarden.desktop.server_profiles import ProfileError, ServerProfile, ServerProfiles
+from logwarden.users.enums import UserRole
+
+
+@pytest.fixture
+def profile(tmp_path):
+    key = tmp_path / "key"
+    key.write_text("test key contents")
+    return ServerProfile(
+        name="Payments", server=ServerTarget(host="Node.Test", username="admin", port=2222),
+        private_key=key, api_port=9000, install_dir="/srv/logwarden",
+    )
+
+
+@pytest.fixture
+def store(tmp_path):
+    return ServerProfiles(tmp_path / "local" / "servers.sqlite3")
+
+
+def test_profiles_survive_reopen_and_never_copy_key_contents(store, profile):
+    store.save(profile)
+    reopened = ServerProfiles(store.path)
+    stored, = reopened.entries()
+    assert stored == profile and stored.server.host == "node.test"
+    assert b"test key contents" not in store.path.read_bytes()
+    with pytest.raises(ProfileError):
+        reopened.save(ServerProfile(name=" PAYMENTS ", server=profile.server, private_key=profile.private_key))
+    edited = stored.model_copy(update={"name": "Billing", "api_port": 9001})
+    reopened.save(edited, previous=stored)
+    assert store.entries() == [edited]
+    with pytest.raises(ProfileError):
+        store.save(profile, previous=stored)
+    with pytest.raises(ProfileError):
+        store.remove(stored)
+    store.remove(edited)
+    assert not store.entries() and profile.private_key.read_text() == "test key contents"
+
+
+@pytest.mark.parametrize("changes", [
+    {"name": "  "}, {"private_key": "id_relative"}, {"api_port": 2222}, {"api_port": 0},
+    {"install_dir": "/opt/../etc"}, {"password": "secret"}, {"passphrase": "secret"}, {"access_token": "private"},
+])
+def test_invalid_or_secret_profile_data_is_rejected(profile, changes):
+    with pytest.raises(ValidationError):
+        ServerProfile.model_validate({**profile.model_dump(), **changes})
+
+
+def test_corrupt_profile_does_not_expose_raw_data_or_get_overwritten(store, profile):
+    store.save(profile)
+    with closing(sqlite3.connect(store.path, autocommit=True)) as db:
+        db.execute("UPDATE servers SET profile = 'private contents'")
+    with pytest.raises(ProfileError) as error:
+        store.entries()
+    assert "private" not in str(error.value)
+    assert b"private contents" in store.path.read_bytes()
+
+
+def widgets(parent, kind):
+    for child in parent.winfo_children():
+        if isinstance(child, kind):
+            yield child
+        yield from widgets(child, kind)
+
+
+def click(app, caption):
+    next(button for button in widgets(app.content, ttk.Button) if button.cget("text") == caption).invoke()
+
+
+def wait_for(app, condition):
+    deadline = time.monotonic() + 6
+    while not condition() and time.monotonic() < deadline:
+        app.root.update()
+        time.sleep(0.01)
+    assert condition()
+
+
+@pytest.fixture
+def desktop(desktop_root, store):
+    app = Desktop(desktop_root)
+    app.servers.store = store
+    yield app
+    app.close()
+
+
+def test_server_management_view(desktop, profile, store):
+    click(desktop, "Мои серверы")
+    click(desktop, "Добавить сервер")
+    click(desktop, "Сохранить")
+    assert not store.entries() and desktop.notice.get()
+    values = ["Payments", "node.test", "admin", "2222", str(profile.private_key), "/srv/logwarden", "9000"]
+    for entry, value in zip(widgets(desktop.content, ttk.Entry), values, strict=True):
+        entry.delete(0, "end")
+        entry.insert(0, value)
+    click(desktop, "Сохранить")
+    saved, = store.entries()
+    assert saved == profile.model_copy(update={"id": saved.id})
+    click(desktop, "Изменить")
+    name = next(widgets(desktop.content, ttk.Entry))
+    name.insert("end", " prod")
+    click(desktop, "Сохранить")
+    assert store.entries()[0].name == "Payments prod"
+    click(desktop, "Удалить")
+    assert store.entries()
+    click(desktop, "Удалить профиль")
+    assert not store.entries() and profile.private_key.exists()
+
+
+class Connection:
+    def __init__(self, profile, *, drop=False):
+        self.profile = profile
+        self.ready = Future()
+        self.closed = Event()
+        self.lost = Event()
+        self.drop = drop
+        self.api = Mock()
+        self.api.profile = SimpleNamespace(username="alex", role=UserRole.VIEWER)
+        self.api.unread_count.return_value = 0
+        self.api.incidents.return_value = []
+        self.api.allows.return_value = False
+
+    def close(self):
+        self.closed.set()
+        self.lost.set()
+
+    def run(self):
+        self.ready.set_result(self.api)
+        if not self.lost.wait(10):
+            raise TimeoutError
+        if self.drop:
+            raise SSHError(FailureCode.CONNECTION)
+
+
+@pytest.mark.parametrize("drop", [True, False])
+def test_saved_connection_is_kept_until_logout_or_disconnect(desktop, store, profile, monkeypatch, drop):
+    store.save(profile)
+    session = Connection(profile, drop=drop)
+    build = Mock(return_value=session)
+    monkeypatch.setattr("logwarden.desktop.servers.ServerConnection", build)
+    direct = desktop.address.get()
+    click(desktop, "Мои серверы")
+    click(desktop, "Подключиться")
+    phrase, username, password = widgets(desktop.content, ttk.Entry)
+    assert phrase.cget("show") and password.cget("show")
+    phrase.insert(0, "private phrase")
+    username.insert(0, "alex")
+    password.insert(0, "private password")
+    click(desktop, "Войти")
+    wait_for(desktop, lambda: desktop.api is session.api and not desktop.busy)
+    saved, connector, login = build.call_args.args
+    assert saved == profile and connector.private_key == profile.private_key
+    assert connector.passphrase.get_secret_value() == "private phrase"
+    assert login.password.get_secret_value() == "private password"
+    stored = store.path.read_bytes()
+    assert b"private phrase" not in stored and b"private password" not in stored
+    assert profile.name in desktop.root.title() and not session.closed.is_set()
+    if drop:
+        session.lost.set()
+    else:
+        desktop.server.invoke()
+    wait_for(desktop, lambda: desktop.api is None and session.closed.is_set())
+    assert desktop.address.get() == direct and desktop.root.title() == "LogWarden"
+    if drop:
+        assert "прервано" in desktop.notice.get()
+        session.api.logout.assert_not_called()
+    else:
+        session.api.logout.assert_called_once_with()
+
+
+def test_profile_check_does_not_use_account_credentials(desktop, store, profile, monkeypatch):
+    store.save(profile)
+    session = Connection(profile)
+    session.run = Mock(return_value=None)
+    build = Mock(return_value=session)
+    monkeypatch.setattr("logwarden.desktop.servers.ServerConnection", build)
+    desktop.servers.login(profile)
+    click(desktop, "Проверить подключение")
+    wait_for(desktop, lambda: not desktop.busy)
+    assert build.call_args.args[-1] is None
+    assert session.closed.is_set() and desktop.api is None
+    assert "Проверка пройдена" in desktop.notice.get()

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from ipaddress import ip_address
 from threading import Lock
 from uuid import UUID
@@ -40,7 +41,11 @@ class AccessDenied(ApiError):
 
 
 class DesktopApi:
-    def __init__(self, address: str, *, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self, address: str, *, transport: httpx.BaseTransport | None = None,
+        connected: Callable[[], bool] | None = None,
+    ):
+        self._connected = connected
         try:
             url = httpx.URL(address.strip())
         except httpx.InvalidURL as exc:
@@ -61,6 +66,8 @@ class DesktopApi:
             with httpx.Client(
                 base_url=base_url + "/", timeout=10, transport=self.transport, trust_env=self._trust_env,
             ) as client:
+                if self._connected is not None and not self._connected():
+                    raise SessionExpired("SSH-соединение закрыто. Подключитесь к серверу заново.")
                 return client.request(method, path, **kwargs)
         except httpx.RequestError as exc:
             raise ApiError("Сервер недоступен. Проверьте адрес, соединение и работу API.") from exc

@@ -138,7 +138,7 @@ def desktop(desktop_root):
 
 def test_connection_form_validates_before_connecting(desktop, monkeypatch, tmp_path):
     captured = []
-    monkeypatch.setattr("logwarden.desktop.deployment.InstallationProgress", lambda *args: captured.append(args))
+    monkeypatch.setattr("logwarden.desktop.deployment.InstallationProgress", lambda *args, private_key: captured.append((*args, private_key)))
     buttons(desktop)["Установить на сервер"].invoke()
     submit = buttons(desktop)["Проверить сервер"]
     submit.invoke()
@@ -153,7 +153,8 @@ def test_connection_form_validates_before_connecting(desktop, monkeypatch, tmp_p
     assert phrase.cget("show")
     phrase.insert(0, "private-value")
     submit.invoke()
-    _, plan, engine = captured[0]
+    _, plan, engine, key_path = captured[0]
+    assert key_path == path
     assert plan.server == PLAN.server and plan.api_port == 8000 and plan.install_dir == "/opt/logwarden"
     assert engine.connector.private_key == path and phrase.get() == ""
     assert "private-value" not in repr(engine.connector) + plan.model_dump_json()
@@ -171,9 +172,10 @@ def test_close_while_waiting_for_confirmation_releases_worker(desktop_root):
     assert engine.stopped.is_set() and not engine.approved
 
 
-def test_progress_confirmation_docker_and_admin_input(desktop):
+def test_progress_confirmation_docker_and_admin_input(desktop, tmp_path):
     engine = Engine()
-    view = InstallationProgress(desktop, PLAN, engine)
+    key = tmp_path / "identity"
+    view = InstallationProgress(desktop, PLAN, engine, private_key=key)
     wait_for(desktop, lambda: "Установить" in buttons(desktop))
     assert not engine.approved and view.bar["value"] == 1
     buttons(desktop)["Установить"].invoke()
@@ -197,8 +199,9 @@ def test_progress_confirmation_docker_and_admin_input(desktop):
     assert view.bar["value"] == len(STEPS)
     assert all(row.cget("text") == "Готово" for row in view.rows)
     assert "private" not in next(widgets(view.panel, tk.Text)).get("1.0", "end")
-    buttons(desktop)["Ко входу"].invoke()
-    assert "Войти" in buttons(desktop)
+    buttons(desktop)["Сохранить сервер"].invoke()
+    fields = [entry.get() for entry in widgets(desktop.content, ttk.Entry)]
+    assert fields == [PLAN.server.host, PLAN.server.host, PLAN.server.username, "22", str(key), PLAN.install_dir, "8000"]
 
 
 @pytest.mark.parametrize("navigate", [True, False])
