@@ -1,0 +1,1 @@
+"""LogWarden desktop client."""

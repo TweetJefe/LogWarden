@@ -10,3 +10,9 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+/data/logs/
+/celerybeat-schedule*
+/data/log-sources/
+/data/git-sources/
+
+/docs/**/*.md

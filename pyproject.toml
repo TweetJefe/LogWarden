@@ -1,0 +1,42 @@
+[project]
+name = "logwarden"
+version = "0.1.0"
+description = "AI-powered incident investigation platform"
+requires-python = ">=3.12"
+
+dependencies = [
+    "fastapi>=0.115,<1",
+    "httpx>=0.27,<1",
+    "uvicorn>=0.30,<1",
+    "sqlalchemy[asyncio]>=2.0,<3",
+    "psycopg[binary]>=3.2,<4",
+    "alembic>=1.14,<2",
+    "pydantic>=2,<3",
+    "pydantic-settings>=2,<3",
+    "starlette>=0.40,<2",
+    "typing-extensions>=4.12,<5",
+    "pwdlib[argon2]>=0.3,<1",
+    "typer>=0.29.3,<1",
+    "pyjwt>=2.10,<3",
+    "cryptography>=46,<51",
+]
+
+[dependency-groups]
+worker = [
+    "celery[redis]>=5.4,<6",
+    "langgraph>=1.3,<2",
+    "pydantic-ai-slim[openrouter]>=1.107,<2",
+    "httpx>=0.27,<1",
+]
+
+desktop = [
+    "httpx>=0.27,<1",
+]
+
+dev = [
+    "pytest>=9,<10",
+    "httpx>=0.27,<1",
+]
+
+[tool.uv]
+default-groups = ["dev", "worker", "desktop"]

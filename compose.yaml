@@ -1,4 +1,51 @@
+x-api-build: &api-build
+  context: .
+  target: api
+
+x-database: &database
+  DATABASE_URL: postgresql+psycopg://logwarden:logwarden@postgres:5432/logwarden
+
+x-log-environment: &log-environment
+  <<: *database
+  LOG_SOURCE_ROOT: /logs
+  LLM_LOCAL_ONLY: ${LLM_LOCAL_ONLY:-false}
+  LLM_TRUST_DOCKER_HOST: ${LLM_TRUST_DOCKER_HOST:-false}
+  LOG_SOURCES:
+
+x-log-volume: &log-volume
+  type: bind
+  source: ${LOG_SOURCE_ROOT:-./data/log-sources}
+  target: /logs
+  read_only: true
+
+x-celery: &celery
+  build:
+    context: .
+    target: worker
+  restart: unless-stopped
+  depends_on:
+    migrations:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+x-celery-health: &celery-health
+  interval: 30s
+  timeout: 10s
+  start_period: 15s
+  retries: 3
+
 services:
+  redis:
+    image: redis:8-alpine
+    ports:
+      - "127.0.0.1:${LOGWARDEN_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   postgres:
     image: postgres:18
     environment:
@@ -6,7 +53,7 @@ services:
       POSTGRES_USER: logwarden
       POSTGRES_PASSWORD: logwarden
     ports:
-      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:${LOGWARDEN_POSTGRES_PORT:-15432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -14,6 +61,98 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrations:
+    build: *api-build
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: *api-build
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    environment:
+      <<: *log-environment
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      LOGIN_ACCOUNT_LIMIT: ${LOGIN_ACCOUNT_LIMIT:-5}
+      LOGIN_IP_LIMIT: ${LOGIN_IP_LIMIT:-30}
+      LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-60}
+      OPENAI_COMPATIBLE_BASE_URL:
+      OPENAI_COMPATIBLE_API_KEY:
+      OPENROUTER_API_KEY:
+      PROVIDER_ENCRYPTION_KEY:
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      JWT_REFRESH_TOKEN_EXPIRE_DAYS: ${JWT_REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+    volumes:
+      - *log-volume
+    ports:
+      - "127.0.0.1:${LOGWARDEN_API_PORT:-8000}:8000"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  worker:
+    <<: *celery
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      <<: *log-environment
+      REDIS_URL: redis://redis:6379/0
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      OPENAI_COMPATIBLE_BASE_URL:
+      OPENAI_COMPATIBLE_API_KEY:
+      OPENAI_COMPATIBLE_OUTPUT_MODE: ${OPENAI_COMPATIBLE_OUTPUT_MODE:-native}
+      PROVIDER_ENCRYPTION_KEY:
+      OPENROUTER_API_KEY:
+      OPENROUTER_LOCAL_FALLBACK: ${OPENROUTER_LOCAL_FALLBACK:-true}
+      OPENROUTER_MAX_CONCURRENT_INVESTIGATIONS: ${OPENROUTER_MAX_CONCURRENT_INVESTIGATIONS:-3}
+      OPENROUTER_MAX_AUTO_INVESTIGATIONS_PER_HOUR: ${OPENROUTER_MAX_AUTO_INVESTIGATIONS_PER_HOUR:-10}
+      OPENROUTER_MAX_COST_PER_RUN:
+      OPENROUTER_BUDGET_WARNING_PERCENT: ${OPENROUTER_BUDGET_WARNING_PERCENT:-80}
+      OPENROUTER_MAX_COST_PER_DAY:
+      OPENROUTER_MAX_COST_PER_MONTH:
+      OPENROUTER_MAX_PROMPT_PRICE_PER_MILLION:
+      OPENROUTER_MAX_COMPLETION_PRICE_PER_MILLION:
+      OPENROUTER_MAX_ATTEMPTS_PER_RUN: ${OPENROUTER_MAX_ATTEMPTS_PER_RUN:-12}
+      OPENROUTER_MAX_OUTPUT_TOKENS_PER_RUN: ${OPENROUTER_MAX_OUTPUT_TOKENS_PER_RUN:-21600}
+      OPENROUTER_MAX_INPUT_BYTES_PER_RUN: ${OPENROUTER_MAX_INPUT_BYTES_PER_RUN:-262144}
+      OPENROUTER_RUN_TIMEOUT_SECONDS: ${OPENROUTER_RUN_TIMEOUT_SECONDS:-120}
+      GIT_SOURCE_ROOT: /repositories
+      GIT_SOURCES:
+      API_ANALYSIS_ENABLED: ${API_ANALYSIS_ENABLED:-false}
+      GIT_ANALYSIS_ENABLED: ${GIT_ANALYSIS_ENABLED:-false}
+      ROOT_CAUSE_ANALYSIS_ENABLED: ${ROOT_CAUSE_ANALYSIS_ENABLED:-false}
+      GIT_LOOKBACK_HOURS: ${GIT_LOOKBACK_HOURS:-24}
+    volumes:
+      - *log-volume
+      - type: bind
+        source: ${GIT_SOURCE_ROOT:-./data/git-sources}
+        target: /repositories
+        read_only: true
+    healthcheck:
+      <<: *celery-health
+      test: ["CMD-SHELL", "celery -A logwarden.workers.celery_app:app inspect ping -d celery@$$HOSTNAME -t 5"]
+
+  beat:
+    <<: *celery
+    command: ["celery", "-A", "logwarden.workers.celery_app:app", "beat", "--schedule=/tmp/celerybeat-schedule", "--enable-remote-control", "-l", "INFO"]
+    environment:
+      <<: *database
+      REDIS_URL: redis://redis:6379/0
+    healthcheck:
+      <<: *celery-health
+      test: ["CMD-SHELL", "celery -A logwarden.workers.celery_app:app inspect ping -d celerybeat@$$HOSTNAME -t 5"]
 
 volumes:
   postgres_data:
