@@ -32,6 +32,14 @@ class ApiError(Exception):
     pass
 
 
+class InvalidLogin(ApiError):
+    pass
+
+
+class RateLimited(ApiError):
+    pass
+
+
 class SessionExpired(ApiError):
     pass
 
@@ -79,8 +87,8 @@ class DesktopApi:
         if response.status_code == 429:
             wait = response.headers.get("Retry-After", "")
             if wait.isdecimal() and len(wait) <= 5:
-                raise ApiError(f"Too many attempts. Try again in {wait} s.")
-            raise ApiError("Too many attempts. Try again later.")
+                raise RateLimited(f"Too many attempts. Try again in {wait} s.")
+            raise RateLimited("Too many attempts. Try again later.")
         if not response.is_success:
             detail = response.reason_phrase
             try:
@@ -133,6 +141,11 @@ class DesktopApi:
         if self._parse(self._send("GET", "health", public_root=True), dict).get("status") != "ok":
             raise ApiError("The server is not ready.")
 
+    def check_ready(self):
+        self.check()
+        if self._parse(self._send("GET", "ready", public_root=True), dict).get("status") != "ready":
+            raise ApiError("Database is not ready.")
+
     def login(self, username: str, password: str):
         url = httpx.URL(self.address)
         if url.scheme != "https" and url.host != "localhost":
@@ -146,7 +159,7 @@ class DesktopApi:
             self._clear()
             response = self._send("POST", "auth/login", json={"username": username, "password": password})
             if response.status_code == 401:
-                raise ApiError("Invalid username or password.")
+                raise InvalidLogin("Invalid username or password.")
             if response.status_code == 422:
                 raise ApiError("Check the username and password format.")
             self._tokens = self._parse(response, TokenResponse)

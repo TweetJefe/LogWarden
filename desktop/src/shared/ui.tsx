@@ -18,9 +18,9 @@ export function Mark() {
   )
 }
 
-type DialogProps = { title: string; children: ReactNode; onClose: () => void }
+type DialogProps = { locked?: boolean; title: string; children: ReactNode; onClose: () => void }
 
-export function Dialog({ title, children, onClose }: DialogProps) {
+export function Dialog({ title, children, onClose, locked = false }: DialogProps) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
@@ -35,15 +35,15 @@ export function Dialog({ title, children, onClose }: DialogProps) {
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      onCancel={onClose}
+      onCancel={event => { event.preventDefault(); if (!locked) onClose() }}
       onClick={event => {
-        if (event.target === event.currentTarget) onClose()
+        if (!locked && event.target === event.currentTarget) onClose()
       }}
     >
       <div className="dialog-content">
         <div className="flex items-center justify-between gap-4">
           <h2 id={titleId}>{title}</h2>
-          <Button variant="icon" aria-label={t('close')} onClick={onClose}><X size={19} /></Button>
+          <Button variant="icon" disabled={locked} aria-label={t('close')} onClick={onClose}><X size={19} /></Button>
         </div>
         {children}
       </div>

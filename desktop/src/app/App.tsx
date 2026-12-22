@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { Globe, Moon, Sun } from 'lucide-react'
+import { Globe, Moon, SlidersHorizontal, Sun } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, Route, Routes, Link, useLocation } from 'react-router'
 import { version } from '../../package.json'
 import { Button, Dialog, Mark, Segments } from '../shared/ui'
+import { Servers } from '../features/servers/Servers'
 import { Welcome } from '../features/welcome/Welcome'
 import { Workspace } from '../features/demo/Workspace'
 import { languages, readPreferences, resolveTheme, savePreferences, themes } from './preferences'
@@ -19,6 +20,7 @@ export function App() {
   const [panel, setPanel] = useState<'preferences' | 'about' | null>(null)
   const location = useLocation()
   const home = location.pathname === '/'
+  const section = location.pathname === '/servers' ? 'servers' : 'demo'
   const theme = resolveTheme(settings.theme, light)
   const next = theme === 'dark' ? 'light' : 'dark'
   const toggleLabel = t('switchTheme', { theme: t(next) })
@@ -42,8 +44,8 @@ export function App() {
   }, [settings, i18n])
 
   useEffect(() => {
-    document.title = home ? 'LogWarden' : `LogWarden · ${t('demo')}`
-  }, [home, t])
+    document.title = home ? 'LogWarden' : `LogWarden · ${t(section)}`
+  }, [home, section, t])
 
   useEffect(() => {
     setPanel(null)
@@ -55,9 +57,12 @@ export function App() {
       <header className="topbar">
         <Link to="/" className="signature" aria-label="LogWarden">
           <Mark />
-          <span className="micro">{home ? t('desktop') : t('demo')}</span>
+          <span className="micro">{home ? t('desktop') : t(section)}</span>
         </Link>
         <div className="toolbar">
+          <Button variant="icon" aria-label={t('preferences')} onClick={preferences}>
+            <SlidersHorizontal size={17} />
+          </Button>
           <label className="language">
             <Globe size={17} />
             <span>{settings.language.toUpperCase()}</span>
@@ -81,7 +86,8 @@ export function App() {
       </header>
 
       <Routes>
-        <Route path="/" element={<Welcome onPreferences={preferences} />} />
+        <Route path="/" element={<Welcome />} />
+        <Route path="/servers" element={<Servers />} />
         <Route path="/demo" element={<Workspace onPreferences={preferences} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

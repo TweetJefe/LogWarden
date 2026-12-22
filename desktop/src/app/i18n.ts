@@ -1,15 +1,17 @@
+import { enServers, ruServers } from '../features/servers/translations'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { readPreferences } from './preferences'
 
 const en = {
+  ...enServers,
   desktop: 'Desktop',
   tagline: 'Incident intelligence',
   intro: 'Investigate incidents and trace errors to their source with AI.',
   explore: 'Explore demo',
   preferences: 'Preferences',
   about: 'About LogWarden',
-  aboutText: 'LogWarden is a self-hosted application for investigating incidents with AI. This preview uses sample data. It does not connect to your servers or send logs to a model.',
+  aboutText: 'LogWarden is a self-hosted application for investigating incidents with AI. Connect to your server or explore a demo with sample data. The demo does not send logs to a model.',
   demo: 'Demo workspace',
   appearance: 'Appearance',
   language: 'Language',
@@ -47,13 +49,14 @@ const en = {
 }
 
 const ru: typeof en = {
+  ...ruServers,
   desktop: 'Десктоп',
   tagline: 'Анализ инцидентов',
   intro: 'Расследуйте инциденты и находите причины ошибок с помощью ИИ.',
   explore: 'Открыть демо',
   preferences: 'Настройки',
   about: 'О LogWarden',
-  aboutText: 'LogWarden помогает расследовать инциденты с помощью ИИ в вашей инфраструктуре. Здесь используются тестовые данные. Демо не подключается к серверам и не отправляет логи в модель.',
+  aboutText: 'LogWarden помогает расследовать инциденты с помощью ИИ в вашей инфраструктуре. Подключите сервер или откройте демо с тестовыми данными. Демо не подключается к серверам и не отправляет логи в модель.',
   demo: 'Деморежим',
   appearance: 'Оформление',
   language: 'Язык',

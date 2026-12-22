@@ -1,10 +1,9 @@
-import { ArrowUpRight, SlidersHorizontal } from 'lucide-react'
+import { ArrowUpRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { Button } from '../../shared/ui'
 import './welcome.css'
 
-export function Welcome({ onPreferences }: { onPreferences: () => void }) {
+export function Welcome() {
   const { t } = useTranslation()
   return (
     <main className="welcome">
@@ -15,10 +14,8 @@ export function Welcome({ onPreferences }: { onPreferences: () => void }) {
         <h1 aria-label="LogWarden"><img src="/logwarden.png" alt="LogWarden" /></h1>
         <p>{t('intro')}</p>
         <div className="welcome-actions">
-          <Link className="button solid" to="/demo">{t('explore')} <ArrowUpRight size={19} /></Link>
-          <Button variant="outline" onClick={onPreferences}>
-            <SlidersHorizontal size={17} />{t('preferences')}
-          </Button>
+          <Link className="button solid" to="/servers">{t('myServers')} <ArrowUpRight size={19} /></Link>
+          <Link className="button outline" to="/demo">{t('explore')}</Link>
         </div>
       </div>
       <div className="mascot" aria-hidden="true">
