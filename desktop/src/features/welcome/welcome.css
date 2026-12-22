@@ -1,0 +1,92 @@
+.welcome {
+  display: grid;
+  grid-template-columns: 52% 46%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 30px 0 42px;
+}
+.introduction { padding-left: 1.7vw; }
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  letter-spacing: .16em;
+  color: var(--muted);
+  margin-bottom: clamp(22px, 2.3vw, 38px);
+}
+.stripes {
+  display: inline-block;
+  width: 28px;
+  height: 14px;
+  margin-left: 3px;
+  background: repeating-linear-gradient(90deg, var(--ink) 0 4px, transparent 4px 8px);
+  transform: skewX(-27deg);
+}
+.welcome img {
+  pointer-events: none;
+  user-select: none;
+  position: absolute;
+  max-width: none;
+}
+.welcome h1, .mascot {
+  overflow: hidden;
+  position: relative;
+  mix-blend-mode: screen;
+}
+:root[data-theme="light"] .welcome h1,
+:root[data-theme="light"] .mascot {
+  filter: invert(1);
+  mix-blend-mode: multiply;
+}
+.welcome h1 {
+  width: 97%;
+  aspect-ratio: 932 / 162;
+  margin-left: -.3%;
+}
+.welcome h1 img {
+  width: 179.292%;
+  left: -3.64%;
+  top: -479%;
+}
+.mascot {
+  width: 100%;
+  max-width: min(69vh, calc(100dvh - 222px));
+  justify-self: center;
+  aspect-ratio: 1;
+  clip-path: polygon(0 0,100% 0,100% 100%,14% 100%,14% 90%,0 90%);
+}
+.mascot img {
+  width: 206.3%;
+  left: -106%;
+  top: -5.3%;
+}
+.introduction p {
+  margin: clamp(20px, 2vw, 34px) 0 0;
+  max-width: 21em;
+  color: var(--muted);
+  font-size: clamp(18px, 1.68vw, 30px);
+  letter-spacing: -.03em;
+  line-height: 1.39;
+  text-wrap: balance;
+}
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: clamp(32px, 3.2vw, 55px); }
+.welcome-actions .button { font-size: 15px; padding: 0 24px; min-height: 50px; }
+.welcome-actions .solid { gap: 22px; }
+@media (max-width: 1060px) {
+  .introduction { padding-left: 0; }
+  .welcome-actions .button { padding-inline: 18px; min-height: 46px; font-size: 14px; }
+  .welcome-actions .solid { gap: 12px; }
+}
+@media (max-width: 800px) {
+  .welcome { grid-template-columns: 1fr; gap: 35px; justify-items: center; padding-block: 14px 40px; }
+  .mascot { grid-row: 1; width: min(67vw, 37vh); }
+  .introduction { max-width: 480px; width: 100%; text-align: center; }
+  .welcome h1 { width: 94%; margin: auto; }
+  .eyebrow { justify-content: center; font-size: 10px; }
+  .introduction p { margin-inline: auto; }
+  .welcome-actions { justify-content: center; gap: 10px; }
+  .welcome-actions .button { padding-inline: 16px; }
+}
+@media (max-width: 374px) {
+  .welcome-actions .button { width: 100%; }
+}

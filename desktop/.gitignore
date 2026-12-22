@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.local
+*.log
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
