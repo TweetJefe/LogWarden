@@ -160,6 +160,7 @@ class Desktop:
                  font=(self.family, 15, "bold")).pack(side="left")
         self.server = ttk.Button(header, text="Вход", command=self.logout, state="disabled")
         self.server.pack(side="right")
+        self.deployment_job = None
         self.notifications = NotificationCenter(self, header)
         self.content = ttk.Frame(root, padding=(24, 16))
         ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=660,
@@ -169,6 +170,9 @@ class Desktop:
         self.connection()
 
     def close(self):
+        self.stop_installation()
+        if self.timer is not None:
+            self.root.after_cancel(self.timer)
         self.notifications.stop()
         self.page += 1
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -211,7 +215,13 @@ class Desktop:
         bar.bind("<Configure>", layout)
         bar.configure(height=links[0].winfo_reqheight())
 
+    def stop_installation(self):
+        if self.deployment_job is not None:
+            self.deployment_job.cancel()
+            self.deployment_job = None
+
     def screen(self, title, back=None, *, section="Инциденты"):
+        self.stop_installation()
         self.page += 1
         self.busy = False
         if self.timer is not None:
@@ -344,7 +354,16 @@ class Desktop:
         field.bind("<Return>", lambda _: username.focus_set())
         username.bind("<Return>", lambda _: password.focus_set())
         password.bind("<Return>", connect)
-        self.button("Войти", connect, primary=True)
+
+        def install():
+            from logwarden.desktop.deployment import show_installation
+
+            show_installation(self)
+
+        actions = ttk.Frame(self.content)
+        actions.pack(anchor="w", pady=(12, 0))
+        self.button("Войти", connect, actions, primary=True)
+        self.button("Установить на сервер", install, actions)
 
     def show_profile(self, profile):
         name = profile.username if len(profile.username) <= 28 else profile.username[:27] + "…"
