@@ -268,7 +268,9 @@ def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, call
         name="Automatic Router", provider_type="openrouter", api_key="router-test",
         max_http_attempts_per_run=2, max_output_tokens_per_run=8192,
     ))
-    selected = profile(desktop, connection, "vendor/reasoner", max_output_tokens=4096, temperature=0.25)
+    selected = profile(desktop, connection, "vendor/reasoner", max_output_tokens=4096, temperature=0.25, timeout_seconds=75)
+    saved = next(item for item in desktop.model_profiles() if item.id == selected.id)
+    assert saved.timeout_seconds == 75
     path = stack.workspace / "automatic.jsonl"
     path.touch()
     service = desktop.create_service(ServiceCreate(
@@ -289,7 +291,9 @@ def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, call
     detail = wait_for_run(desktop, run.id)
     assert detail.source == "automatic" and detail.model_profile_id == selected.id
     assert detail.status == "completed" and detail.result.final_report
-    request, = [item["body"] for item in calls() if item["method"] == "POST"]
+    call, = [item for item in calls() if item["method"] == "POST"]
+    assert call["read_timeout"] == 75
+    request = call["body"]
     assert request.get("max_completion_tokens", request.get("max_tokens")) == 4096
     assert request["model"] == selected.model_name and request["temperature"] == 0.25
     assert detail.result.agent_metrics.steps[0].provider_id == connection.id

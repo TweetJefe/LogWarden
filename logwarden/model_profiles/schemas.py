@@ -23,6 +23,7 @@ def model_id(value: str) -> str:
 ProfileName = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(printable)]
 ModelName = Annotated[str, Field(min_length=1, max_length=MAX_MODEL_NAME_LENGTH), AfterValidator(model_id)]
 Temperature = Annotated[float, Field(strict=True, ge=0, le=2, allow_inf_nan=False)]
+AgentTimeout = Annotated[int, Field(strict=True, ge=1, le=3600)]
 TokenLimit = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
 
 
@@ -33,6 +34,7 @@ class ProfileCreate(BaseModel):
     provider_id: UUID
     model_name: ModelName
     temperature: Temperature | None = None
+    timeout_seconds: AgentTimeout | None = None
     max_output_tokens: TokenLimit | None = Field(default=None, description="Upper bound per agent response.")
     is_enabled: StrictBool = True
 
@@ -44,19 +46,20 @@ class ProfileUpdate(BaseModel):
     provider_id: UUID | None = None
     model_name: ModelName | None = None
     temperature: Temperature | None = None
+    timeout_seconds: AgentTimeout | None = None
     max_output_tokens: TokenLimit | None = None
     is_enabled: StrictBool | None = None
 
     @model_validator(mode="after")
     def check_fields(self) -> Self:
-        required = self.model_fields_set - {"temperature", "max_output_tokens"}
+        required = self.model_fields_set - {"temperature", "max_output_tokens", "timeout_seconds"}
         if not self.model_fields_set or any(getattr(self, field) is None for field in required):
             raise ValueError("Provide changes and omit unchanged fields")
         return self
 
 
 class ProfileResponse(ProfileCreate):
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True, extra="ignore")
 
     id: UUID
     provider_type: ProviderType = Field(validation_alias=AliasPath("provider", "provider_type"))
@@ -85,6 +88,7 @@ class ProfileSnapshot(BaseModel):
     output_mode: CompatibleOutputMode | None = Field(validation_alias=AliasPath("provider", "output_mode"))
     model_name: ModelName
     temperature: Temperature | None
+    timeout_seconds: AgentTimeout | None = None
     max_output_tokens: TokenLimit | None
 
     def investigation_settings(self) -> dict:

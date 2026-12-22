@@ -2,7 +2,7 @@ import asyncio
 from dataclasses import replace
 from functools import partial
 
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel
+from logwarden.investigations.agents.runtime import AgentModel
 from logwarden.investigations.exceptions import ProviderQuotaError, ProviderUnavailableError
 from logwarden.investigations.metrics import AnalysisTrace, Stage
 
@@ -22,7 +22,7 @@ def route_analyzer(
 
     async def run(payload):
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + AGENT_TIMEOUT_SECONDS
+        deadline = loop.time() + primary.timeout_seconds
         trigger = None
         for index, model in enumerate(chain):
             remaining = deadline - loop.time()
@@ -34,7 +34,7 @@ def route_analyzer(
                     raise RuntimeError("Fallback profiles require a saved connection")
                 trace.advance(stage, model.provider, model.model_name, model.connection, trigger)
             try:
-                timeout = remaining / (len(chain) - index)
+                timeout = min(model.timeout_seconds, remaining / (len(chain) - index))
                 return await analyze(payload, model=replace(model, timeout_seconds=timeout))
             except ProviderQuotaError as exc:
                 if last or exc.status_code != 429:

@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -13,7 +12,7 @@ from logwarden.investigations.agents.contracts import (
     RootCauseFinding,
 )
 from logwarden.investigations.agents.prompts import INVESTIGATOR_V1
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel, run_agent
+from logwarden.investigations.agents.runtime import AgentModel, run_agent
 from logwarden.investigations.exceptions import RunLimitExceeded
 from logwarden.investigations.state import InvestigationState
 
@@ -66,8 +65,7 @@ class InvestigatorAgent:
             )
 
         try:
-            async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
-                draft = await self.analyze(payload)
+            draft = await self.analyze(payload)
             findings = []
             for hypothesis in draft.hypotheses:
                 references = dict.fromkeys(

@@ -9,6 +9,7 @@ from logwarden.providers.privacy import ProviderPrivacy
 
 
 DEFAULT_AGENT_OUTPUT_TOKENS = 1800
+DEFAULT_AGENT_TIMEOUT_SECONDS = 60
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR = 10
 DEFAULT_CONCURRENT_INVESTIGATIONS = 3
@@ -40,11 +41,12 @@ class Settings(BaseSettings):
     provider_encryption_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
     openrouter_api_key: SecretStr | None = None
     openrouter_local_fallback: bool = True
+    agent_timeout_seconds: int = Field(default=DEFAULT_AGENT_TIMEOUT_SECONDS, ge=1, le=3600)
     agent_default_output_tokens: int = Field(default=DEFAULT_AGENT_OUTPUT_TOKENS, ge=1, le=2**31 - 1)
     openrouter_max_attempts_per_run: int = Field(default=12, ge=1)
     openrouter_max_output_tokens_per_run: int = Field(default=21600, ge=1)
     openrouter_max_input_bytes_per_run: int = Field(default=262144, ge=1)
-    openrouter_run_timeout_seconds: int = Field(default=120, ge=1)
+    openrouter_run_timeout_seconds: int = Field(default=300, ge=1, le=2**31 - 1)
     openrouter_max_concurrent_investigations: int = Field(default=DEFAULT_CONCURRENT_INVESTIGATIONS, ge=0)
     openrouter_max_auto_investigations_per_hour: int = Field(default=DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, ge=0)
     openrouter_max_cost_per_run: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)

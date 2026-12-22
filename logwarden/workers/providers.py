@@ -3,7 +3,7 @@ from dataclasses import replace
 from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from logwarden.core.config import DEFAULT_AGENT_OUTPUT_TOKENS
+from logwarden.core.config import DEFAULT_AGENT_OUTPUT_TOKENS, DEFAULT_AGENT_TIMEOUT_SECONDS
 from logwarden.integrations.ollama import OllamaAdapter
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.integrations.openrouter import OpenRouterAdapter
@@ -94,6 +94,7 @@ async def resolve_agent_models(
     model_profile: dict | None, agent_profiles: dict | None,
     openrouter_api_key: SecretStr | None, ollama_base_url: str,
     openai_compatible: OpenAICompatibleAdapter | None, provider_encryption_key: SecretStr | None,
+    agent_timeout_seconds: int = DEFAULT_AGENT_TIMEOUT_SECONDS,
     agent_default_output_tokens: int = DEFAULT_AGENT_OUTPUT_TOKENS,
     fallback_profiles: list[dict] | None = None, privacy: ProviderPrivacy = ProviderPrivacy(),
 ) -> tuple[dict[Stage, AgentModel], tuple[AgentModel, ...]]:
@@ -115,6 +116,7 @@ async def resolve_agent_models(
             model_name=profile.model_name if profile else model_name,
             trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
             temperature=profile.temperature if profile else None,
+            timeout_seconds=(profile.timeout_seconds if profile else None) or agent_timeout_seconds,
             max_output_tokens=(profile.max_output_tokens if profile else None) or agent_default_output_tokens,
         )
         return resolved[profile]

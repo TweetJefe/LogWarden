@@ -1,4 +1,3 @@
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -6,7 +5,7 @@ from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import LogEvidence
 from logwarden.investigations.agents.contracts import AgentInput, AgentResult, AgentStatus, Analyst, Finding
 from logwarden.investigations.agents.prompts import LOG_ANALYST_V2
-from logwarden.investigations.agents.runtime import AGENT_TIMEOUT_SECONDS, AgentModel, run_agent
+from logwarden.investigations.agents.runtime import AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_LINES, MAX_PAYLOAD_BYTES, encode_lines, prompt_line
 from logwarden.investigations.state import PromptLine
@@ -42,8 +41,7 @@ class LogAnalystAgent:
             raise ReportGenerationError("Log evidence contains a filtered message")
 
         try:
-            async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
-                draft = await self.analyze(lines)
+            draft = await self.analyze(lines)
         except TimeoutError:
             raise ReportGenerationError("Log analysis timed out") from None
 

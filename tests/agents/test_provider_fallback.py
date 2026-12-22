@@ -107,8 +107,25 @@ async def test_shared_backup_keeps_one_connection_budget_for_parallel_stages(mon
     assert "Fallback model #1 · HTTP 408" in format_agent_metrics(metrics)
 
 
+async def test_fallback_respects_its_own_shorter_profile_timeout():
+    trace = AnalysisTrace()
+    primary = replace(agent_model(), timeout_seconds=180)
+    reserve = replace(backup(), timeout_seconds=15)
+    timeouts = []
+
+    async def record(payload, *, model):
+        timeouts.append(model.timeout_seconds)
+        if len(timeouts) == 1:
+            raise ProviderUnavailableError("Unavailable", "network")
+        return "ok"
+
+    with trace.measure(Stage.LOG):
+        route = route_analyzer(record, Stage.LOG, trace, primary, (reserve,))
+        assert await route("input") == "ok"
+    assert timeouts == pytest.approx([90, 15], abs=0.1)
+
+
 async def test_timeout_leaves_time_for_backup_and_repeated_models_are_skipped(monkeypatch):
-    monkeypatch.setattr("logwarden.workers.fallback.AGENT_TIMEOUT_SECONDS", 4)
     calls = []
     timeouts = []
     reserve = backup()
@@ -126,7 +143,7 @@ async def test_timeout_leaves_time_for_backup_and_repeated_models_are_skipped(mo
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     trace = AnalysisTrace()
-    model = agent_model()
+    model = replace(agent_model(), timeout_seconds=4)
     route = route_analyzer(timed_analyze, Stage.LOG, trace, model, (model, reserve, reserve))
     async with asyncio.timeout(6):
         with trace.measure(Stage.LOG) as step:

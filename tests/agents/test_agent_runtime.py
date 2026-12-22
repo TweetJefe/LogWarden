@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from pydantic import SecretStr
 from logwarden.investigations.agents import runtime
 from logwarden.investigations.agents.prompts import COMMON_INSTRUCTIONS, LOG_ANALYST_V2
 from logwarden.investigations.exceptions import ReportGenerationError
+from logwarden.investigations.metrics import AnalysisTrace, Stage
 from tests.agents.provider import MODEL, SPEC, Analysis, agent_model
 
 pytestmark = pytest.mark.anyio
@@ -27,7 +29,8 @@ async def test_spec_selects_instructions_schema_and_token_budget(transport):
     assert body["model"] == MODEL
     assert "max_price" not in body.get("provider", {})
     assert request.headers["authorization"] == "Bearer test-only"
-    assert request.extensions["timeout"]["read"] == runtime.HTTP_TIMEOUT_SECONDS
+    assert request.extensions["timeout"]["read"] == 60
+    assert request.extensions["timeout"]["connect"] == 30
     assert body.get("max_completion_tokens", body.get("max_tokens")) == SPEC.max_tokens
     system, user = body["messages"]
     assert system["role"] in ("system", "developer")
@@ -35,6 +38,18 @@ async def test_spec_selects_instructions_schema_and_token_budget(transport):
     assert COMMON_INSTRUCTIONS in system["content"] and SPEC.task in system["content"]
     assert PAYLOAD not in system["content"] and LOG_ANALYST_V2.task not in system["content"]
     assert user["role"] == "user" and user["content"] == PAYLOAD
+
+
+async def test_profile_read_timeout_respects_run_limit(transport):
+    requests, replies = transport
+    replies.extend([{"summary": "done"}] * 2)
+    model = replace(agent_model(), timeout_seconds=180)
+    await runtime.run_agent(SPEC, PAYLOAD, model=model)
+    assert requests[0].extensions["timeout"]["read"] == 180
+    assert requests[0].extensions["timeout"]["connect"] == 30
+    with AnalysisTrace(run_timeout_seconds=90).measure(Stage.LOG):
+        await runtime.run_agent(SPEC, PAYLOAD, model=model)
+    assert 85 < requests[1].extensions["timeout"]["read"] <= 90
 
 
 async def test_same_model_keeps_worker_keys_isolated(transport):
@@ -106,9 +121,8 @@ async def test_deadline_includes_retry_wait(monkeypatch):
         return httpx.Response(429, headers={"Retry-After": "5"}, json={"error": {"message": "wait"}})
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", busy)
-    monkeypatch.setattr(runtime, "AGENT_TIMEOUT_SECONDS", 2)
-    with pytest.raises(ReportGenerationError, match="timed out"):
-        await run()
+    with pytest.raises(ReportGenerationError, match="timed out after 2 seconds"):
+        await runtime.run_agent(SPEC, PAYLOAD, model=replace(agent_model(), timeout_seconds=2))
     assert len(requests) == 1
 
 

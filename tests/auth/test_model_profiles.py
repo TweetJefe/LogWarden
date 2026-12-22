@@ -92,6 +92,26 @@ async def test_profile_crud_and_provider_reference(api, profile):
     assert (await api.delete(path)).status_code == 404
 
 
+async def test_profile_timeout_can_be_set_changed_and_cleared(api, profile):
+    for value in (0, -5, True, 2.5, 3601, "10"):
+        invalid = await api.post(PROFILES, json={**profile, "timeout_seconds": value})
+        assert invalid.status_code == 422
+    created = await api.post(PROFILES, json={**profile, "timeout_seconds": 180})
+    assert created.status_code == 201 and created.json()["timeout_seconds"] == 180
+    url = f"{PROFILES}/{created.json()['id']}"
+    legacy = (await api.get(PROFILES)).json()[0]
+    assert "timeout_seconds" not in legacy
+    assert (await api.get(url)).json() == legacy
+    assert "timeout_seconds" not in (await api.patch(url, json={"name": "Legacy"})).json()
+    api.headers["X-LogWarden-Profile-Timeout"] = "true"
+    assert (await api.get(PROFILES)).json()[0]["timeout_seconds"] == 180
+    assert (await api.patch(url, json={"name": "Triage"})).json()["timeout_seconds"] == 180
+    assert (await api.patch(url, json={"timeout_seconds": 0})).status_code == 422
+    assert (await api.patch(url, json={"timeout_seconds": 3600})).json()["timeout_seconds"] == 3600
+    assert (await api.patch(url, json={"timeout_seconds": None})).json()["timeout_seconds"] is None
+    assert (await api.get(url)).json()["timeout_seconds"] is None
+
+
 async def test_filter_profiles_and_reject_invalid_settings(api, profile):
     assert (await api.post(PROFILES, json={**profile, "provider_id": str(uuid4())})).status_code == 404
     created = (await api.post(PROFILES, json=profile)).json()
@@ -141,7 +161,7 @@ async def profiled_run(api, tmp_path, monkeypatch):
     })
     profile = await create(api, PROFILES, {
         "name": "Triage", "provider_id": provider["id"], "model_name": "team-model",
-        "temperature": 0.25, "max_output_tokens": 400,
+        "temperature": 0.25, "max_output_tokens": 400, "timeout_seconds": 180,
     })
     payload = {"incident_id": incident["id"], "model_profile_id": profile["id"]}
     return payload, f"{PROFILES}/{profile['id']}", f"{PROVIDERS}/{provider['id']}"
@@ -154,7 +174,7 @@ async def test_worker_applies_snapshot_and_current_key(api, profiled_run, worker
     assert run["model_profile_id"] == payload["model_profile_id"]
     url = f"{RUNS}/{run['id']}"
     assert (await api.post(url + "/start")).status_code == 202
-    changes = {"model_name": "next-model", "temperature": 0.9, "max_output_tokens": 700}
+    changes = {"model_name": "next-model", "temperature": 0.9, "max_output_tokens": 700, "timeout_seconds": 30}
     assert (await api.patch(profile_url, json=changes)).status_code == 200
     assert (await api.patch(provider_url, json={"api_key": "rotated-key"})).status_code == 200
     calls = []
@@ -171,6 +191,7 @@ async def test_worker_applies_snapshot_and_current_key(api, profiled_run, worker
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     await process_one(worker_sessions, LogSourceClient(settings), provider_encryption_key=settings.provider_encryption_key)
     request, = calls
+    assert request.extensions["timeout"]["read"] == 180
     assert str(request.url) == "https://team.invalid/v1/chat/completions"
     assert request.headers["authorization"] == "Bearer rotated-key"
     body = json.loads(request.content)

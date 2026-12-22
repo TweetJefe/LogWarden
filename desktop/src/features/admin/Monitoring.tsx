@@ -46,6 +46,7 @@ function ServiceForm({ item, close }: { item?: Service; close: Close }) {
         {options.map(profile => <option key={profile.id} value={profile.id}>
           {profile.name} · {profile.provider_type} / {profile.model_name}
           {profile.max_output_tokens && ' · ' + t('autoTokens', { count: profile.max_output_tokens })}
+          {profile.timeout_seconds && ' · ' + t('timeoutValue', { seconds: profile.timeout_seconds })}
         </option>)}
       </select>
     </label>

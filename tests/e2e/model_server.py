@@ -72,6 +72,7 @@ async def provider_response(transport, request):
     body = json.loads(request.content) if request.content else {}
     pending = Path(f"request-{uuid4().hex}.tmp")
     record = {"url": url, "method": request.method, "body": body, "size": len(request.content)}
+    record["read_timeout"] = request.extensions.get("timeout", {}).get("read")
     pending.write_text(json.dumps(record), encoding="utf-8")
     pending.replace(pending.with_suffix(".json"))
 

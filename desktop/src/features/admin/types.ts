@@ -22,6 +22,7 @@ export type Provider = Key & {
 }
 export type Model = Key & {
   name: string; provider_id: string; provider_type: string; model_name: string; temperature: number | null
+  timeout_seconds: number | null
   is_enabled: boolean; provider_enabled: boolean; max_output_tokens: number | null
 }
 type Check = { status: string; latency_ms: number | null }

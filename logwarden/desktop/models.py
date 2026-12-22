@@ -261,6 +261,7 @@ class Models:
                     ("Name", item.name), ("Provider", PROVIDERS[item.provider_type]), ("Model", item.model_name),
                     ("Temperature", item.temperature if item.temperature is not None else "Default"),
                     ("Token limit", item.max_output_tokens or "Default"),
+                    ("Agent timeout (seconds)", item.timeout_seconds or "Server default"),
                     ("Availability", "Available" if item.is_enabled and item.provider_enabled else "Disabled"),
                 ):
                     ttk.Label(ui.content, text=f"{label}    {value}", wraplength=630).pack(anchor="w", pady=4)
@@ -291,9 +292,10 @@ class Models:
         model.set(item.model_name if item else "")
         temp = field(form, "Temperature", item.temperature if item and item.temperature is not None else "")
         limit = field(form, "Output tokens", item.max_output_tokens if item and item.max_output_tokens else "")
+        timeout = field(form, "Agent timeout (seconds)", item.timeout_seconds if item and item.timeout_seconds else "")
         enabled = flag(form, "Enable profile", item.is_enabled if item else True)
         hint(form, "Enter a model manually or load the catalog. Set the temperature between 0 and 2. "
-                   "Leave optional fields blank to use the defaults.")
+                   "Timeout includes retries. Leave optional fields blank for server defaults.")
 
         def reset(event):
             model.configure(values=())
@@ -324,10 +326,11 @@ class Models:
                 data = ProfileCreate(
                     name=name.get(), provider_id=providers[provider.current()].id, model_name=model.get(),
                     temperature=optional_number(temp, float), max_output_tokens=optional_number(limit),
+                    timeout_seconds=optional_number(timeout),
                     is_enabled=enabled.get(),
                 )
             except ValueError:
-                ui.notice.set("Check the name and model. Use a temperature from 0 to 2 and a positive whole number of tokens.")
+                ui.notice.set("Check the name and model, temperature (0 to 2), token limit and timeout (1 to 3600 seconds).")
                 return
             if item:
                 patch = changes(data, item)

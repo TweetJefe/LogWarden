@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
 from logwarden.auth.permissions import Permission
@@ -15,28 +15,42 @@ NOT_FOUND = {404: {"description": "Profile or provider not found"}}
 WRITE_ERRORS = NOT_FOUND | {409: {"description": "Duplicate name or incompatible model"}}
 
 
-@router.post("", status_code=201, dependencies=MANAGE, responses=WRITE_ERRORS)
-async def create_profile(data: ProfileCreate, service: ProfileServiceDependency) -> ProfileResponse:
-    return await service.create(data)
+IncludeTimeout = Annotated[bool, Header(alias="X-LogWarden-Profile-Timeout", description="Include timeout_seconds in v1 profile responses.")]
 
 
-@router.get("", dependencies=READ)
-async def list_profiles(
-    filters: Annotated[ProfileFilters, Query()], service: ProfileServiceDependency,
-) -> list[ProfileResponse]:
-    return await service.list_profiles(filters)
+def profile_view(profile: ProfileResponse, include_timeout: bool) -> ProfileResponse:
+    if include_timeout:
+        return profile
+    return ProfileResponse.model_validate(profile.model_dump(exclude={"timeout_seconds"}))
 
 
-@router.get("/{profile_id}", dependencies=READ, responses=NOT_FOUND)
-async def get_profile(profile_id: UUID, service: ProfileServiceDependency) -> ProfileResponse:
-    return await service.get(profile_id)
-
-
-@router.patch("/{profile_id}", dependencies=MANAGE, responses=WRITE_ERRORS)
-async def update_profile(
-    profile_id: UUID, data: ProfileUpdate, service: ProfileServiceDependency,
+@router.post("", status_code=201, dependencies=MANAGE, responses=WRITE_ERRORS, response_model_exclude_unset=True)
+async def create_profile(
+    data: ProfileCreate, service: ProfileServiceDependency, include_timeout: IncludeTimeout = False,
 ) -> ProfileResponse:
-    return await service.update(profile_id, data)
+    return profile_view(await service.create(data), include_timeout or "timeout_seconds" in data.model_fields_set)
+
+
+@router.get("", dependencies=READ, response_model_exclude_unset=True)
+async def list_profiles(
+    filters: Annotated[ProfileFilters, Query()], service: ProfileServiceDependency, include_timeout: IncludeTimeout = False,
+) -> list[ProfileResponse]:
+    return [profile_view(item, include_timeout) for item in await service.list_profiles(filters)]
+
+
+@router.get("/{profile_id}", dependencies=READ, responses=NOT_FOUND, response_model_exclude_unset=True)
+async def get_profile(
+    profile_id: UUID, service: ProfileServiceDependency, include_timeout: IncludeTimeout = False,
+) -> ProfileResponse:
+    return profile_view(await service.get(profile_id), include_timeout)
+
+
+@router.patch("/{profile_id}", dependencies=MANAGE, responses=WRITE_ERRORS, response_model_exclude_unset=True)
+async def update_profile(
+    profile_id: UUID, data: ProfileUpdate, service: ProfileServiceDependency, include_timeout: IncludeTimeout = False,
+) -> ProfileResponse:
+    updated = await service.update(profile_id, data)
+    return profile_view(updated, include_timeout or "timeout_seconds" in data.model_fields_set)
 
 
 @router.delete("/{profile_id}", status_code=204, dependencies=MANAGE, responses=NOT_FOUND)

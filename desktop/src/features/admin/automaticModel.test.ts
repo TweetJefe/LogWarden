@@ -22,7 +22,7 @@ describe('automatic investigation source', () => {
   it('only offers profiles with an enabled connection', () => {
     const active = {
       id: 'p1', name: 'Test', model_name: 'openrouter/free', provider_id: 'c1', provider_type: 'openrouter',
-      max_output_tokens: 4096, temperature: null, is_enabled: true, provider_enabled: true,
+      max_output_tokens: 4096, temperature: null, timeout_seconds: 180, is_enabled: true, provider_enabled: true,
     }
     expect(availableProfiles([
       active, { ...active, is_enabled: false }, { ...active, provider_enabled: false },

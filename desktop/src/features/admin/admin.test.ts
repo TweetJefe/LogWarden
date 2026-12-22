@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { providerChanges } from './Providers'
+import { profileChanges, providerChanges } from './Providers'
 import type { Provider } from './types'
 
 const current: Provider = {
@@ -17,6 +17,26 @@ function edit() {
   form.set('key', '')
   return form
 }
+
+describe('Model profile timeout', () => {
+  it('distinguishes a new value, an unchanged timeout and a reset to the server default', () => {
+    const profile = {
+      id: 'p1', name: 'Free Log Analyst', provider_type: 'openrouter', provider_id: 'c1', model_name: 'openrouter/free',
+      temperature: null, max_output_tokens: null, is_enabled: true, provider_enabled: true, timeout_seconds: 180,
+    }
+    const form = new FormData()
+    form.set('name', profile.name)
+    form.set('model', profile.model_name)
+    form.set('enabled', 'on')
+    form.set('timeout', '180')
+    expect(profileChanges(form, 'c1').timeout_seconds).toBe(180)
+    expect(profileChanges(form, 'c1', profile)).toEqual({})
+    form.set('timeout', '240')
+    expect(profileChanges(form, 'c1', profile)).toEqual({ timeout_seconds: 240 })
+    form.set('timeout', '')
+    expect(profileChanges(form, 'c1', profile)).toEqual({ timeout_seconds: null })
+  })
+})
 
 describe('Provider edits', () => {
   it('keeps the existing secret when the key field is empty', () => {

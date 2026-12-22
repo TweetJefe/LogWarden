@@ -7,7 +7,7 @@ from pydantic_ai import Agent, ModelAPIError, ModelHTTPError, UnexpectedModelBeh
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RunUsage, UsageLimits
 
-from logwarden.core.config import DEFAULT_AGENT_OUTPUT_TOKENS
+from logwarden.core.config import DEFAULT_AGENT_OUTPUT_TOKENS, DEFAULT_AGENT_TIMEOUT_SECONDS
 from logwarden.investigations.agents.prompts import AgentSpec
 from logwarden.investigations.exceptions import (
     ProviderQuotaError, ProviderUnavailableError, ReportGenerationError,
@@ -18,8 +18,7 @@ from logwarden.providers.contracts import ModelRequest, PriceLimits, ProviderCon
 from logwarden.providers.factory import ModelFactory
 from logwarden.providers.privacy import ExternalProviderBlocked, ProviderPrivacy
 
-AGENT_TIMEOUT_SECONDS = 60
-HTTP_TIMEOUT_SECONDS = 30
+HTTP_CONNECT_TIMEOUT_SECONDS = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +30,7 @@ class AgentModel:
     temperature: float | None = None
     max_output_tokens: int = DEFAULT_AGENT_OUTPUT_TOKENS
     connection: ConnectionLimits | None = None
-    timeout_seconds: float | None = None
+    timeout_seconds: float = DEFAULT_AGENT_TIMEOUT_SECONDS
     privacy: ProviderPrivacy = ProviderPrivacy()
 
 
@@ -107,14 +106,15 @@ async def run_agent[Output: BaseModel](
             prompt_per_million=step.cost_budget.prompt_price,
             completion_per_million=step.cost_budget.completion_price,
         )
-    timeout_seconds = model.timeout_seconds or AGENT_TIMEOUT_SECONDS
-    run_limited = remaining is not None and remaining <= timeout_seconds
-    timeout = asyncio.timeout(remaining if run_limited else timeout_seconds)
+    run_limited = remaining is not None and remaining <= model.timeout_seconds
+    timeout_seconds = min(model.timeout_seconds, remaining) if remaining is not None else model.timeout_seconds
+    timeout = asyncio.timeout(timeout_seconds)
+    transport_timeout = httpx.Timeout(min(HTTP_CONNECT_TIMEOUT_SECONDS, timeout_seconds), read=timeout_seconds)
     try:
         async with (
             timeout,
             httpx.AsyncClient(
-                timeout=HTTP_TIMEOUT_SECONDS, trust_env=model.trust_env and not model.privacy.local_only,
+                timeout=transport_timeout, trust_env=model.trust_env and not model.privacy.local_only,
                 follow_redirects=False,
             ) as client,
         ):
@@ -152,7 +152,9 @@ async def run_agent[Output: BaseModel](
     except TimeoutError:
         if run_limited and timeout.expired() and step is not None:
             raise step.deadline_error() from None
-        raise ProviderUnavailableError(f"{model.provider} analysis timed out", "timeout") from None
+        raise ProviderUnavailableError(
+            f"{model.provider} analysis timed out after {timeout_seconds:g} seconds.", "timeout",
+        ) from None
     except ModelHTTPError as exc:
         if exc.status_code in (402, 429):
             raise ProviderQuotaError(exc.status_code, provider=model.provider) from None

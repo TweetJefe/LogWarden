@@ -193,6 +193,8 @@ class DesktopApi:
             raise SessionExpired("Sign in to LogWarden.")
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._tokens.access_token}"}
+            if path.split("/", 1)[0] == "model-profiles":
+                headers["X-LogWarden-Profile-Timeout"] = "true"
             response = self._send(method, path, headers=headers, **kwargs)
             if response.status_code != 401:
                 sensitive = "api_key" in (kwargs.get("json") or {})

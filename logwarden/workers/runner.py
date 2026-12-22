@@ -11,8 +11,8 @@ from sqlalchemy import and_, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from logwarden.core.config import (
-    DEFAULT_AGENT_OUTPUT_TOKENS, DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR, DEFAULT_CONCURRENT_INVESTIGATIONS,
-    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_AGENT_OUTPUT_TOKENS, DEFAULT_AGENT_TIMEOUT_SECONDS, DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
+    DEFAULT_CONCURRENT_INVESTIGATIONS, DEFAULT_OLLAMA_BASE_URL,
 )
 from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
@@ -45,6 +45,7 @@ from logwarden.workers.spend import BudgetRefusal, apply_period_cost, notify_bud
 
 logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
+LEASE_GRACE = timedelta(minutes=1)
 OPENROUTER_CLAIM_LOCK = int.from_bytes(b"LWAIRate", "big")
 MODEL_STAGES = (Stage.LOG, Stage.GIT, Stage.API, Stage.INVESTIGATOR)
 
@@ -127,6 +128,7 @@ async def claim_next(
     max_auto_per_hour: int = DEFAULT_AUTO_INVESTIGATIONS_PER_HOUR,
     max_concurrent: int = DEFAULT_CONCURRENT_INVESTIGATIONS,
     stages: tuple[Stage, ...] = MODEL_STAGES, local_only: bool = False,
+    run_timeout_seconds: int | None = None,
 ) -> ClaimedRun | None:
     async with session.begin():
         uses_router = false() if local_only else and_(~Investigation.local_only, openrouter_run(stages))
@@ -159,13 +161,16 @@ async def claim_next(
             if row is None:
                 return None
             run, is_openrouter = row
-        lease_deadline = asyncio.get_running_loop().time() + LEASE_DURATION.total_seconds()
+        duration = LEASE_DURATION
+        if run_timeout_seconds is not None:
+            duration = max(duration, timedelta(seconds=run_timeout_seconds) + LEASE_GRACE)
+        lease_deadline = asyncio.get_running_loop().time() + duration.total_seconds()
         now = await session.scalar(select(func.clock_timestamp()))
         run.started_at = run.started_at or now
         run.status = Status.RUNNING
         run.local_only = run.local_only or local_only
         run.uses_openrouter = is_openrouter
-        run.lease_until = now + LEASE_DURATION
+        run.lease_until = now + duration
         if is_openrouter and max_cost is not None:
             run.cost_limit = max_cost if run.cost_limit is None else min(max_cost, run.cost_limit)
         return ClaimedRun(
@@ -214,6 +219,7 @@ async def process_one(
     git_client: GitClient | None = None, git_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
+    agent_timeout_seconds: int = DEFAULT_AGENT_TIMEOUT_SECONDS,
     agent_default_output_tokens: int = DEFAULT_AGENT_OUTPUT_TOKENS,
     max_input_bytes: int | None = None, run_timeout_seconds: int | None = None,
     max_cost: Decimal | None = None, prompt_price: int = 1, completion_price: int = 5,
@@ -232,7 +238,7 @@ async def process_one(
     async with sessions() as session:
         claim = await claim_next(
             session, max_cost, max_auto_per_hour=max_auto_per_hour, max_concurrent=max_concurrent, stages=stages,
-            local_only=privacy.local_only,
+            local_only=privacy.local_only, run_timeout_seconds=run_timeout_seconds,
         )
         if claim is None:
             return
@@ -247,7 +253,7 @@ async def process_one(
                 occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
                 analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
             models, fallbacks = await resolve_agent_models(
-                session, agent_default_output_tokens=agent_default_output_tokens,
+                session, agent_default_output_tokens=agent_default_output_tokens, agent_timeout_seconds=agent_timeout_seconds,
                 stages=stages, provider=claim.provider, model_name=claim.model_name,
                 model_profile=claim.model_profile, agent_profiles=claim.agent_profiles,
                 fallback_profiles=claim.fallback_profiles, privacy=privacy.for_run(claim.local_only),

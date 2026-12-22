@@ -116,13 +116,15 @@ def test_admin_manages_connection_and_profile(models, window):
     click("New profile")
     click("Load catalog")
     controls(ttk.Combobox)[1].current(0)
-    name, temp, tokens = entries(controls)
+    name, temp, tokens, timeout = entries(controls)
     name.insert(0, "Primary")
     temp.insert(0, "0,3")
     tokens.insert(0, "365")
+    timeout.insert(0, "180")
     click("Save")
     assert models.profiles[0]["model_name"] == "vendor/main"
     assert models.profiles[0]["temperature"] == 0.3
+    assert models.profiles[0]["timeout_seconds"] == 180
     click("Open profile")
     entries(controls)[2].delete(0, "end")
     click("Save")

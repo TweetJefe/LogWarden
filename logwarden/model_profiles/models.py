@@ -20,6 +20,7 @@ class ModelProfile(Base):
     model_name: Mapped[str] = mapped_column(String(200))
     temperature: Mapped[float | None]
     max_output_tokens: Mapped[int | None]
+    timeout_seconds: Mapped[int | None]
     is_enabled: Mapped[bool] = mapped_column(server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -31,5 +32,6 @@ class ModelProfile(Base):
         CheckConstraint("name = btrim(name) AND name <> ''", name="ck_model_profiles_name"),
         CheckConstraint("model_name = btrim(model_name) AND model_name <> ''", name="ck_model_profiles_model"),
         CheckConstraint("temperature BETWEEN 0 AND 2", name="ck_model_profiles_temperature"),
+        CheckConstraint("timeout_seconds BETWEEN 1 AND 3600", name="ck_model_profiles_timeout"),
         CheckConstraint("max_output_tokens > 0", name="ck_model_profiles_tokens"),
     )

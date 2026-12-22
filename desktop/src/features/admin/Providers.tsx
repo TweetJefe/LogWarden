@@ -65,6 +65,14 @@ function ProviderForm({ item, close }: { item?: Provider; close: Close }) {
   </Form>
 }
 
+export function profileChanges(form: FormData, providerId: string, item?: Model) {
+  return changes(item, {
+    provider_id: providerId, name: text(form, 'name'), model_name: text(form, 'model'),
+    is_enabled: form.has('enabled'), temperature: numeric(form, 'temp'), max_output_tokens: numeric(form, 'tokens'),
+    timeout_seconds: numeric(form, 'timeout'),
+  })
+}
+
 function ModelForm({ providers, item, close }: { providers: Provider[]; item?: Model; close: Close }) {
   const { t } = useTranslation()
   const [id, setId] = useState(item?.provider_id ?? '')
@@ -72,10 +80,7 @@ function ModelForm({ providers, item, close }: { providers: Provider[]; item?: M
   const [models, setModels] = useState<string[]>([])
   const [status, setStatus] = useState('')
   return <Form title={t(item ? 'editProfile' : 'addProfile')} close={close} submit={async form => {
-    const data = changes(item, {
-      provider_id: id, name: text(form, 'name'), model_name: text(form, 'model'),
-      is_enabled: form.has('enabled'), temperature: numeric(form, 'temp'), max_output_tokens: numeric(form, 'tokens'),
-    })
+    const data = profileChanges(form, id, item)
     if (Object.keys(data).length) await call('saveProfile', { id: item?.id, data })
   }}>
     <Field name="name" label={t('profile')} maxLength={100} defaultValue={item?.name}/>
@@ -100,6 +105,9 @@ function ModelForm({ providers, item, close }: { providers: Provider[]; item?: M
       <Field name="temp" label={t('temperature')} type="number" min={0} max={2} step="any" required={false} defaultValue={item?.temperature ?? ''}/>
       <Field name="tokens" label={t('tokens')} type="number" min={1} required={false} defaultValue={item?.max_output_tokens ?? ''}/>
     </div>
+    <Field name="timeout" label={t('agentTimeout')} type="number" min={1} max={3600} step={1}
+      required={false} defaultValue={item?.timeout_seconds ?? ''} placeholder={t('serverDefault')}/>
+    <p>{t('agentTimeoutHint')}</p>
     <Check label={t('enabled')} name="enabled" checked={item?.is_enabled ?? true}/>
   </Form>
 }
@@ -161,7 +169,10 @@ function Connections() {
     </div>
     {!models.length && <p className="op-empty">{t('noProfiles')}</p>}
     {models.map(row => <div className="adm-row" key={row.id}>
-      <div><strong>{row.name}</strong><p>{providers.find(p => p.id === row.provider_id)?.name} · {row.model_name}</p></div>
+      <div><strong>{row.name}</strong><p>
+        {providers.find(p => p.id === row.provider_id)?.name} · {row.model_name}
+        {row.timeout_seconds && ' · ' + t('timeoutValue', { seconds: row.timeout_seconds })}
+      </p></div>
       <span>{t(row.is_enabled && row.provider_enabled ? 'enabled' : 'disabled')}</span>
       <Edit name={row.name} open={() => setModel(row)}/>
       <Remove name={row.name} remove={() => call('deleteProfile', { id: row.id })} reload={task.reload}/>

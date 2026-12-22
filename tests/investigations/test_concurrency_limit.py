@@ -152,6 +152,16 @@ async def test_running_workflow_holds_slot_until_failure(sessions, monkeypatch):
     assert (await claim(sessions)).investigation_id == second
 
 
+@pytest.mark.parametrize("seconds", [300, 600])
+async def test_lease_leaves_room_to_finish_after_analysis(sessions, seconds):
+    await enqueue(sessions, 1)
+    async with sessions() as session:
+        claim = await runner.claim_next(session, run_timeout_seconds=seconds)
+        run = await session.get(Investigation, claim.investigation_id)
+        assert claim.lease_until - run.started_at == timedelta(seconds=seconds) + runner.LEASE_GRACE
+        assert claim.lease_deadline > asyncio.get_running_loop().time() + seconds
+
+
 async def test_expired_lease_before_analysis_prevents_model_call(sessions, monkeypatch):
     await enqueue(sessions, 1)
     workflow = AsyncMock()

@@ -125,9 +125,20 @@ async def test_external_cancellation_is_not_a_deadline(monkeypatch):
     assert not trace.snapshot().steps[0].deadline_exceeded
 
 
+def test_agent_timeout_settings(monkeypatch):
+    monkeypatch.delenv("AGENT_TIMEOUT_SECONDS", raising=False)
+    assert Settings(_env_file=None, database_url="test").agent_timeout_seconds == 60
+    monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", "180")
+    assert Settings(_env_file=None, database_url="test").agent_timeout_seconds == 180
+    for value in ("0", "1.5", "3601"):
+        monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", value)
+        with pytest.raises(ValidationError, match="agent_timeout_seconds"):
+            Settings(_env_file=None, database_url="test")
+
+
 def test_run_timeout_settings_and_existing_reports(monkeypatch):
     monkeypatch.delenv("OPENROUTER_RUN_TIMEOUT_SECONDS", raising=False)
-    assert Settings(_env_file=None, database_url="test").openrouter_run_timeout_seconds == 120
+    assert Settings(_env_file=None, database_url="test").openrouter_run_timeout_seconds == 300
     monkeypatch.setenv("OPENROUTER_RUN_TIMEOUT_SECONDS", "0")
     with pytest.raises(ValidationError, match="openrouter_run_timeout_seconds"):
         Settings(_env_file=None, database_url="test")
