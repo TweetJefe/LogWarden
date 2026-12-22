@@ -166,7 +166,7 @@ async def test_workers_share_last_available_credit(sessions, scope, error):
     assert set((await totals(sessions)).values()) == {Decimal(1)}
 
 
-@pytest.mark.parametrize("scope, description", [("day", "суточный бюджет"), ("month", "месячный бюджет")])
+@pytest.mark.parametrize("scope, description", [("day", "daily budget"), ("month", "monthly budget")])
 async def test_installation_limit_without_run_cap_preserves_report(sessions, monkeypatch, scope, description):
     calls = configure_provider(monkeypatch)
     limits = PeriodLimits(**{scope: Decimal("0.02")})

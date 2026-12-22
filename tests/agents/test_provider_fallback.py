@@ -103,7 +103,7 @@ async def test_shared_backup_keeps_one_connection_budget_for_parallel_stages(mon
     assert [s.fallback_index for s in metrics.steps] == [0, 1, 0, 1]
     assert {s.status for s in metrics.steps[1::2]} == {"completed", "skipped"}
     assert calls.count(reserve.model_name) == 1
-    assert "Резервная модель №1 · HTTP 408" in format_agent_metrics(metrics)
+    assert "Fallback model #1 · HTTP 408" in format_agent_metrics(metrics)
 
 
 async def test_timeout_leaves_time_for_backup_and_repeated_models_are_skipped(monkeypatch):

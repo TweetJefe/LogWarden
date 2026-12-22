@@ -47,7 +47,7 @@ class ProviderQuotaError(RunLimitExceeded):
 
 class RunDeadlineExceeded(RunLimitExceeded):
     def __init__(self, *, attempted: bool):
-        super().__init__("Истёк общий лимит времени анализа OpenRouter.", attempted=attempted)
+        super().__init__("The OpenRouter analysis time limit was reached.", attempted=attempted)
 
 
 class RequestLimitExceeded(RunLimitExceeded):
@@ -55,38 +55,38 @@ class RequestLimitExceeded(RunLimitExceeded):
 
     def __init__(self, *, retry: bool):
         self.retry = retry
-        action = "Повтор запроса отменён." if retry else "Запрос не отправлен."
+        action = "Retry cancelled." if retry else "Request not sent."
         super().__init__(f"{self.message} {action}", attempted=retry)
 
 
 class AttemptLimitExceeded(RequestLimitExceeded):
-    message = "Исчерпан лимит HTTP-попыток для этого запуска."
+    message = "The HTTP attempt limit for this run has been reached."
 
 
 class OutputTokenLimitExceeded(RequestLimitExceeded):
-    message = "Недостаточно выходных токенов в лимите этого запуска."
+    message = "Not enough output tokens remain for this run."
 
 
 class CostLimitExceeded(RequestLimitExceeded):
     quota_limited = True
     scope = "investigation"
-    message = "Для запроса недостаточно средств в бюджете расследования."
+    message = "The remaining investigation budget cannot cover this request."
 
 
 class ProviderCostLimitExceeded(CostLimitExceeded):
     scope = "provider"
-    message = "Для запроса недостаточно средств в бюджете подключения."
+    message = "The remaining connection budget cannot cover this request."
 
 
 class DailyCostLimitExceeded(CostLimitExceeded):
     scope = "day"
-    message = "Для запроса недостаточно средств в суточном бюджете OpenRouter."
+    message = "The remaining daily OpenRouter budget cannot cover this request."
 
 
 class MonthlyCostLimitExceeded(CostLimitExceeded):
     scope = "month"
-    message = "Для запроса недостаточно средств в месячном бюджете OpenRouter."
+    message = "The remaining monthly OpenRouter budget cannot cover this request."
 
 
 class InputSizeLimitExceeded(RequestLimitExceeded):
-    message = "Запрос превышает оставшийся лимит входных данных для этого запуска."
+    message = "The request exceeds the remaining input limit for this run."

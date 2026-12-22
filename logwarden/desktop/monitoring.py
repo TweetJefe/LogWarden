@@ -11,8 +11,8 @@ from logwarden.desktop.widgets import table, text_panel
 from logwarden.services.enums import Environment
 from logwarden.services.schemas import ServiceFilters
 
-STATES = {"Весь мониторинг": None, "Включён": True, "Выключен": False}
-ENVIRONMENTS = ["Все окружения", *(item.value for item in Environment)]
+STATES = {"All monitoring states": None, "Enabled": True, "Disabled": False}
+ENVIRONMENTS = ["All environments", *(item.value for item in Environment)]
 
 
 def bar(parent):
@@ -40,8 +40,8 @@ def condition(rule):
 
 def analysis(service):
     if not service.auto_investigation:
-        return "Выключено"
-    return service.auto_openrouter_model or "Локально"
+        return "Off"
+    return service.auto_openrouter_model or "Local"
 
 
 class Monitoring:
@@ -52,20 +52,20 @@ class Monitoring:
     def can_manage(self):
         return self.ui.api.allows(Permission.SERVICE_MANAGE)
 
-    def services(self, offset=0, search="", environment=ENVIRONMENTS[0], state="Весь мониторинг"):
+    def services(self, offset=0, search="", environment=ENVIRONMENTS[0], state="All monitoring states"):
         ui = self.ui
         if not ui.api.allows(Permission.SERVICE_READ):
             return ui.incidents()
-        ui.screen("Сервисы", section="Сервисы")
+        ui.screen("Services", section="Services")
         navigate = partial(self.services, search=search, environment=environment, state=state)
         back = partial(navigate, offset)
         actions = bar(ui.content)
         if self.can_manage:
-            ui.button("Новый сервис", lambda: service_form(ui, back, lambda item: self.service(item.id, back)),
+            ui.button("New service", lambda: service_form(ui, back, lambda item: self.service(item.id, back)),
                       actions, primary=True)
-        ui.button("Обновить", partial(ui.refresh_view, back), actions)
+        ui.button("Refresh", partial(ui.refresh_view, back), actions)
         filters = bar(ui.content)
-        ttk.Label(filters, text="Имя").pack(side="left", padx=(0, 6))
+        ttk.Label(filters, text="Name").pack(side="left", padx=(0, 6))
         name = ttk.Entry(filters, width=14)
         name.insert(0, search)
         name.pack(side="left", fill="x", expand=True, padx=(0, 6))
@@ -80,7 +80,7 @@ class Monitoring:
             if not ui.busy:
                 self.services(0, name.get().strip(), env.get(), status.get())
 
-        ui.button("Найти", apply, filters)
+        ui.button("Search", apply, filters)
         name.bind("<Return>", apply)
         try:
             query = ServiceFilters(
@@ -88,17 +88,17 @@ class Monitoring:
                 is_monitoring_enabled=STATES[state], offset=offset, limit=PAGE_SIZE + 1,
             )
         except ValidationError:
-            ui.notice.set("Для поиска введите до 100 символов. Допустимы латинские буквы, цифры, точка, дефис и _.")
+            ui.notice.set("Search using up to 100 characters. Use letters A–Z, digits, periods, hyphens, and underscores.")
             return
 
         def loaded(items):
             if not items:
-                note(ui, "Сервисов на этой странице нет.")
+                note(ui, "No services on this page.")
             rows = [
-                (s.name, s.environment.value, "Включён" if s.is_monitoring_enabled else "Выключен", analysis(s))
+                (s.name, s.environment.value, "Enabled" if s.is_monitoring_enabled else "Disabled", analysis(s))
                 for s in items[:PAGE_SIZE]
             ]
-            columns = [("Сервис", 175), ("Окружение", 130), ("Мониторинг", 135), ("Авторасследование", 195)]
+            columns = [("Service", 175), ("Environment", 130), ("Monitoring", 135), ("Auto-investigation", 195)]
             action = table(ui.content, columns, rows, lambda n: self.service(items[n].id, back))
             ui.pager(items, offset, navigate, action)
 
@@ -109,9 +109,9 @@ class Monitoring:
         api = ui.api
         navigate = partial(self.service, service_id, back)
         reload = partial(navigate, offset)
-        ui.screen("Мониторинг сервиса", back, section="Сервисы")
+        ui.screen("Service monitoring", back, section="Services")
         actions = bar(ui.content)
-        ui.button("Обновить", partial(ui.refresh_view, reload), actions)
+        ui.button("Refresh", partial(ui.refresh_view, reload), actions)
 
         def fetch():
             return api.service(service_id), api.monitoring_status(service_id), api.rules(service_id, offset)
@@ -123,27 +123,27 @@ class Monitoring:
                 return
 
             def remove():
-                if confirm(ui, "Удалить сервис?", f"{service.name} ({service.environment.value}) и его правила "
-                           "будут удалены. Файл логов останется на сервере."):
+                if confirm(ui, "Delete service?", f"{service.name} ({service.environment.value}) and its rules "
+                           "will be deleted. The log file will stay on the server."):
                     ui.request(partial(api.delete_service, service_id), lambda _: back())
 
             def edit():
                 service_form(ui, reload, lambda _: reload(), service)
 
             if self.can_manage:
-                ui.button("Настройки", edit, actions)
-                ui.button("Удалить сервис", remove, actions)
-            ui.button("Срабатывания", partial(self.groups, service, reload), actions)
-            enabled = "Включён" if status.is_monitoring_enabled else "Выключен"
-            checked = event_time(status.last_checked_at) if status.last_checked_at else "ещё не было"
+                ui.button("Settings", edit, actions)
+                ui.button("Delete service", remove, actions)
+            ui.button("Triggers", partial(self.groups, service, reload), actions)
+            enabled = "Enabled" if status.is_monitoring_enabled else "Disabled"
+            checked = event_time(status.last_checked_at) if status.last_checked_at else "never"
             details = [
-                f"{service.name}   ·   {service.environment.value}   ·   Мониторинг   {enabled}",
-                f"Файл   {service.log_path}     ·     Авторасследование   {analysis(service)}",
-                f"Последняя проверка   {checked}     ·     Позиция   {status.byte_offset} Б",
-                f"Прочитано записей   {status.entries_read}     ·     Некорректных строк   {status.invalid_lines}",
+                f"{service.name}   ·   {service.environment.value}   ·   Monitoring   {enabled}",
+                f"File   {service.log_path}     ·     Auto-investigation   {analysis(service)}",
+                f"Last check   {checked}     ·     Offset   {status.byte_offset} B",
+                f"Entries read   {status.entries_read}     ·     Invalid lines   {status.invalid_lines}",
             ]
             if not service.auto_investigation and service.auto_openrouter_model:
-                details.append(f"Модель OpenRouter   {service.auto_openrouter_model}")
+                details.append(f"OpenRouter model   {service.auto_openrouter_model}")
             if service.description:
                 details.append(service.description)
             info = text_panel(ui.content, ui.family)
@@ -151,23 +151,23 @@ class Monitoring:
             info.configure(height=2, pady=4)
             if status.last_error:
                 info.tag_configure("error", foreground="#a72e28")
-                info.insert("end", f"Ошибка чтения · {status.last_error}\n", "error")
+                info.insert("end", f"Read error · {status.last_error}\n", "error")
             info.insert("end", "\n".join(details))
             info.configure(state="disabled")
             header = bar(ui.content)
-            ttk.Label(header, text="Правила", style="Heading.TLabel").pack(side="left", padx=(0, 16))
+            ttk.Label(header, text="Rules", style="Heading.TLabel").pack(side="left", padx=(0, 16))
             if self.can_manage:
-                ui.button("Новое правило", lambda: rule_form(ui, service, reload, lambda _: navigate(0)),
+                ui.button("New rule", lambda: rule_form(ui, service, reload, lambda _: navigate(0)),
                           header, primary=True)
             if not rules:
-                note(ui, "Для этого сервиса ещё нет правил.")
+                note(ui, "No rules for this service yet.")
                 return
             rows = [
                 (r.name, condition(r), r.threshold, r.window_seconds, r.dedup_window_seconds,
-                 "Да" if r.is_enabled else "Нет") for r in rules[:PAGE_SIZE]
+                 "Yes" if r.is_enabled else "No") for r in rules[:PAGE_SIZE]
             ]
-            columns = [("Правило", 160), ("Условия", 165), ("Порог", 65), ("Окно, с", 75),
-                       ("Группировка, с", 124), ("Вкл.", 60)]
+            columns = [("Rule", 160), ("Conditions", 165), ("Threshold", 65), ("Window (s)", 75),
+                       ("Grouping (s)", 124), ("On", 60)]
             action = table(ui.content, columns, rows, lambda n: self.rule(service, rules[n].id, reload), height=1)
             ui.pager(rules, offset, navigate, action)
 
@@ -175,26 +175,26 @@ class Monitoring:
 
     def rule(self, service, rule_id, back):
         ui = self.ui
-        ui.screen("Правило обнаружения", back, section="Сервисы")
+        ui.screen("Detection rule", back, section="Services")
         reload = partial(self.rule, service, rule_id, back)
 
         def loaded(rule):
             def remove():
-                if confirm(ui, "Удалить правило?", f"Удалить «{rule.name}» для {service.name} "
-                           f"({service.environment.value})? История срабатываний сохранится."):
+                if confirm(ui, "Delete rule?", f"Delete “{rule.name}” for {service.name} "
+                           f"({service.environment.value})? Trigger history will be preserved."):
                     ui.request(partial(ui.api.delete_rule, service.id, rule.id), lambda _: back())
 
             actions = bar(ui.content)
             if self.can_manage:
-                ui.button("Изменить правило", lambda: rule_form(ui, service, reload, lambda _: reload(), rule),
+                ui.button("Edit rule", lambda: rule_form(ui, service, reload, lambda _: reload(), rule),
                           actions, primary=True)
-                ui.button("Удалить правило", remove, actions)
-            ui.button("Срабатывания правила", partial(self.groups, service, reload, rule), actions)
+                ui.button("Delete rule", remove, actions)
+            ui.button("Rule triggers", partial(self.groups, service, reload, rule), actions)
             note(ui, f"{service.name}   ·   {service.environment.value}")
             ttk.Label(ui.content, text=rule.name, style="Heading.TLabel", wraplength=630).pack(anchor="w")
-            note(ui, "Включено" if rule.is_enabled else "Выключено")
-            note(ui, f"{condition(rule)}   ·   Порог {rule.threshold} за {rule.window_seconds} с")
-            note(ui, f"Группировка повторов   {rule.dedup_window_seconds} с")
+            note(ui, "Enabled" if rule.is_enabled else "Off")
+            note(ui, f"{condition(rule)}   ·   Threshold {rule.threshold} in {rule.window_seconds} s")
+            note(ui, f"Deduplication window   {rule.dedup_window_seconds} s")
 
         ui.request(partial(ui.api.rule, service.id, rule_id), loaded)
 
@@ -202,19 +202,19 @@ class Monitoring:
         ui = self.ui
         navigate = partial(self.groups, service, back, rule)
         reload = partial(navigate, offset)
-        ui.screen("Группы срабатываний", back, section="Сервисы")
+        ui.screen("Trigger groups", back, section="Services")
         scope = f"   ·   {rule.name}" if rule else ""
         note(ui, f"{service.name}   ·   {service.environment.value}{scope}")
-        ui.button("Обновить", partial(ui.refresh_view, reload), bar(ui.content))
+        ui.button("Refresh", partial(ui.refresh_view, reload), bar(ui.content))
 
         def loaded(items):
             if not items:
-                note(ui, "Срабатываний на этой странице нет.")
+                note(ui, "No triggers on this page.")
             rows = [
                 (g.rule_name, condition(g), g.occurrence_count, event_time(g.first_seen_at), event_time(g.last_seen_at))
                 for g in items[:PAGE_SIZE]
             ]
-            columns = [("Правило", 140), ("Условия", 155), ("Всего", 65), ("Первое", 140), ("Последнее", 140)]
+            columns = [("Rule", 140), ("Conditions", 155), ("Total", 65), ("First", 140), ("Last", 140)]
             action = table(ui.content, columns, rows, lambda n: self.group(service, items[n], reload))
             ui.pager(items, offset, navigate, action)
 
@@ -224,21 +224,21 @@ class Monitoring:
         ui = self.ui
         navigate = partial(self.group, service, group, back)
         reload = partial(navigate, offset)
-        ui.screen(caption(group.rule_name), back, section="Сервисы")
-        note(ui, f"{service.name}   ·   {service.environment.value}   ·   Срабатываний в группе   {group.occurrence_count}")
+        ui.screen(caption(group.rule_name), back, section="Services")
+        note(ui, f"{service.name}   ·   {service.environment.value}   ·   Triggers in group   {group.occurrence_count}")
         if group.incident_id is not None:
             def open_incident():
                 ui.request(partial(ui.api.incident, group.incident_id), lambda item: ui.incident(item, parent=reload))
 
-            ui.button("Открыть инцидент", open_incident, bar(ui.content), primary=True)
+            ui.button("Open incident", open_incident, bar(ui.content), primary=True)
 
         def loaded(items):
             rows = [
                 (event_time(d.triggered_at), d.rule_name, condition(d), d.threshold, d.window_seconds,
                  d.dedup_window_seconds) for d in items[:PAGE_SIZE]
             ]
-            columns = [("Событие", 145), ("Правило", 130), ("Условия", 145), ("Порог", 65),
-                       ("Окно, с", 75), ("Группировка, с", 120)]
+            columns = [("Event", 145), ("Rule", 130), ("Conditions", 145), ("Threshold", 65),
+                       ("Window (s)", 75), ("Grouping (s)", 120)]
             table(ui.content, columns, rows, None)
             ui.pager(items, offset, navigate, None)
 

@@ -1,11 +1,11 @@
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from logwarden.users.enums import UserRole
+from logwarden.users.enums import AdminBootstrapStatus, UserRole
 from logwarden.users.models import User
 
 
@@ -13,6 +13,18 @@ class UserRepository:
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    async def lock_for_bootstrap(self) -> None:
+        await self.session.execute(text("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"))
+
+    async def bootstrap_status(self) -> AdminBootstrapStatus:
+        users = select(User.id)
+        admins = users.where(User.role == UserRole.ADMIN, User.is_active.is_(True))
+        result = await self.session.execute(select(users.exists(), admins.exists()))
+        has_users, has_admin = result.one()
+        if has_admin:
+            return AdminBootstrapStatus.EXISTING
+        return AdminBootstrapStatus.BLOCKED if has_users else AdminBootstrapStatus.REQUIRED
 
     async def get_by_id(
             self,

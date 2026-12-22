@@ -72,7 +72,7 @@ class ApiAnalystAgent:
         if not references:
             return AgentResult(
                 investigation_id=investigation_id, agent=Analyst.API, status=AgentStatus.SKIPPED,
-                summary="В снимке нет подходящих HTTP-ошибок с методом и маршрутом.",
+                summary="No HTTP errors with a method and route were found in the snapshot.",
             )
 
         try:
@@ -87,7 +87,7 @@ class ApiAnalystAgent:
         except (ReportGenerationError, TimeoutError, ValidationError):
             return AgentResult(
                 investigation_id=investigation_id, agent=Analyst.API, status=AgentStatus.FAILED,
-                summary="Не удалось получить корректный ответ модели для анализа API.",
+                summary="The model returned an invalid response for API analysis.",
             )
 
         findings = []
@@ -95,7 +95,7 @@ class ApiAnalystAgent:
             if any(number not in references for number in hypothesis.line_numbers):
                 return AgentResult(
                     investigation_id=investigation_id, agent=Analyst.API, status=AgentStatus.FAILED,
-                    summary="Модель сослалась на строку вне выборки HTTP-ошибок. Выводы API отклонены.",
+                    summary="The model cited a line outside the HTTP error sample. API findings were rejected.",
                 )
             findings.append(Finding(
                 explanation=hypothesis.explanation, confidence=hypothesis.confidence,

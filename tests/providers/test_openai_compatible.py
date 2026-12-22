@@ -91,7 +91,7 @@ async def test_worker_selects_output_mode_and_tracks_tokens(monkeypatch, mode):
         step, = metrics.steps
         assert (step.http_attempts, step.input_tokens, step.output_tokens) == (1, 25, 12)
     text = format_agent_metrics(metrics, model.provider)
-    assert "OpenAI" in text and "OpenRouter" not in text and "кред." not in text
+    assert "OpenAI" in text and "OpenRouter" not in text and "credits" not in text
 
 
 async def test_shared_transport_keeps_credentials_isolated(monkeypatch):

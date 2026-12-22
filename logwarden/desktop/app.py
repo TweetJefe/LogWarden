@@ -15,6 +15,7 @@ from logwarden.desktop.models import Models
 from logwarden.desktop.monitoring import Monitoring
 from logwarden.desktop.notifications import NotificationCenter
 from logwarden.desktop.run_form import show_run_form
+from logwarden.desktop.servers import ServerManager
 from logwarden.desktop.usage_view import show_usage
 from logwarden.desktop.widgets import INK, PAPER, local_time, set_theme, table, text_panel
 from logwarden.evidence.api import group_api_errors
@@ -27,24 +28,24 @@ from logwarden.reports.models import Report
 MODEL_PROVIDERS = {
     "openrouter": "OpenRouter",
     "ollama": "Ollama",
-    "openai-compatible": "OpenAI-совместимый сервер",
+    "openai-compatible": "OpenAI-compatible server",
 }
 
 
 def run_status(run):
     if run.status == "pending" and run.queued_at:
-        return "В очереди"
-    return {"pending": "Готово к запуску", "running": "Идёт расследование",
-            "completed": "Завершено", "failed": "Ошибка", "cancelled": "Отменено"}[run.status]
+        return "Queued"
+    return {"pending": "Ready to start", "running": "Investigating",
+            "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled"}[run.status]
 
 
 def format_cost(cost: ReportedCost | None, attempts: int) -> str:
     if cost is None:
-        return "стоимость неизвестна"
-    amount = f"{cost.credits.normalize():f}".replace(".", ",")
+        return "cost unknown"
+    amount = f"{cost.credits.normalize():f}"
     if cost.attempts < attempts:
-        return f"{amount} кред. · данные по {cost.attempts} из {attempts} попыток"
-    return f"{amount} кред."
+        return f"{amount} credits · {cost.attempts} of {attempts} attempts reported"
+    return f"{amount} credits"
 
 
 def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter") -> str:
@@ -53,84 +54,83 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
 
     cloud_steps = [step for step in metrics.steps if provider_of(step) == "openrouter"]
     names = {
-        "log": "Логи", "git": "Git", "api": "API",
-        "investigator": "Сопоставление гипотез", "report": "Сборка отчёта",
+        "log": "Logs", "git": "Git", "api": "API",
+        "investigator": "Hypothesis comparison", "report": "Report generation",
     }
-    statuses = {"completed": "готово", "failed": "ошибка", "skipped": "пропущено"}
     attempts = sum(step.http_attempts for step in metrics.steps)
     cloud_attempts = sum(step.http_attempts for step in cloud_steps)
     mixed = attempts != cloud_attempts
     usage = str(attempts)
     if metrics.max_http_attempts is not None and not mixed:
-        usage += f" из {metrics.max_http_attempts}"
-    lines = [f"Время анализа {metrics.duration_ms} мс · HTTP-попыток {usage}"]
+        usage += f" of {metrics.max_http_attempts}"
+    lines = [f"Analysis time {metrics.duration_ms} ms · HTTP attempts {usage}"]
     if mixed and metrics.max_http_attempts is not None:
-        lines.append(f"OpenRouter · HTTP-попыток {cloud_attempts} из {metrics.max_http_attempts}")
+        lines.append(f"OpenRouter · HTTP attempts {cloud_attempts} of {metrics.max_http_attempts}")
     for kind in sorted({provider_of(step) for step in metrics.steps if step.http_attempts}):
         if kind == "openrouter":
             lines.append(f"OpenRouter · {format_cost(metrics.cost, cloud_attempts)}")
         elif kind == "ollama":
-            lines.append("Ollama · локальная модель")
+            lines.append("Ollama · local model")
         else:
-            lines.append(f"{MODEL_PROVIDERS.get(kind, kind)} · стоимость не отслеживается")
+            lines.append(f"{MODEL_PROVIDERS.get(kind, kind)} · cost not tracked")
     if metrics.max_cost is not None and metrics.accounted_cost is not None:
-        used = f"{metrics.accounted_cost.normalize():f}".replace(".", ",")
-        limit = f"{metrics.max_cost.normalize():f}".replace(".", ",")
-        lines.append(f"Бюджет расследования с резервом · {used} из {limit} кред.")
+        used = f"{metrics.accounted_cost.normalize():f}"
+        limit = f"{metrics.max_cost.normalize():f}"
+        lines.append(f"Investigation budget including reserves · {used} of {limit} credits")
         if metrics.accounted_cost > metrics.max_cost:
-            lines.append("Расход превысил лимит расследования.")
-    for name, cap in (("Суточный", metrics.max_daily_cost), ("Месячный", metrics.max_monthly_cost)):
+            lines.append("Spending exceeded the investigation budget.")
+    for name, cap in (("Daily", metrics.max_daily_cost), ("Monthly", metrics.max_monthly_cost)):
         if cap is not None:
-            amount = f"{cap.normalize():f}".replace(".", ",")
-            lines.append(f"{name} бюджет установки (UTC) · {amount} кред.")
+            amount = f"{cap.normalize():f}"
+            lines.append(f"{name} installation budget (UTC) · {amount} credits")
     if metrics.run_timeout_seconds is not None:
-        lines.append(f"Общий лимит времени OpenRouter {metrics.run_timeout_seconds} с")
+        lines.append(f"OpenRouter time limit {metrics.run_timeout_seconds} s")
     prefix = "OpenRouter · " if mixed else ""
     if metrics.max_input_bytes is not None:
         used = sum(step.input_bytes or 0 for step in cloud_steps)
-        lines.append(f"{prefix}Объём запросов {used} из {metrics.max_input_bytes} байт")
+        lines.append(f"{prefix}Request size {used} of {metrics.max_input_bytes} bytes")
     if metrics.max_output_tokens is not None:
         accounted = sum(step.accounted_output_tokens for step in cloud_steps)
-        lines.append(f"{prefix}Учтено выходных токенов с резервом {accounted} из {metrics.max_output_tokens}")
+        lines.append(f"{prefix}Output tokens including reserves {accounted} of {metrics.max_output_tokens}")
     for step in metrics.steps:
-        parts = [names[step.stage], statuses[step.status], f"{step.duration_ms} мс"]
+        parts = [names[step.stage], step.status, f"{step.duration_ms} ms"]
         if step.fallback_index:
-            reason = {"network": "ошибка сети", "timeout": "таймаут"}.get(step.fallback_trigger)
+            reason = {"network": "network error", "timeout": "timeout"}.get(step.fallback_trigger)
             if reason is None:
                 reason = (step.fallback_trigger or "").replace("http_", "HTTP ")
-            parts.append(f"Резервная модель №{step.fallback_index} · {reason}")
+            parts.append(f"Fallback model #{step.fallback_index} · {reason}")
         if step.model_provider and step.model_name:
             kind = provider_of(step)
             parts.append(f"{MODEL_PROVIDERS.get(kind, kind)} · {step.model_name}")
         if step.blocked_cost is not None:
-            amount = f"{step.blocked_cost.normalize():f}".replace(".", ",")
+            amount = f"{step.blocked_cost.normalize():f}"
             scope = {
-                "day": "суточный бюджет", "month": "месячный бюджет", "provider": "бюджет подключения",
-            }.get(step.blocked_cost_scope, "бюджет расследования")
-            parts.append(f"{scope} · недостаточно средств для резерва {amount} кред.")
+                "day": "daily budget", "month": "monthly budget", "provider": "connection budget",
+            }.get(step.blocked_cost_scope, "investigation budget")
+            parts.append(f"{scope} · insufficient funds to reserve {amount} credits")
         if step.deadline_exceeded:
-            parts.append("истёк общий лимит времени")
+            parts.append("overall time limit reached")
         if step.limit_blocked:
-            parts.append("исчерпан лимит запросов")
+            parts.append("request limit reached")
         if step.blocked_input_bytes is not None:
-            parts.append(f"запрос на {step.blocked_input_bytes} байт превышает остаток лимита")
+            parts.append(f"request size of {step.blocked_input_bytes} bytes exceeds the remaining allowance")
         if step.output_limit_blocked:
-            parts.append("недостаточно выходных токенов")
+            parts.append("insufficient output tokens")
         if step.prompt_version:
             parts.append(step.prompt_version)
         if step.http_attempts:
-            parts.append(f"HTTP-попыток {step.http_attempts}")
+            parts.append(f"HTTP attempts {step.http_attempts}")
             if provider_of(step) == "openrouter":
                 parts.append(format_cost(step.cost, step.http_attempts))
             if step.input_bytes is not None:
-                parts.append(f"{step.input_bytes} байт")
+                parts.append(f"{step.input_bytes} bytes")
             if step.input_tokens is None or step.output_tokens is None:
-                parts.append("расход токенов неизвестен")
+                parts.append("token usage unknown")
             else:
-                parts.append(f"токены на входе {step.input_tokens}, на выходе {step.output_tokens}")
+                parts.append(f"input tokens {step.input_tokens}, output tokens {step.output_tokens}")
         reserved = step.accounted_output_tokens - (step.output_tokens or 0)
         if reserved > 0:
-            parts.append(f"резерв без подтверждения {reserved}")
+            parts.append(f"unconfirmed reserve {reserved}")
         lines.append(" · ".join(parts))
     return "\n".join(lines) + "\n"
 
@@ -158,8 +158,10 @@ class Desktop:
         header.pack(fill="x")
         tk.Label(header, text="LogWarden", fg="white", bg=INK,
                  font=(self.family, 15, "bold")).pack(side="left")
-        self.server = ttk.Button(header, text="Вход", command=self.logout, state="disabled")
+        self.server = ttk.Button(header, text="Sign in", command=self.logout, state="disabled")
         self.server.pack(side="right")
+        self.deployment_job = None
+        self.servers = ServerManager(self)
         self.notifications = NotificationCenter(self, header)
         self.content = ttk.Frame(root, padding=(24, 16))
         ttk.Label(root, textvariable=self.notice, padding=(24, 7), wraplength=660,
@@ -169,6 +171,10 @@ class Desktop:
         self.connection()
 
     def close(self):
+        self.servers.disconnect()
+        self.stop_installation()
+        if self.timer is not None:
+            self.root.after_cancel(self.timer)
         self.notifications.stop()
         self.page += 1
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -177,24 +183,24 @@ class Desktop:
     def navigation(self, section, back):
         bar = ttk.Frame(self.content)
         bar.pack(fill="x", pady=(0, 12))
-        pages = [("Инциденты", self.incidents)]
+        pages = [("Incidents", self.incidents)]
         if self.api.allows(Permission.SERVICE_READ):
-            pages.append(("Сервисы", self.monitoring.services))
+            pages.append(("Services", self.monitoring.services))
         if self.api.allows(Permission.MODEL_PROFILE_READ):
-            pages.append(("Модели", self.models.profiles))
+            pages.append(("Models", self.models.profiles))
         if self.api.allows(Permission.USER_READ):
-            pages.append(("Команда", self.management.team))
+            pages.append(("Team", self.management.team))
         if self.api.allows(Permission.AUDIT_READ):
-            pages.append(("Журнал действий", self.management.audit))
+            pages.append(("Audit log", self.management.audit))
         if self.api.allows(Permission.AI_USAGE_READ):
-            pages.append(("Расходы AI", partial(show_usage, self)))
-        pages.append(("Мой профиль", self.management.profile))
+            pages.append(("AI usage", partial(show_usage, self)))
+        pages.append(("My profile", self.management.profile))
         links = []
         for label, open_page in pages:
             style = "Selected.Nav.TButton" if label == section else "Nav.TButton"
             links.append(ttk.Button(bar, text=label, style=style, command=partial(self.refresh_view, open_page)))
         if back:
-            links.append(ttk.Button(bar, text="‹  Назад", style="Nav.TButton", command=lambda: None if self.busy else back()))
+            links.append(ttk.Button(bar, text="‹  Back", style="Nav.TButton", command=lambda: None if self.busy else back()))
 
         def layout(event):
             x = y = 0
@@ -211,7 +217,13 @@ class Desktop:
         bar.bind("<Configure>", layout)
         bar.configure(height=links[0].winfo_reqheight())
 
-    def screen(self, title, back=None, *, section="Инциденты"):
+    def stop_installation(self):
+        if self.deployment_job is not None:
+            self.deployment_job.cancel()
+            self.deployment_job = None
+
+    def screen(self, title, back=None, *, section="Incidents"):
+        self.stop_installation()
         self.page += 1
         self.busy = False
         if self.timer is not None:
@@ -223,14 +235,14 @@ class Desktop:
         if getattr(self.api, "profile", None) is not None:
             self.navigation(section, back)
         elif back:
-            ttk.Button(self.content, text="‹  Назад", command=back).pack(anchor="w", pady=(0, 7))
+            ttk.Button(self.content, text="‹  Back", command=back).pack(anchor="w", pady=(0, 7))
         ttk.Label(self.content, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 10))
 
     def request(self, work, done):
         if self.busy:
             return
         self.busy = True
-        self.notice.set("Запрос к серверу…")
+        self.notice.set("Contacting server…")
         page = self.page
         future = self.pool.submit(work)
 
@@ -282,29 +294,37 @@ class Desktop:
             return
         api = self.api
         self.notifications.stop()
-        self.screen("Выход из LogWarden")
+        self.screen("Sign out of LogWarden")
         self.server.configure(state="disabled")
 
         def disconnect():
             try:
                 api.logout()
             except ApiError:
-                return "Локальный выход выполнен. Сервер не подтвердил завершение сессии."
+                return "Signed out locally. The server did not confirm that the session ended."
             return ""
 
         self.request(disconnect, self.connection)
 
+    def connected(self, api):
+        self.api = api
+        self.notifications.start()
+        self.show_profile(api.profile)
+        self.incident_offset = 0
+        self.incidents()
+
     def connection(self, message=""):
+        self.servers.disconnect()
         self.notifications.stop()
         self.api = None
-        self.server.configure(text="Вход", state="disabled")
-        self.screen("Вход в LogWarden")
+        self.server.configure(text="Sign in", state="disabled")
+        self.screen("Sign in to LogWarden")
         self.notice.set(message)
-        ttk.Label(self.content, text="Адрес сервера").pack(anchor="w", pady=(8, 3))
+        ttk.Label(self.content, text="Server URL").pack(anchor="w", pady=(8, 3))
         field = ttk.Entry(self.content, textvariable=self.address, width=58)
         field.pack(anchor="w", ipady=3)
-        username = self.entry("Имя пользователя")
-        password = self.entry("Пароль")
+        username = self.entry("Username")
+        password = self.entry("Password")
         password.configure(show="•")
         username.focus_set()
 
@@ -313,16 +333,10 @@ class Desktop:
                 return
             name, secret = username.get().strip(), password.get()
             if not name or not secret:
-                self.notice.set("Введите имя пользователя и пароль.")
+                self.notice.set("Enter your username and password.")
                 return
             try:
                 candidate = DesktopApi(self.address.get())
-            except AccessDenied as exc:
-                if work == self.api.refresh_profile:
-                    self.connection(str(exc))
-                else:
-                    self.refresh_view(self.incidents)
-                return
             except ApiError as exc:
                 self.notice.set(str(exc))
                 return
@@ -330,25 +344,29 @@ class Desktop:
 
             def authenticate():
                 candidate.check()
-                return candidate.login(name, secret)
+                candidate.login(name, secret)
+                return candidate
 
-            def connected(profile):
-                self.api = candidate
-                self.notifications.start()
-                self.show_profile(profile)
-                self.incident_offset = 0
-                self.incidents()
-
-            self.request(authenticate, connected)
+            self.request(authenticate, self.connected)
 
         field.bind("<Return>", lambda _: username.focus_set())
         username.bind("<Return>", lambda _: password.focus_set())
         password.bind("<Return>", connect)
-        self.button("Войти", connect, primary=True)
+
+        def install():
+            from logwarden.desktop.deployment import show_installation
+
+            show_installation(self)
+
+        actions = ttk.Frame(self.content)
+        actions.pack(anchor="w", pady=(12, 0))
+        self.button("Sign in", connect, actions, primary=True)
+        self.button("My servers", lambda: None if self.busy else self.servers.show(), actions)
+        self.button("Install on server", install, actions)
 
     def show_profile(self, profile):
         name = profile.username if len(profile.username) <= 28 else profile.username[:27] + "…"
-        self.server.configure(text=f"{name} · {profile.role.value} · Выйти", state="normal")
+        self.server.configure(text=f"{name} · {profile.role.value} · Sign out", state="normal")
 
     def refresh_view(self, redraw):
         def refreshed(profile):
@@ -357,15 +375,15 @@ class Desktop:
 
         self.request(self.api.refresh_profile, refreshed)
 
-    def pager(self, items, offset, navigate, open_selected, label="Открыть"):
+    def pager(self, items, offset, navigate, open_selected, label="Open"):
         bar = ttk.Frame(self.content)
         bar.pack(fill="x")
         if items and open_selected:
             self.button(label, open_selected, bar, primary=True)
         if offset:
-            self.button("Предыдущие", lambda: navigate(max(0, offset - PAGE_SIZE)), bar)
+            self.button("Previous", lambda: navigate(max(0, offset - PAGE_SIZE)), bar)
         if len(items) > PAGE_SIZE:
-            self.button("Следующие", lambda: navigate(offset + PAGE_SIZE), bar)
+            self.button("Next", lambda: navigate(offset + PAGE_SIZE), bar)
         if items:
             ttk.Label(bar, text=f"{offset + 1}–{offset + min(PAGE_SIZE, len(items))}",
                       style="Muted.TLabel").pack(side="right")
@@ -374,45 +392,45 @@ class Desktop:
         if offset is not None:
             self.incident_offset = offset
         offset = self.incident_offset
-        self.screen("Инциденты")
+        self.screen("Incidents")
         bar = ttk.Frame(self.content)
         bar.pack(fill="x")
         if self.api.allows(Permission.INCIDENT_CREATE):
-            self.button("Новый инцидент", self.new_incident, bar, primary=True)
-        self.button("Обновить", partial(self.refresh_view, self.incidents), bar)
+            self.button("New incident", self.new_incident, bar, primary=True)
+        self.button("Refresh", partial(self.refresh_view, self.incidents), bar)
 
         def loaded(items):
             if not items:
-                ttk.Label(self.content, text="Инцидентов на этой странице нет.").pack(anchor="w", pady=12)
+                ttk.Label(self.content, text="No incidents on this page.").pack(anchor="w", pady=12)
             rows = [
                 (i.service_name, i.error_code if i.error_code is not None else "—", i.description, local_time(i.created_at))
                 for i in items[:PAGE_SIZE]
             ]
-            action = table(self.content, [("Сервис", 150), ("HTTP", 68), ("Описание", 350), ("Создан", 145)],
+            action = table(self.content, [("Service", 150), ("HTTP", 68), ("Description", 350), ("Created", 145)],
                            rows, lambda n: self.incident(items[n]))
             self.pager(items, offset, self.incidents, action)
 
         self.request(partial(self.api.incidents, offset), loaded)
 
     def new_incident(self):
-        self.screen("Новый инцидент", self.incidents)
-        name = self.entry("Сервис")
-        code = self.entry("Код HTTP", "500")
-        description = self.entry("Описание")
+        self.screen("New incident", self.incidents)
+        name = self.entry("Service")
+        code = self.entry("HTTP status", "500")
+        description = self.entry("Description")
 
         def save():
             try:
                 data = IncidentCreate(service_name=name.get(), error_code=code.get(), description=description.get())
             except ValidationError:
-                self.notice.set("Введите сервис (до 100 символов), описание (до 2000) и код от 400 до 599.")
+                self.notice.set("Enter a service name (up to 100 characters), description (up to 2,000), and status code from 400 to 599.")
                 return
             self.request(partial(self.api.create_incident, data), self.incident)
 
-        self.button("Создать инцидент", save, primary=True)
+        self.button("Create incident", save, primary=True)
 
     def incident(self, incident, offset=0, *, parent=None):
         self.screen(incident.service_name, parent or self.incidents)
-        label = f"HTTP {incident.error_code}" if incident.error_code is not None else "Без HTTP-кода"
+        label = f"HTTP {incident.error_code}" if incident.error_code is not None else "No HTTP status"
         ttk.Label(self.content, text=f"{label}   ·   {local_time(incident.created_at)}",
                   style="Muted.TLabel").pack(anchor="w")
         description = tk.Text(self.content, height=3, wrap="word", borderwidth=0,
@@ -420,21 +438,21 @@ class Desktop:
         description.insert("1.0", incident.description)
         description.configure(state="disabled")
         description.pack(fill="x", pady=(4, 10))
-        ttk.Label(self.content, text="Расследования", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(self.content, text="Investigations", style="Heading.TLabel").pack(anchor="w")
         back = partial(self.incident, incident, offset, parent=parent)
         bar = ttk.Frame(self.content)
         bar.pack(fill="x", pady=(8, 0))
         if self.api.allows(Permission.INVESTIGATION_CREATE):
-            self.button("Новое расследование", lambda: self.new_run(incident, back), bar, primary=True)
-        self.button("Обновить", partial(self.refresh_view, back), bar)
+            self.button("New investigation", lambda: self.new_run(incident, back), bar, primary=True)
+        self.button("Refresh", partial(self.refresh_view, back), bar)
 
         def loaded(items):
             if not items:
-                ttk.Label(self.content, text="На этой странице пока нет расследований.").pack(anchor="w", pady=8)
+                ttk.Label(self.content, text="No investigations on this page.").pack(anchor="w", pady=8)
             rows = [(local_time(r.created_at), run_status(r), r.model_provider, r.model_name)
                     for r in items[:PAGE_SIZE]]
             can_open = self.api.allows(Permission.INVESTIGATION_READ)
-            action = table(self.content, [("Создано", 145), ("Статус", 160), ("Провайдер", 120), ("Модель", 250)],
+            action = table(self.content, [("Created", 145), ("Status", 160), ("Provider", 120), ("Model", 250)],
                            rows, (lambda n: self.run(items[n].id, back)) if can_open else None)
             self.pager(items, offset, partial(self.incident, incident, parent=parent), action if can_open else None)
 
@@ -445,31 +463,31 @@ class Desktop:
 
     def run(self, run_id, back, detail=None):
         reload = partial(self.run, run_id, back)
-        self.screen("Расследование", back)
+        self.screen("Investigation", back)
         bar = ttk.Frame(self.content)
         bar.pack(fill="x")
-        self.button("Обновить", reload, bar)
+        self.button("Refresh", reload, bar)
 
         def loaded(run):
             mode = f"{run.model_provider} / {run.model_name}"
             if run.result and run.result.fallback_reason:
-                mode = "Локальный отчёт вместо OpenRouter"
+                mode = "Local report instead of OpenRouter"
             if run.local_only:
-                mode += " · Только локально"
+                mode += " · Local only"
             ttk.Label(self.content, text=f"{run_status(run)}   ·   {mode}", wraplength=645,
                       style="Heading.TLabel").pack(anchor="w", pady=(10, 2))
             if run.status == "pending" and run.queued_at is None:
-                self.button("Запустить", lambda: self.request(partial(self.api.start, run.id), lambda _: reload()),
+                self.button("Start", lambda: self.request(partial(self.api.start, run.id), lambda _: reload()),
                             bar, primary=True)
                 if self.api.allows(Permission.INVESTIGATION_UPDATE):
-                    self.button("Настройки моделей", partial(show_run_form, self, run.incident_id, back, run=run), bar)
+                    self.button("Model settings", partial(show_run_form, self, run.incident_id, back, run=run), bar)
             elif run.status in {"pending", "running"}:
-                self.notice.set("Статус обновляется автоматически.")
+                self.notice.set("Status updates automatically.")
                 def poll():
                     self.timer = None
                     def refreshed(current):
                         if current == run:
-                            self.notice.set("Статус обновляется автоматически.")
+                            self.notice.set("Status updates automatically.")
                             self.timer = self.root.after(2000, poll)
                         else:
                             self.run(run_id, back, current)
@@ -477,11 +495,11 @@ class Desktop:
                 self.timer = self.root.after(2000, poll)
 
             if run.result is not None or run.status in {"completed", "failed"}:
-                self.button("Открыть снимок", lambda: self.evidence(run.id, reload), bar)
+                self.button("View snapshot", lambda: self.evidence(run.id, reload), bar)
             report = run.exportable_report
             if report is not None:
-                self.button("Сохранить Markdown", partial(self.save_report, report, ReportFormat.MARKDOWN), bar)
-                self.button("Сохранить JSON", partial(self.save_report, report, ReportFormat.JSON), bar)
+                self.button("Save Markdown", partial(self.save_report, report, ReportFormat.MARKDOWN), bar)
+                self.button("Save JSON", partial(self.save_report, report, ReportFormat.JSON), bar)
             text = text_panel(self.content, self.family)
             self.render_result(text, run, lambda n: self.evidence(run.id, reload, n))
 
@@ -492,7 +510,7 @@ class Desktop:
 
     def save_report(self, report: Report, file_format: ReportFormat):
         filename = filedialog.asksaveasfilename(
-            parent=self.root, title="Сохранить отчёт", confirmoverwrite=True,
+            parent=self.root, title="Save report", confirmoverwrite=True,
             initialfile=file_format.filename(report.context.investigation_id),
             defaultextension=file_format.extension,
             filetypes=[(file_format.name, "*" + file_format.extension)],
@@ -501,7 +519,7 @@ class Desktop:
             return
         target = Path(filename)
         if target.suffix.lower() != file_format.extension:
-            self.notice.set(f"Выберите файл с расширением {file_format.extension}.")
+            self.notice.set(f"Choose a file with the {file_format.extension} extension.")
             return
         try:
             content = render_report(report, file_format)
@@ -514,17 +532,15 @@ class Desktop:
                 Path(temporary.name).unlink(missing_ok=True)
                 raise
         except OSError:
-            self.notice.set("Не удалось сохранить отчёт. Проверьте доступ к файлу и свободное место.")
+            self.notice.set("Could not save the report. Check file permissions and available disk space.")
             return
-        self.notice.set(f"Отчёт сохранён · {target.name}")
+        self.notice.set(f"Report saved · {target.name}")
 
     def render_result(self, text, run, show_line):
         def link(n):
             tag = f"line-{n}"
-            text.insert("end", f"Строка {n}", ("reference", tag))
+            text.insert("end", f"Line {n}", ("reference", tag))
             text.tag_bind(tag, "<Button-1>", lambda event: show_line(n))
-
-        confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}
 
         def show_reference(ref):
             if ref in commits:
@@ -541,50 +557,50 @@ class Desktop:
 
         def show_analysis(source, analysis, steps=()):
             titles = {
-                "completed": f"Анализ {source}",
-                "skipped": f"Анализ {source} пропущен",
-                "failed": f"Ошибка анализа {source}",
+                "completed": f"{source} analysis",
+                "skipped": f"{source} analysis skipped",
+                "failed": f"{source} analysis failed",
             }
             text.insert("end", titles[analysis.status] + "\n", "heading")
             text.insert("end", analysis.summary + "\n")
             for finding in analysis.findings:
                 text.insert("end", finding.explanation + "\n", "heading")
-                text.insert("end", f"Уверенность: {confidence[finding.confidence]}\n")
+                text.insert("end", f"Confidence: {finding.confidence}\n")
                 for ref in finding.evidence_ids:
                     show_reference(ref)
             for step in steps:
                 text.insert("end", f"• {step}\n")
 
         def show_final_report(report):
-            names = {"investigator": "возможных причин", "log": "логов", "git": "Git", "api": "API"}
+            names = {"investigator": "Root cause", "log": "Log", "git": "Git", "api": "API"}
             context = report.context
-            text.insert("end", f"Итог расследования · {context.service_name}\n", "heading")
+            text.insert("end", f"Investigation summary · {context.service_name}\n", "heading")
             text.insert("end", f"{local_time(context.window_start)} — {local_time(context.window_end)}\n")
             if report.assessment == "insufficient_evidence":
-                text.insert("end", "Недостаточно данных для гипотезы о причине сбоя.\n")
+                text.insert("end", "Insufficient evidence to suggest a cause.\n")
             for index, section in enumerate(report.sections):
                 show_analysis(names[section.source], section)
                 if index == 0 and report.next_steps:
-                    text.insert("end", "Что проверить дальше\n", "heading")
+                    text.insert("end", "Next steps\n", "heading")
                     for step in report.next_steps:
                         text.insert("end", f"• {step}\n")
 
         def show_legacy_report(result):
             if result.root_cause_analysis:
-                show_analysis("возможных причин", result.root_cause_analysis, result.root_cause_analysis.next_steps)
+                show_analysis("Root cause", result.root_cause_analysis, result.root_cause_analysis.next_steps)
             if result.report:
                 report = result.report
-                title = "Недостаточно данных" if report.assessment == "insufficient_evidence" else "ИИ-отчёт"
+                title = "Insufficient evidence" if report.assessment == "insufficient_evidence" else "AI report"
                 text.insert("end", title + "\n", "heading")
                 text.insert("end", report.summary + "\n")
                 for hypothesis in report.hypotheses:
                     text.insert("end", hypothesis.explanation + "\n", "heading")
-                    text.insert("end", f"Уверенность: {confidence[hypothesis.confidence]}   ")
+                    text.insert("end", f"Confidence: {hypothesis.confidence}   ")
                     for n in hypothesis.line_numbers:
                         link(n)
                         text.insert("end", "   ")
                     text.insert("end", "\n")
-                text.insert("end", "Что проверить дальше\n", "heading")
+                text.insert("end", "Next steps\n", "heading")
                 for step in report.next_steps:
                     text.insert("end", f"• {step}\n")
             if result.git_analysis:
@@ -604,29 +620,29 @@ class Desktop:
             else:
                 show_legacy_report(result)
             if result.agent_metrics:
-                text.insert("end", "Выполнение агентов\n", "heading")
+                text.insert("end", "Agent activity\n", "heading")
                 text.insert("end", format_agent_metrics(result.agent_metrics, run.model_provider))
             if result.api_errors:
-                text.insert("end", "HTTP-ошибки по маршрутам в снимке\n", "heading")
+                text.insert("end", "HTTP errors by route in the snapshot\n", "heading")
                 for group in group_api_errors(result.api_errors):
                     first = group[0]
                     text.insert("end", f"{first.method} {first.route}   HTTP {first.status_code}   × {len(group)}   ")
                     if first.line_number is not None:
                         link(first.line_number)
                     text.insert("end", "\n")
-            text.insert("end", f"Ошибки в снимке: {len(result.errors)}\n", "heading")
-            text.insert("end", f"Проверено строк: {result.analyzed_lines}\n")
+            text.insert("end", f"Errors in snapshot: {len(result.errors)}\n", "heading")
+            text.insert("end", f"Lines analyzed: {result.analyzed_lines}\n")
             for error in result.errors:
                 link(error.line_number)
                 text.insert("end", f"   {error.level}   {error.message}\n")
         text.configure(state="disabled")
 
     def evidence(self, run_id, back, line=None):
-        self.screen("Снимок логов", back)
-        self.button("Обновить", lambda: self.evidence(run_id, back, line))
+        self.screen("Log snapshot", back)
+        self.button("Refresh", lambda: self.evidence(run_id, back, line))
 
         def loaded(snapshot):
-            ttk.Label(self.content, text=f"{snapshot.source_path}   ·   {len(snapshot.lines)} из {snapshot.matched_count}",
+            ttk.Label(self.content, text=f"{snapshot.source_path}   ·   {len(snapshot.lines)} of {snapshot.matched_count}",
                       style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
             text = text_panel(self.content, self.family)
             target = None
@@ -637,12 +653,12 @@ class Desktop:
                     target = start
                     text.tag_add("highlight", start, "end-1c")
             if not snapshot.lines:
-                text.insert("end", "В этом снимке нет строк.")
+                text.insert("end", "This snapshot is empty.")
             text.configure(state="disabled")
             if target:
                 text.see(target)
             elif line is not None:
-                self.notice.set(f"Строка {line} отсутствует в снимке.")
+                self.notice.set(f"Line {line} is missing from this snapshot.")
 
         self.request(partial(self.api.evidence, run_id), loaded)
 

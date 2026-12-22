@@ -31,6 +31,7 @@ async def test_spec_selects_instructions_schema_and_token_budget(transport):
     assert body.get("max_completion_tokens", body.get("max_tokens")) == SPEC.max_tokens
     system, user = body["messages"]
     assert system["role"] in ("system", "developer")
+    assert "Write the report in English." in system["content"]
     assert COMMON_INSTRUCTIONS in system["content"] and SPEC.task in system["content"]
     assert PAYLOAD not in system["content"] and LOG_ANALYST_V2.task not in system["content"]
     assert user["role"] == "user" and user["content"] == PAYLOAD

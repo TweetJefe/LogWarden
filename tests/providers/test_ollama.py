@@ -74,7 +74,7 @@ async def test_native_json_schema_and_usage_without_cloud_credentials(monkeypatc
     assert (step.http_attempts, step.input_tokens, step.output_tokens) == (1, 21, 7)
     assert metrics.cost is None and metrics.accounted_cost is None
     text = format_agent_metrics(metrics, "Ollama")
-    assert "Ollama" in text and "OpenRouter" not in text and "кред." not in text
+    assert "Ollama" in text and "OpenRouter" not in text and "credits" not in text
 
 
 async def test_factory_rejects_price_limits_for_ollama():

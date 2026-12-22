@@ -28,7 +28,7 @@ def test_new_run_switches_models_and_keeps_plain_local_mode(monkeypatch, desktop
         ui.new_run(incident, ui.connection)
         modes = {w.cget("value"): w for w in widgets(ui.content) if isinstance(w, ttk.Radiobutton)}
         field, = [w for w in widgets(ui.content) if isinstance(w, ttk.Entry)]
-        submit = next(w for w in widgets(ui.content) if isinstance(w, ttk.Button) and w.cget("text") == "Создать расследование")
+        submit = next(w for w in widgets(ui.content) if isinstance(w, ttk.Button) and w.cget("text") == "Create investigation")
         assert field.instate(["disabled"])
         submit.invoke()
         modes["ollama"].invoke()
@@ -95,8 +95,11 @@ def test_report_reference_opens_matching_snapshot_line(monkeypatch, desktop_root
     try:
         ui.run(run_id, ui.connection, run)
         report = next(w for w in widgets(ui.content) if isinstance(w, tk.Text))
-        assert "Возможна задержка БД" in report.get("1.0", "end")
-        assert "Проверить время ответа БД" in report.get("1.0", "end")
+        content = report.get("1.0", "end")
+        assert "AI report" in content and "Confidence: low" in content
+        assert "Next steps" in content and "Line 17" in content
+        assert "Возможна задержка БД" in content
+        assert "Проверить время ответа БД" in content
         callbacks["line-17"](None)
         deadline = time.monotonic() + 3
         while ui.busy and time.monotonic() < deadline:
@@ -153,20 +156,20 @@ def test_login_role_change_and_logout(monkeypatch, desktop_root):
         assert password.cget("show")
         username.insert(0, "alex")
         password.insert(0, "sample")
-        buttons()["Войти"].invoke()
+        buttons()["Sign in"].invoke()
         assert password.get() == ""
         wait()
         assert "viewer" in ui.server.cget("text")
-        assert "Новый инцидент" not in buttons()
+        assert "New incident" not in buttons()
         profile["role"] = "engineer"
-        buttons()["Обновить"].invoke()
+        buttons()["Refresh"].invoke()
         wait()
         assert "engineer" in ui.server.cget("text")
-        assert "Новый инцидент" in buttons()
+        assert "New incident" in buttons()
         ui.server.invoke()
         wait()
         assert calls[-1] == "/api/v1/auth/logout"
         assert ui.api is None
-        assert "Войти" in buttons()
+        assert "Sign in" in buttons()
     finally:
         ui.close()

@@ -30,6 +30,8 @@ worker = [
 ]
 
 desktop = [
+    "asyncssh[bcrypt]>=2.24,<3",
+    "keyring>=25.6,<27",
     "httpx>=0.27,<1",
 ]
 

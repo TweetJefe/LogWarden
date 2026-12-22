@@ -192,7 +192,7 @@ async def save_cost(
             .returning(Investigation.id)
         )
         if saved is None:
-            raise ReportGenerationError("Срок выполнения задания истёк.")
+            raise ReportGenerationError("The job deadline expired.")
         result = await apply_period_cost(session, change) if change.periods.enabled else None
         if isinstance(result, BudgetRefusal):
             await session.rollback()
@@ -285,7 +285,7 @@ async def process_one(
                 api_analyzer = route(analyze_api, Stage.API)
                 root_cause_analyzer = route(analyze_root_cause, Stage.INVESTIGATOR)
                 if asyncio.get_running_loop().time() >= claim.lease_deadline:
-                    raise ReportGenerationError("Срок выполнения задания истёк.")
+                    raise ReportGenerationError("The job deadline expired.")
                 lease_timeout = asyncio.timeout_at(claim.lease_deadline)
                 try:
                     async with lease_timeout:
@@ -299,7 +299,7 @@ async def process_one(
                 except TimeoutError:
                     if not lease_timeout.expired():
                         raise
-                    raise ReportGenerationError("Срок выполнения задания истёк.") from None
+                    raise ReportGenerationError("The job deadline expired.") from None
                 finally:
                     analysis.agent_metrics = trace.snapshot()
                 analysis.fallback_reason = state.fallback_reason

@@ -26,23 +26,23 @@ def run_changes(run, data):
 
 def show_run_form(ui, incident_id, back, *, service_name="", run=None):
     cancel = partial(ui.run, run.id, back) if run else back
-    ui.screen("Настройки расследования" if run else "Новое расследование", cancel)
+    ui.screen("Investigation settings" if run else "New investigation", cancel)
     if service_name:
         ttk.Label(ui.content, text=service_name, style="Muted.TLabel").pack(anchor="w", pady=(0, 5))
     bar = actions(ui)
     book = ttk.Notebook(ui.content)
     book.pack(fill="both", expand=True)
-    main = tab(book, "Основная модель")
+    main = tab(book, "Primary model")
     mode = tk.StringVar(master=main, value="local")
     local = tk.BooleanVar(master=main, value=bool(run and run.local_only))
-    labels = {"local": "Локальный разбор без ИИ", **PROVIDERS}
+    labels = {"local": "Local analysis without AI", **PROVIDERS}
     has_profiles = getattr(ui.api, "profile", None) is not None and ui.api.allows(Permission.MODEL_PROFILE_READ)
     if has_profiles:
-        labels["profile"] = "Сохранённый профиль"
+        labels["profile"] = "Saved profile"
     for i, (value, label) in enumerate(labels.items()):
         button = ttk.Radiobutton(main, text=label, variable=mode, value=value)
         button.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 14), pady=2)
-    model = field(main, "Идентификатор модели", "")
+    model = field(main, "Model ID", "")
     selectors = {}
     options = []
     profiles = {}
@@ -53,17 +53,17 @@ def show_run_form(ui, incident_id, back, *, service_name="", run=None):
         return widget
 
     if has_profiles:
-        primary = selector(main, "profile", "Профиль", "Выберите профиль", run.model_profile_id if run else None)
-        agents = tab(book, "Агенты")
+        primary = selector(main, "profile", "Profile", "Select a profile", run.model_profile_id if run else None)
+        agents = tab(book, "Agents")
         for stage, name in AGENTS.items():
-            selector(agents, stage, name, "Основная модель", run.agent_profile_ids.get(stage) if run else None)
-        hint(agents, "Профиль заменяет основную модель только для этого агента. Состав агентов задаётся на сервере.")
-        reserve = tab(book, "Резерв")
+            selector(agents, stage, name, "Primary model", run.agent_profile_ids.get(stage) if run else None)
+        hint(agents, "A profile overrides the primary model for this agent only. The server determines which agents run.")
+        reserve = tab(book, "Fallback")
         previous = run.fallback_profile_ids if run else []
         for i in range(3):
-            selector(reserve, i, f"Резерв {i + 1}", "Не выбран", previous[i] if i < len(previous) else None)
-        hint(reserve, "Профили проверяются по порядку. При сбое любой агент может передать подготовленные данные "
-                      "следующей модели. Используйте только доверенные подключения.")
+            selector(reserve, i, f"Fallback {i + 1}", "None selected", previous[i] if i < len(previous) else None)
+        hint(reserve, "Profiles are tried in order. If a request fails, any agent may send the prepared data "
+                      "to the next model. Use only trusted connections.")
 
     help_text = ttk.Label(main, wraplength=585, style="Muted.TLabel")
     help_text.grid(row=main.grid_size()[1], column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -86,10 +86,10 @@ def show_run_form(ui, incident_id, back, *, service_name="", run=None):
                 book.tab(page, state="disabled" if mode.get() == "local" else "normal")
         ui.notice.set("")
         if mode.get() == "local":
-            help_text.configure(text="Ошибки собираются из логов без вызова модели. Назначения и резерв не используются.")
+            help_text.configure(text="Errors are collected from logs without calling a model. Agent assignments and fallbacks are ignored.")
         else:
-            help_text.configure(text="Агенты могут отправить моделям фрагменты логов, сведения о коммитах и HTTP-запросах. "
-                                "Режим «Только локальные модели» нельзя отключить после сохранения.")
+            help_text.configure(text="Agents may send log excerpts, commit details, and HTTP request data to models. "
+                                "You cannot turn off “Local models only” after saving.")
 
     def load(items):
         available = [p for p in items if p.is_enabled and p.provider_enabled]
@@ -98,19 +98,19 @@ def show_run_form(ui, incident_id, back, *, service_name="", run=None):
         for widget, first, selected in selectors.values():
             values = [first, *(profile_label(p) for p in available)]
             if selected and selected not in profiles:
-                values.append("Недоступен · замените профиль")
+                values.append("Unavailable · replace profile")
             widget.configure(values=values)
             widget.current(options.index(selected) + 1 if selected in profiles else len(values) - 1 if selected else 0)
         if not available:
-            ui.notice.set("Нет доступных профилей. Можно указать модель вручную.")
+            ui.notice.set("No profiles available. Enter a model manually.")
         elif run and run.model_profile_id:
-            ui.notice.set(f"В расследовании сохранена модель {run.model_provider} / {run.model_name}. "
-                          "В списке показаны текущие настройки профилей.")
+            ui.notice.set(f"This investigation uses {run.model_provider} / {run.model_name}. "
+                          "The list shows current profile settings.")
 
     def selection(name):
         index = selectors[name][0].current()
         if not 0 <= index <= len(options):
-            raise ValueError("Замените недоступный профиль или уберите его из настроек.")
+            raise ValueError("Replace the unavailable profile or remove it from the settings.")
         return options[index - 1] if index else None
 
     def build():
@@ -121,22 +121,22 @@ def show_run_form(ui, incident_id, back, *, service_name="", run=None):
         if provider == "profile":
             args["model_profile_id"] = selection("profile")
             if not args["model_profile_id"]:
-                raise ValueError("Выберите основной профиль.")
+                raise ValueError("Select a primary profile.")
         else:
             if not model.get().strip():
-                raise ValueError(f"Введите идентификатор модели ({PROVIDERS.get(provider, provider)}).")
+                raise ValueError(f"Enter a model ID ({PROVIDERS.get(provider, provider)}).")
             args.update(model_provider=provider, model_name=model.get().strip())
         if has_profiles:
             overrides = {stage: value for stage in AGENTS if (value := selection(stage))}
             backups = [value for i in range(3) if (value := selection(i))]
             used = set(overrides.values()) | {args.get("model_profile_id")}
             if len(set(backups)) != len(backups) or used.intersection(backups):
-                raise ValueError("Резервные профили должны отличаться друг от друга и от основных.")
+                raise ValueError("Fallback profiles must be distinct from each other and from the primary profiles.")
             if local.get() and any(profiles[key].provider_type == "openrouter" for key in used.union(backups) if key):
-                raise ValueError("В локальном режиме недоступны профили OpenRouter.")
+                raise ValueError("OpenRouter profiles are unavailable in local mode.")
             args.update(agent_profile_ids=overrides, fallback_profile_ids=backups)
         if local.get() and provider == "openrouter":
-            raise ValueError("В локальном режиме выберите Ollama или локальный OpenAI-совместимый сервер.")
+            raise ValueError("For local mode, select Ollama or a local OpenAI-compatible server.")
         return InvestigationCreate(**args)
 
     def save():
@@ -147,21 +147,21 @@ def show_run_form(ui, incident_id, back, *, service_name="", run=None):
             if run:
                 patch = run_changes(run, data)
                 if patch is None:
-                    ui.notice.set("Нет изменений для сохранения.")
+                    ui.notice.set("No changes to save.")
                     return
                 work = partial(ui.api.update_run, run.id, patch)
             else:
                 work = partial(ui.api.create_run, data)
         except ValidationError:
-            ui.notice.set("Проверьте выбранные профили и идентификатор модели.")
+            ui.notice.set("Check the selected profiles and model ID.")
             return
         except ValueError as exc:
             ui.notice.set(str(exc))
             return
         ui.request(work, lambda saved: ui.run(saved.id, back))
 
-    submit = ui.button("Сохранить" if run else "Создать расследование", save, bar, primary=True)
-    toggle = ttk.Checkbutton(bar, text="Только локальные модели", variable=local)
+    submit = ui.button("Save" if run else "Create investigation", save, bar, primary=True)
+    toggle = ttk.Checkbutton(bar, text="Local models only", variable=local)
     toggle.pack(side="left", padx=10)
     if run and run.local_only:
         toggle.state(["disabled"])

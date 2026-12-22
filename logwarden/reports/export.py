@@ -22,9 +22,8 @@ class ReportFormat(StrEnum):
         return f"logwarden-{investigation_id}{self.extension}"
 
 
-SOURCES = {"investigator": "Возможные причины", "log": "Логи", "git": "Git", "api": "API"}
-STATUSES = {"completed": "Анализ завершён", "skipped": "Анализ пропущен", "failed": "Ошибка"}
-CONFIDENCE = {"low": "низкая", "medium": "средняя", "high": "высокая"}
+SOURCES = {"investigator": "Possible causes", "log": "Logs", "git": "Git", "api": "API"}
+STATUSES = {"completed": "Analysis completed", "skipped": "Analysis skipped", "failed": "Failed"}
 
 
 def _plain(value: str) -> str:
@@ -37,16 +36,16 @@ def _markdown(report: Report) -> str:
     lines = [
         f"# LogWarden · {_plain(context.service_name)}",
         "",
-        f"- Расследование · `{context.investigation_id}`",
+        f"- Investigation · `{context.investigation_id}`",
     ]
     if context.incident_id is not None:
-        lines.append(f"- Инцидент · `{context.incident_id}`")
+        lines.append(f"- Incident · `{context.incident_id}`")
     lines.extend([
-        f"- Период · {context.window_start.isoformat()} — {context.window_end.isoformat()}",
+        f"- Time range · {context.window_start.isoformat()} — {context.window_end.isoformat()}",
         "",
     ])
     if report.assessment == "insufficient_evidence":
-        lines.extend(["Недостаточно данных для гипотезы о причине сбоя.", ""])
+        lines.extend(["Insufficient evidence to suggest a cause.", ""])
 
     for section in report.sections:
         lines.extend([
@@ -61,16 +60,16 @@ def _markdown(report: Report) -> str:
                 for ref in finding.evidence_ids
             )
             lines.extend([
-                f"### Гипотеза {number}",
+                f"### Hypothesis {number}",
                 "",
                 _plain(finding.explanation),
                 "",
-                f"- Уверенность · {CONFIDENCE[finding.confidence]}",
-                f"- Доказательства · {references}",
+                f"- Confidence · {finding.confidence}",
+                f"- Evidence · {references}",
                 "",
             ])
     if report.next_steps:
-        lines.extend(["## Что проверить дальше", ""])
+        lines.extend(["## Next steps", ""])
         lines.extend(f"{i}. {_plain(step)}" for i, step in enumerate(report.next_steps, 1))
     return "\n".join(lines).rstrip() + "\n"
 

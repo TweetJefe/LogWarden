@@ -20,11 +20,11 @@ async def test_markdown_preserves_references_without_copying_raw_data():
     markdown = render_report(report, ReportFormat.MARKDOWN).decode("utf-8")
     assert markdown.startswith("# LogWarden · payments")
     assert str(state.context.investigation_id) in markdown
-    assert "Инцидент ·" not in markdown
+    assert "Incident ·" not in markdown
     assert state.context.window_start.isoformat() in markdown
     assert "`log:1`" in markdown and f"`git:{SHA}`" in markdown
-    assert "Уверенность · низкая" in markdown
-    assert markdown.index("Возможные причины") < markdown.index("## Логи") < markdown.index("## Git")
+    assert "Confidence · low" in markdown
+    assert markdown.index("Possible causes") < markdown.index("## Logs") < markdown.index("## Git")
     assert all(markdown.count(step) == 1 for step in report.next_steps)
     for file_format in ReportFormat:
         body = render_report(report, file_format).decode("utf-8")
@@ -39,7 +39,7 @@ async def test_export_is_repeatable_and_keeps_structured_json():
     assert raw == render_report(report, ReportFormat.JSON)
     assert Report.model_validate_json(raw) == report
     markdown = render_report(report, ReportFormat.MARKDOWN).decode("utf-8")
-    assert "Возможные причины · Ошибка" in markdown
+    assert "Possible causes · Failed" in markdown
     assert "private provider details" not in markdown
 
 
@@ -48,8 +48,8 @@ async def test_insufficient_evidence_exports_reason_and_guidance():
     state = await run_investigation(snapshot([]), AsyncMock(), incident_id=incident_id)
     markdown = render_report(state.final_report, ReportFormat.MARKDOWN).decode("utf-8")
     assert str(incident_id) in markdown
-    assert "Недостаточно данных" in markdown and "Логи · Анализ пропущен" in markdown
-    assert "### Гипотеза" not in markdown
+    assert "Insufficient evidence" in markdown and "Logs · Analysis skipped" in markdown
+    assert "### Hypothesis" not in markdown
     assert state.report.next_steps[0] in markdown
 
 
@@ -104,7 +104,7 @@ async def test_desktop_save_cancel_wrong_extension_and_write_failure(desktop_roo
         with monkeypatch.context() as patch:
             patch.setattr(Path, "replace", fail_replace)
             ui.save_report(report, ReportFormat.JSON)
-        assert "Не удалось сохранить" in ui.notice.get()
+        assert "Could not save" in ui.notice.get()
         assert target.read_bytes() == b"existing"
         assert list(tmp_path.iterdir()) == [target]
     finally:

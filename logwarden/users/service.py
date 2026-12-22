@@ -8,7 +8,7 @@ from logwarden.audit.service import AuditService
 from logwarden.auth.exceptions import PermissionDeniedError
 from logwarden.auth.passwords import PasswordService
 from logwarden.auth.repository import AuthRepository
-from logwarden.users.enums import UserRole
+from logwarden.users.enums import AdminBootstrapStatus, UserRole
 from logwarden.users.exceptions import LastActiveAdminError, UsernameTakenError, UserNotFoundError
 from logwarden.users.models import User
 from logwarden.users.repository import UserRepository
@@ -41,23 +41,42 @@ class UserService:
         )
 
         async with self.repository.session.begin():
-            user = await self.repository.create(
-                username=data.username,
-                password_hash=hashed_password,
-                role=role,
-            )
+            return await self._insert_user(data.username, hashed_password, role, actor_id)
 
-            if user is None:
-                raise UsernameTakenError(
-                    "Username is already in use"
-                )
-            self.audit_service.record(
-                AuditAction.USER_CREATED,
-                actor_id=actor_id,
-                target_user_id=user.id,
-                details=AuditDetails(username=user.username, role=user.role, is_active=user.is_active),
+    async def bootstrap_admin(self, data: UserCreate | None = None) -> AdminBootstrapStatus:
+        if data is None:
+            async with self.repository.session.begin():
+                return await self.repository.bootstrap_status()
+
+        password_hash = await self.password_service.hash_password(data.password.get_secret_value())
+        async with self.repository.session.begin():
+            await self.repository.lock_for_bootstrap()
+            status = await self.repository.bootstrap_status()
+            if status != AdminBootstrapStatus.REQUIRED:
+                return status
+            await self._insert_user(data.username, password_hash, UserRole.ADMIN, None)
+            return AdminBootstrapStatus.CREATED
+
+    async def _insert_user(
+        self, username: str, hashed_password: str, role: UserRole, actor_id: UUID | None,
+    ) -> UserResponse:
+        user = await self.repository.create(
+            username=username,
+            password_hash=hashed_password,
+            role=role,
+        )
+
+        if user is None:
+            raise UsernameTakenError(
+                "Username is already in use"
             )
-            return UserResponse.model_validate(user)
+        self.audit_service.record(
+            AuditAction.USER_CREATED,
+            actor_id=actor_id,
+            target_user_id=user.id,
+            details=AuditDetails(username=user.username, role=user.role, is_active=user.is_active),
+        )
+        return UserResponse.model_validate(user)
 
     async def get_users(
         self,

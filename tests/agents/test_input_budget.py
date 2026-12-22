@@ -103,8 +103,8 @@ async def test_optional_agents_can_be_skipped_without_losing_log_report(monkeypa
         assert step.http_attempts == step.input_bytes == 0
     assert investigator.status == "skipped" and investigator.blocked_input_bytes is None
     display = format_agent_metrics(metrics)
-    assert f"Объём запросов {size} из {size} байт" in display
-    assert "превышает остаток лимита" in display
+    assert f"Request size {size} of {size} bytes" in display
+    assert "exceeds the remaining allowance" in display
 
 
 def test_worker_settings_and_existing_metrics(monkeypatch):
@@ -118,4 +118,4 @@ def test_worker_settings_and_existing_metrics(monkeypatch):
         "steps": [{"stage": "log", "status": "completed", "http_attempts": 1, "duration_ms": 8}],
     })
     assert old.max_input_bytes is None and old.steps[0].input_bytes is None
-    assert "байт" not in format_agent_metrics(old)
+    assert "bytes" not in format_agent_metrics(old)

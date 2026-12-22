@@ -45,9 +45,9 @@ async def test_parallel_costs_are_exact_and_isolated(monkeypatch):
     result = first.snapshot()
     assert result.cost == ReportedCost(credits=Decimal("0.3"), attempts=2)
     assert [step.cost.credits for step in result.steps] == [Decimal("0.1"), Decimal("0.2")]
-    assert "OpenRouter · 0,3 кред." in format_agent_metrics(result)
+    assert "OpenRouter · 0.3 credits" in format_agent_metrics(result)
     assert second.snapshot().cost == ReportedCost(credits=Decimal(0), attempts=1)
-    assert "OpenRouter · 0 кред." in format_agent_metrics(second.snapshot())
+    assert "OpenRouter · 0 credits" in format_agent_metrics(second.snapshot())
     encoded = result.model_dump_json()
     assert AnalysisMetrics.model_validate_json(encoded) == result
     assert "upstream_inference_cost" not in encoded and "done" not in encoded
@@ -77,7 +77,7 @@ async def test_retry_coverage_excludes_blocked_requests(monkeypatch, known):
     assert result.cost == log.cost
     assert result.cost.attempts == (2 if known else 1)
     assert result.cost.credits == Decimal("0.06" if known else "0.01")
-    assert ("данные по 1 из 2 попыток" in format_agent_metrics(result)) == (not known)
+    assert ("1 of 2 attempts reported" in format_agent_metrics(result)) == (not known)
 
 
 async def test_invalid_output_keeps_reported_cost(monkeypatch):
@@ -90,7 +90,7 @@ async def test_invalid_output_keeps_reported_cost(monkeypatch):
         await analyze(trace, Stage.LOG)
     result = trace.snapshot()
     assert result.cost == ReportedCost(credits=Decimal("0.00000012"), attempts=1)
-    assert "0,00000012 кред." in format_agent_metrics(result)
+    assert "0.00000012 credits" in format_agent_metrics(result)
     assert "private output" not in result.model_dump_json()
 
 
@@ -115,5 +115,5 @@ def test_existing_metrics_distinguish_unknown_cost_from_no_requests():
         "steps": [{"stage": "log", "status": "completed", "http_attempts": 1, "duration_ms": 8}],
     })
     assert old.cost is None and old.steps[0].cost is None
-    assert "OpenRouter · стоимость неизвестна" in format_agent_metrics(old)
-    assert "стоимость" not in format_agent_metrics(AnalysisTrace().snapshot())
+    assert "OpenRouter · cost unknown" in format_agent_metrics(old)
+    assert "cost" not in format_agent_metrics(AnalysisTrace().snapshot())

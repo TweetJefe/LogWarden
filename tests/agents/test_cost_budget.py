@@ -71,7 +71,7 @@ async def test_exact_limit_keeps_unknown_reserve_and_releases_free_response(monk
     blocked = result.steps[-1]
     assert blocked.blocked_cost == estimate
     assert blocked.http_attempts == blocked.accounted_output_tokens == blocked.input_bytes == 0
-    assert "недостаточно средств" in format_agent_metrics(result)
+    assert "insufficient funds" in format_agent_metrics(result)
     assert AnalysisMetrics.model_validate_json(result.model_dump_json()) == result
 
 
@@ -135,7 +135,7 @@ async def test_reported_overrun_stops_later_requests(monkeypatch, estimate):
         await ask(trace, Stage.API)
     result = trace.snapshot()
     assert result.accounted_cost == result.cost.credits == 1
-    assert "превысил лимит" in format_agent_metrics(result)
+    assert "exceeded the investigation budget" in format_agent_metrics(result)
 
 
 async def test_insufficient_credit_preserves_partial_report(monkeypatch):
@@ -170,7 +170,7 @@ async def test_disabled_budget_and_legacy_metrics(transport):
     assert "max_price" not in json.loads(requests[0].content).get("provider", {})
     old = AnalysisMetrics.model_validate({"duration_ms": 1, "steps": []})
     assert old.max_cost is None and old.accounted_cost is None
-    assert "Бюджет расследования" not in format_agent_metrics(old)
+    assert "Investigation budget" not in format_agent_metrics(old)
 
 
 @pytest.mark.parametrize("period", ["day", "month"])

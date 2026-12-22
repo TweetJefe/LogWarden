@@ -5,9 +5,9 @@ from logwarden.users.enums import UserRole
 
 PROVIDERS = {"openrouter": "OpenRouter", "ollama": "Ollama", "openai-compatible": "OpenAI-compatible"}
 ROLES = {
-    "Администратор": UserRole.ADMIN,
-    "Инженер": UserRole.ENGINEER,
-    "Наблюдатель": UserRole.VIEWER,
+    "Administrator": UserRole.ADMIN,
+    "Engineer": UserRole.ENGINEER,
+    "Viewer": UserRole.VIEWER,
 }
 
 INK = "#172d32"

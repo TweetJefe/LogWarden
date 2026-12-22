@@ -10,8 +10,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from tests.e2e.runtime import run_stack
-
 
 @dataclass(frozen=True)
 class Stack:
@@ -25,6 +23,8 @@ def stack(tmp_path_factory):
     url = os.getenv("LOGWARDEN_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to run the E2E tests")
+
+    from tests.e2e.runtime import run_stack
 
     workspace = tmp_path_factory.mktemp("logwarden")
     schema = "test_e2e_" + uuid4().hex

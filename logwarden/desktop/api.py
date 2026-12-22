@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from ipaddress import ip_address
 from threading import Lock
 from uuid import UUID
@@ -31,6 +32,14 @@ class ApiError(Exception):
     pass
 
 
+class InvalidLogin(ApiError):
+    pass
+
+
+class RateLimited(ApiError):
+    pass
+
+
 class SessionExpired(ApiError):
     pass
 
@@ -40,15 +49,20 @@ class AccessDenied(ApiError):
 
 
 class DesktopApi:
-    def __init__(self, address: str, *, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self, address: str, *, transport: httpx.BaseTransport | None = None,
+        connected: Callable[[], bool] | None = None,
+    ):
+        self._connected = connected
         try:
             url = httpx.URL(address.strip())
         except httpx.InvalidURL as exc:
-            raise ApiError("Некорректный адрес сервера.") from exc
+            raise ApiError("Invalid server address.") from exc
         if url.scheme not in {"https", "http"} or not url.host or url.userinfo or url.query or url.fragment:
-            raise ApiError("Введите адрес API в формате http://localhost:8000 или https://server/logwarden.")
+            raise ApiError("Enter an API URL such as http://localhost:8000 or https://server/logwarden.")
         self.address = str(url).rstrip("/").removesuffix(API_PREFIX)
         self.transport = transport
+        self._trust_env = url.host != "127.0.0.1"
 
         self._lock = Lock()
         self._tokens: TokenResponse | None = None
@@ -57,20 +71,24 @@ class DesktopApi:
     def _send(self, method, path, *, public_root=False, **kwargs):
         base_url = self.address if public_root else self.address + API_PREFIX
         try:
-            with httpx.Client(base_url=base_url + "/", timeout=10, transport=self.transport) as client:
+            with httpx.Client(
+                base_url=base_url + "/", timeout=10, transport=self.transport, trust_env=self._trust_env,
+            ) as client:
+                if self._connected is not None and not self._connected():
+                    raise SessionExpired("SSH connection closed. Reconnect to the server.")
                 return client.request(method, path, **kwargs)
         except httpx.RequestError as exc:
-            raise ApiError("Сервер недоступен. Проверьте адрес, соединение и работу API.") from exc
+            raise ApiError("Server unavailable. Check the address, network connection, and API status.") from exc
 
     @staticmethod
     def _parse(response, schema, *, sensitive=False):
         if response.status_code == 403:
-            raise AccessDenied("Недостаточно прав для этого действия.")
+            raise AccessDenied("You do not have permission to perform this action.")
         if response.status_code == 429:
             wait = response.headers.get("Retry-After", "")
             if wait.isdecimal() and len(wait) <= 5:
-                raise ApiError(f"Слишком много попыток. Повторите через {wait} с.")
-            raise ApiError("Слишком много попыток. Попробуйте позже.")
+                raise RateLimited(f"Too many attempts. Try again in {wait} s.")
+            raise RateLimited("Too many attempts. Try again later.")
         if not response.is_success:
             detail = response.reason_phrase
             try:
@@ -80,35 +98,35 @@ class DesktopApi:
             except ValueError:
                 pass
             messages = {
-                BLOCKED_MESSAGE: "Разрешены только локальные модели. Проверьте подключение и резервные профили.",
-                "Provider connection not found": "Подключение не найдено. Обновите список.",
-                "Provider name already exists": "Подключение с таким именем уже есть.",
-                "Provider connection is used by a model profile": "Сначала перенесите или удалите профили подключения.",
-                "Invalid provider request": "Проверьте адрес, ключ, режим ответа и лимиты.",
-                "Provider key storage unavailable": "Проверьте PROVIDER_ENCRYPTION_KEY на сервере.",
+                BLOCKED_MESSAGE: "Only local models are allowed. Check the connection and fallback profiles.",
+                "Provider connection not found": "Connection not found. Refresh the list.",
+                "Provider name already exists": "A connection with this name already exists.",
+                "Provider connection is used by a model profile": "Move or delete the profiles using this connection first.",
+                "Invalid provider request": "Check the URL, API key, response format, and limits.",
+                "Provider key storage unavailable": "Check PROVIDER_ENCRYPTION_KEY on the server.",
                 "Clear the stored API key before changing the provider or endpoint":
-                    "При смене адреса или провайдера замените либо удалите сохранённый ключ.",
-                "Model profile not found": "Профиль модели не найден. Обновите список.",
-                "Model profile name already exists": "Профиль с таким именем уже есть.",
-                "Model profile or provider is disabled": "Профиль модели или подключение отключено.",
-                "Model profile or provider is no longer available": "Проверьте профили и подключения перед запуском.",
-                "Choose a local Ollama model": "Выберите локальную модель Ollama.",
-                "A primary profile cannot also be a fallback": "Основной профиль нельзя использовать как резервный.",
-                "Service not found": "Сервис не найден. Обновите список.",
-                "Service already exists in this environment": "Сервис с таким именем уже есть в этом окружении.",
-                "Service has related incidents and cannot be deleted": "У сервиса есть инциденты. Удаление недоступно.",
+                    "Replace or remove the saved key when changing the URL or provider.",
+                "Model profile not found": "Model profile not found. Refresh the list.",
+                "Model profile name already exists": "A profile with this name already exists.",
+                "Model profile or provider is disabled": "The model profile or connection is disabled.",
+                "Model profile or provider is no longer available": "Check the profiles and connections before starting.",
+                "Choose a local Ollama model": "Select a local Ollama model.",
+                "A primary profile cannot also be a fallback": "The primary profile cannot also be a fallback.",
+                "Service not found": "Service not found. Refresh the list.",
+                "Service already exists in this environment": "A service with this name already exists in this environment.",
+                "Service has related incidents and cannot be deleted": "This service has incidents and cannot be deleted.",
                 "Cannot change the name or environment of a service with incidents":
-                    "У сервиса есть инциденты. Имя и окружение менять нельзя.",
-                "Invalid log path under LOG_SOURCE_ROOT": "Проверьте путь к файлу в каталоге логов сервера.",
-                "Detection rule not found": "Правило не найдено. Обновите список.",
-                "Rule name already exists for this service": "У сервиса уже есть правило с таким названием.",
-                "Provide level or status_code": "Укажите уровень лога или HTTP-код.",
-                "Username is already in use": "Это имя пользователя уже занято.",
-                "At least one active administrator is required": "Нужен хотя бы один активный администратор.",
-                "User not found": "Пользователь не найден.",
-                "Active session not found": "Сессия уже завершена. Обновите список.",
-                "Invalid password change request": "Проверьте текущий и новый пароли.",
-                "Invalid user request": "Проверьте данные пользователя.",
+                    "This service has incidents. Its name and environment cannot be changed.",
+                "Invalid log path under LOG_SOURCE_ROOT": "Check the file path in the server's log directory.",
+                "Detection rule not found": "Rule not found. Refresh the list.",
+                "Rule name already exists for this service": "A rule with this name already exists for this service.",
+                "Provide level or status_code": "Specify a log level or HTTP status code.",
+                "Username is already in use": "This username is already taken.",
+                "At least one active administrator is required": "At least one administrator must remain active.",
+                "User not found": "User not found.",
+                "Active session not found": "This session has already ended. Refresh the list.",
+                "Invalid password change request": "Check the current and new passwords.",
+                "Invalid user request": "Check the user details.",
             }
             fallback = f"HTTP {response.status_code}" if sensitive else f"HTTP {response.status_code} · {detail}"
             raise ApiError(messages.get(detail, fallback))
@@ -117,11 +135,16 @@ class DesktopApi:
         try:
             return TypeAdapter(schema).validate_json(response.content)
         except ValidationError:
-            raise ApiError("Ответ сервера не соответствует формату LogWarden.") from None
+            raise ApiError("The server returned an unexpected response format.") from None
 
     def check(self):
         if self._parse(self._send("GET", "health", public_root=True), dict).get("status") != "ok":
-            raise ApiError("Сервер не подтвердил готовность.")
+            raise ApiError("The server is not ready.")
+
+    def check_ready(self):
+        self.check()
+        if self._parse(self._send("GET", "ready", public_root=True), dict).get("status") != "ready":
+            raise ApiError("Database is not ready.")
 
     def login(self, username: str, password: str):
         url = httpx.URL(self.address)
@@ -131,14 +154,14 @@ class DesktopApi:
             except ValueError:
                 local = False
             if not local:
-                raise ApiError("Для входа на удалённый сервер используйте HTTPS.")
+                raise ApiError("Use HTTPS to sign in to a remote server.")
         with self._lock:
             self._clear()
             response = self._send("POST", "auth/login", json={"username": username, "password": password})
             if response.status_code == 401:
-                raise ApiError("Неверное имя пользователя или пароль.")
+                raise InvalidLogin("Invalid username or password.")
             if response.status_code == 422:
-                raise ApiError("Проверьте формат имени пользователя и пароля.")
+                raise ApiError("Check the username and password format.")
             self._tokens = self._parse(response, TokenResponse)
             try:
                 self.profile = self._authorized("GET", "auth/me", UserResponse)
@@ -161,7 +184,7 @@ class DesktopApi:
 
     def _authorized(self, method, path, schema, **kwargs):
         if self._tokens is None:
-            raise SessionExpired("Войдите в LogWarden.")
+            raise SessionExpired("Sign in to LogWarden.")
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._tokens.access_token}"}
             response = self._send(method, path, headers=headers, **kwargs)
@@ -174,7 +197,7 @@ class DesktopApi:
                 except ValueError:
                     detail = None
                 if isinstance(detail, dict) and detail.get("detail") == "Invalid username or password":
-                    raise ApiError("Неверный текущий пароль.")
+                    raise ApiError("Incorrect current password.")
             if attempt:
                 break
             refresh = self._tokens.refresh_token
@@ -184,7 +207,7 @@ class DesktopApi:
             except ApiError:
                 break
         self._clear()
-        raise SessionExpired("Не удалось обновить сессию. Войдите снова.")
+        raise SessionExpired("Could not refresh the session. Sign in again.")
 
     def request(self, method, path, schema, **kwargs):
         with self._lock:
@@ -314,7 +337,7 @@ class DesktopApi:
         while True:
             page = self.request("GET", path, list[schema], params={"offset": len(items), "limit": 100})
             if any(row.id in seen for row in page):
-                raise ApiError("Список изменился. Обновите его ещё раз.")
+                raise ApiError("The list has changed. Refresh it again.")
             items.extend(page)
             if len(page) < 100:
                 return items

@@ -81,7 +81,7 @@ async def apply_period_cost(session: AsyncSession, change: CostChange) -> date |
             update(OpenRouterSpend).where(*key).values(accounted_cost=amount).returning(OpenRouterSpend.accounted_cost)
         )
         if saved is None:
-            raise ReportGenerationError("Не найден период резерва OpenRouter.")
+            raise ReportGenerationError("OpenRouter reservation period not found.")
         if limit is not None and saved * 100 >= limit * change.periods.warning_percent:
             await notify_budget(session, period, start, limit, saved)
     return day
