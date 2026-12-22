@@ -1,0 +1,9 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && npm run build:bridge"
+  },
+  "bundle": {
+    "active": true,
+    "externalBin": ["binaries/logwarden-bridge"]
+  }
+}

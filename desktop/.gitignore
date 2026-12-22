@@ -4,6 +4,7 @@ coverage/
 *.tsbuildinfo
 *.local
 *.log
+src-tauri/binaries/
 src-tauri/target/
 src-tauri/gen/
 .DS_Store
