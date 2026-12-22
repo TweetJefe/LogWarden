@@ -1,13 +1,14 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from 'react'
-import { ArrowLeft, ArrowUpRight, Check, Globe, Pencil, Plus, RefreshCw, Server as ServerIcon, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, Globe, Wrench, Pencil, Plus, RefreshCw, Server as ServerIcon, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { Button, Dialog, Segments } from '../../shared/ui'
 import { call, address, ClientError, type Draft, type Server, type Session } from '../../shared/client'
+import { Maintenance } from '../admin/Maintenance'
 import { Console } from '../operations/Console'
 import './servers.css'
 
-type Panel = { view: 'edit'; server?: Server } | { view: 'login' | 'remove'; server: Server }
+type Panel = { view: 'edit'; server?: Server } | { view: 'login' | 'remove' | 'maintenance'; server: Server }
 type Run = (action: () => Promise<void>) => Promise<void>
 
 function Field({ label, ...props }: { label: string } & InputHTMLAttributes<HTMLInputElement>) {
@@ -241,6 +242,8 @@ export function Servers({ setConnected }: { setConnected: (connected: boolean) =
                 {server.kind === 'ssh' ? <ServerIcon size={22} /> : <Globe size={22} />}
                 <div className="destination"><strong>{server.name}</strong><span>{address(server)}</span></div>
                 <span className="micro">{t(server.kind)}</span>
+                {server.kind === 'ssh' && <Button variant="icon" aria-label={t('maintenance') + ' ' + server.name}
+                  title={t('maintenance')} onClick={() => open({ view: 'maintenance', server })}><Wrench size={17}/></Button>}
                 <Button variant="icon" aria-label={t('editServer') + ' ' + server.name}
                   onClick={() => open({ view: 'edit', server })}><Pencil size={16} /></Button>
                 <Button variant="icon" aria-label={t('removeServer') + ' ' + server.name}
@@ -256,7 +259,8 @@ export function Servers({ setConnected }: { setConnected: (connected: boolean) =
       {!panel && feedback}
       {!loaded && !busy && <Button variant="outline" onClick={() => void run(load)}>{t('retry')}</Button>}
 
-      {panel && (
+      {panel?.view === 'maintenance' && <Maintenance server={panel.server} close={() => open()}/>}
+      {panel && panel.view !== 'maintenance' && (
         <Dialog title={t(panel.view === 'edit' ? (panel.server ? 'editServer' : 'newServer')
           : panel.view === 'login' ? 'signIn' : 'removeServer')} onClose={() => open()} locked={busy}>
           <fieldset disabled={busy}>

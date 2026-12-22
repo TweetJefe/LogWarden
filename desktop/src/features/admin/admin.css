@@ -1,0 +1,47 @@
+.ops > section > h1 { margin-bottom: 26px; }
+.ops .segments button { flex: 1 1 auto; overflow-wrap: normal; }
+.ops section.account { padding: 0; }
+.ops .account-top { margin-bottom: 10px; }
+.adm-row, .adm-link, .adm-check, .adm-stats { display: flex; align-items: center; gap: 12px; }
+.adm-row {
+  border-top: 1px solid var(--line);
+  padding: 18px 4px;
+  width: 100%;
+  flex-wrap: wrap;
+  text-align: left;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.adm-row > :first-child { flex: 1 1 170px; min-width: 0; }
+.adm-title { text-align: left; }
+.adm-row strong { font-weight: 550; font-size: 16px; letter-spacing: -.025em; }
+.adm-row small, .adm-row p { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
+.adm-row .button { min-height: 36px; }
+.adm-link, .adm-check { font-size: 14px; gap: 8px; }
+.adm-check { cursor: pointer; }
+.adm-check input, .adm-progress progress { accent-color: var(--ink); }
+.adm-check input { width: 16px; height: 16px; }
+.adm-link:hover, .adm-title:hover strong { text-decoration: underline; }
+button.adm-row:enabled:hover { background: var(--surface); }
+.servers button.adm-row:disabled { opacity: 1; cursor: default; }
+.adm-stats { margin: 20px 0 32px; border-block: 1px solid var(--line); padding-block: 22px; flex-wrap: wrap; }
+.adm-stats span { flex: 1 1 120px; color: var(--muted); font-size: 13px; min-width: 0; }
+.adm-stats strong { display: block; font-size: 28px; font-weight: 500; letter-spacing: -.055em; color: var(--ink); margin-top: 4px; }
+.adm-select { font-size: 14px; border: 1px solid var(--outline); border-radius: 12px; padding: 9px 13px; background: var(--canvas); }
+.adm-maintenance, .adm-progress { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.adm-progress { padding-block: 12px; gap: 10px; border-block: 1px solid var(--line); }
+.adm-progress .adm-row { padding-block: 9px; }
+.adm-progress p { white-space: pre-line; }
+.adm-progress progress { width: 100%; }
+dialog:has(.adm-maintenance) { width: min(580px, 94vw); }
+.adm-maintenance code { font-size: 13px; background: transparent; }
+.button.solid.danger { background: var(--open); color: var(--canvas); }
+.ops dialog .dialog-content, dialog:has(.adm-maintenance) .dialog-content { grid-template-columns: minmax(0, 1fr); }
+.op-form fieldset { min-width: 0; }
+@media (max-width: 800px) {
+  .ops aside { align-content: start; }
+  .ops nav { width: 100%; }
+  .adm-row { gap: 8px; }
+  .adm-row > :first-child { flex-basis: 145px; }
+  .ops { grid-template-rows: auto 1fr; }
+}

@@ -203,7 +203,7 @@ class DesktopApi:
                 except ValueError:
                     detail = None
                 if isinstance(detail, dict) and detail.get("detail") == "Invalid username or password":
-                    raise ApiError("Incorrect current password.")
+                    raise InvalidLogin("Incorrect current password.")
             if attempt:
                 break
             refresh = self._tokens.refresh_token

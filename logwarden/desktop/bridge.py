@@ -9,9 +9,11 @@ from logwarden.auth.schemas import LoginRequest
 from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.ssh import AsyncSSHConnector
 from logwarden.deployment.tunnel import verified_tunnel
+from logwarden.desktop.administration import ADMIN_ACTIONS, administration_request
 from logwarden.desktop.api import AccessDenied, ApiError, DesktopApi, InvalidLogin, RateLimited, ResponseError, SessionExpired
+from logwarden.desktop.maintenance_job import MaintenanceJob
 from logwarden.desktop.profiles import Endpoint, Profiles
-from logwarden.desktop.server_profiles import DuplicateProfile, ProfileError
+from logwarden.desktop.server_profiles import DuplicateProfile, ProfileError, ServerProfile
 from logwarden.desktop.workspace import PERMISSIONS, workspace_request
 
 
@@ -21,8 +23,12 @@ class DesktopBridge:
         self.api: DesktopApi | None = None
         self.server = None
         self.resources = AsyncExitStack()
+        self.job: MaintenanceJob | None = None
 
     async def close(self):
+        if self.job:
+            await self.job.close()
+            self.job = None
         api, self.api = self.api, None
         self.server = None
         try:
@@ -71,12 +77,32 @@ class DesktopBridge:
                 raise SessionExpired()
             await asyncio.to_thread(self.api.refresh_profile)
             return self.session()
+        if action in ADMIN_ACTIONS:
+            if not self.api:
+                raise SessionExpired()
+            result = await asyncio.to_thread(administration_request, self.api, request)
+            if not self.api.profile:
+                await self.close()
+            return result
         if action in PERMISSIONS:
             if not self.api:
                 raise SessionExpired()
             return await asyncio.to_thread(workspace_request, self.api, request)
         if self.api:
             raise ValueError("Sign out first")
+        if action == "maintenance":
+            return dict(self.job.view) if self.job else None
+        if action == "reply" and self.job:
+            self.job.reply(request)
+            return dict(self.job.view)
+        if self.job and not self.job.task.done() and action != "servers":
+            raise ValueError("Maintenance in progress")
+        if action == "begin":
+            profile = self.profiles.resolve(request["server"])
+            if not isinstance(profile, ServerProfile):
+                raise ValueError("SSH profile required")
+            self.job = MaintenanceJob(profile, request)
+            return dict(self.job.view)
         if action == "servers":
             return self.profiles.entries()
         if action == "save":

@@ -1,3 +1,4 @@
+import type { Administration } from '../features/admin/types'
 import type { Operations } from '../features/operations/data'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
@@ -17,7 +18,7 @@ export type Session = {
   server: Server
 }
 type Login = { server: Server; passphrase?: string; credentials: { username: string; password: string } }
-type Actions = Operations & {
+type Actions = Operations & Administration & {
   servers: [undefined, Server[]]
   save: [{ server: Draft; previous?: Server }, Server]
   remove: [{ server: Server }, null]

@@ -4,7 +4,7 @@ import { ClientError } from '../../shared/client'
 import { Button } from '../../shared/ui'
 import type { Status } from './data'
 
-export type Screen = { view: 'dashboard' | 'runs' | 'account' }
+export type Screen = { view: 'dashboard' | 'runs' | 'account' | 'monitoring' | 'providers' | 'team' | 'notifications' }
   | { view: 'incidents'; status?: Status }
   | { view: 'incident' | 'run'; id: string }
 

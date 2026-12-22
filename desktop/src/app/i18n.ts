@@ -1,3 +1,4 @@
+import { enAdmin, ruAdmin } from '../features/admin/translations'
 import { enOperations, ruOperations } from '../features/operations/translations'
 import { enServers, ruServers } from '../features/servers/translations'
 import i18n from 'i18next'
@@ -5,6 +6,7 @@ import { initReactI18next } from 'react-i18next'
 import { readPreferences } from './preferences'
 
 const en = {
+  ...enAdmin,
   ...enServers,
   ...enOperations,
   desktop: 'Desktop',
@@ -51,6 +53,7 @@ const en = {
 }
 
 const ru: typeof en = {
+  ...ruAdmin,
   ...ruServers,
   ...ruOperations,
   desktop: 'Десктоп',
