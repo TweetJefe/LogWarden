@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import shlex
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -157,3 +158,25 @@ async def test_private_input_is_sent_over_stdin_with_eof(server):
         result = await session.execute(("check-input",), timeout=5, stdin=secret)
     assert result == CommandResult(0, "", "")
     assert server.commands == ["check-input"]
+
+
+async def test_download_verifies_stream_and_never_overwrites(server, tmp_path):
+    content = bytes(range(256)) * 2049
+    digest = hashlib.sha256(content).hexdigest()
+    source = PurePosixPath("/snapshot.dump")
+    (server.root / source.name).write_bytes(content)
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    target = folder / "result.dump"
+    async with server.connector.connect(server.target) as session:
+        for size, checksum in ((len(content) - 1, digest), (len(content) + 1, digest), (len(content), "0" * 64)):
+            with pytest.raises(SSHError) as error:
+                await session.download(source, target, size=size, sha256=checksum)
+            assert error.value.code == FailureCode.CHECKSUM_MISMATCH
+            assert not list(folder.iterdir())
+        await session.download(source, target, size=len(content), sha256=digest)
+        assert target.read_bytes() == content and list(folder.iterdir()) == [target]
+        target.write_bytes(b"existing")
+        with pytest.raises(FileExistsError):
+            await session.download(source, target, size=len(content), sha256=digest)
+        assert target.read_bytes() == b"existing"

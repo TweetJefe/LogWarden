@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from pydantic import SecretStr
@@ -35,6 +35,8 @@ class RemoteSession(Protocol):
     ) -> CommandResult: ...
 
     async def upload(self, content: bytes, destination: PurePosixPath, *, mode: int = 0o600) -> None: ...
+
+    async def download(self, source: PurePosixPath, destination: Path, *, size: int, sha256: str) -> None: ...
 
 
 class RemoteConnector(Protocol):

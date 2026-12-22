@@ -146,6 +146,17 @@ class ServerChecks:
             log_source_root=log_root, logs_readable=readable, busy_ports=await self._ports(plan), targets=targets,
         )
 
+    async def inspect(self, plan: DeploymentPlan, targets: ResourceTargets = ResourceTargets()) -> ServerDiagnostics:
+        try:
+            platform = (await self._read("uname", "-sm")).split()
+            if len(platform) != 2:
+                raise InvalidProbeResult
+            if platform[0] != "Linux":
+                raise SSHError(FailureCode.UNSUPPORTED_SERVER)
+            return await self._inspect(plan, platform[1], targets)
+        except (InvalidProbeResult, ValidationError):
+            raise SSHError(FailureCode.COMMAND_FAILED) from None
+
     async def run(
         self, state: DeploymentState, *, targets: ResourceTargets = ResourceTargets(),
         confirm_docker: ConfirmDocker | None = None,
@@ -153,12 +164,7 @@ class ServerChecks:
         if state.status != DeploymentStatus.RUNNING or state.step != DeploymentStep.DIAGNOSTICS:
             raise InvalidDeploymentTransition("Server diagnostics require an active diagnostics step")
         try:
-            platform = (await self._read("uname", "-sm")).split()
-            if len(platform) != 2:
-                raise InvalidProbeResult
-            if platform[0] != "Linux":
-                return state.fail(FailureCode.UNSUPPORTED_SERVER)
-            report = await self._inspect(state.plan, platform[1], targets)
+            report = await self.inspect(state.plan, targets)
             if state.plan.update_existing and not report.blockers:
                 installed = await check_update(self.session, report, confirm_docker)
                 if installed is None:

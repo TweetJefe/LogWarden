@@ -1,10 +1,13 @@
 import asyncio
+import hashlib
 import math
+import os
 import shlex
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 import asyncssh
@@ -161,6 +164,26 @@ class AsyncSSHSession:
         if result.exit_status is None:
             raise SSHError(FailureCode.COMMAND_FAILED)
         return CommandResult(exit_code=result.exit_status, stdout=result.stdout, stderr=result.stderr)
+
+    async def download(self, source: PurePosixPath, destination: Path, *, size: int, sha256: str) -> None:
+        if source.anchor != "/" or ".." in source.parts or not source.name or size <= 0:
+            raise ValueError("Invalid backup file")
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError
+        with _translate_errors(FailureCode.TRANSFER_FAILED):
+            async with asyncio.timeout(1800), self._connection.start_sftp_client() as sftp:
+                with NamedTemporaryFile(dir=destination.parent, delete_on_close=False) as local:
+                    digest = hashlib.sha256()
+                    async with await sftp.open(source, "rb") as remote:
+                        while chunk := await remote.read(256 * 1024):
+                            if local.tell() + len(chunk) > size:
+                                raise SSHError(FailureCode.CHECKSUM_MISMATCH)
+                            digest.update(chunk)
+                            await asyncio.to_thread(local.write, chunk)
+                    if local.tell() != size or digest.hexdigest() != sha256:
+                        raise SSHError(FailureCode.CHECKSUM_MISMATCH)
+                    local.close()
+                    os.link(local.name, destination)
 
     async def upload(self, content: bytes, destination: PurePosixPath, *, mode: int = 0o600) -> None:
         if not isinstance(destination, PurePosixPath) or destination.anchor != "/" or not destination.name:

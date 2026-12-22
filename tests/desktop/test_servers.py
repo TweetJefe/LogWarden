@@ -214,3 +214,47 @@ def test_profile_check_does_not_use_account_credentials(desktop, store, profile,
     assert build.call_args.args[-1] is None
     assert session.closed.is_set() and desktop.api is None
     assert "Проверка пройдена" in desktop.notice.get()
+
+
+def test_manage_server_backups(desktop, profile, store, monkeypatch, tmp_path):
+    from logwarden.deployment.backups import Backup, BackupOperation
+
+    store.save(profile)
+    events = []
+    item = Backup(
+        id="a" * 32, created_at=1700000000, kind="manual", version="0.1.0", revision="1234",
+        size=2048, sha256="d" * 64, project="logwarden-" + "e" * 16, environment_digest="a" * 64,
+    )
+    destination = tmp_path / "copy.dump"
+
+    async def run(service, operation, **options):
+        events.append((operation, options))
+        assert not service.allow_sudo and service.plan.server == profile.server
+        assert service.plan.api_port == profile.api_port and service.plan.install_dir == profile.install_dir
+        if operation == BackupOperation.RESTORE:
+            return (item.model_copy(update={"id": "c" * 32, "kind": "safety"}),)
+        return (item,) if operation == BackupOperation.CREATE else ()
+
+    monkeypatch.setattr("logwarden.desktop.backups.BackupService.run", run)
+    monkeypatch.setattr("logwarden.desktop.backups.filedialog.asksaveasfilename", lambda **kwargs: str(destination))
+    click(desktop, "Мои серверы")
+    click(desktop, "Копии")
+    phrase, = widgets(desktop.content, ttk.Entry)
+    assert phrase.cget("show")
+    for caption in ("Загрузить список", "Создать копию", "Скачать"):
+        click(desktop, caption)
+        wait_for(desktop, lambda: not desktop.busy)
+    assert events == [
+        (BackupOperation.LIST, {}), (BackupOperation.CREATE, {}),
+        (BackupOperation.DOWNLOAD, {"backup": item, "destination": destination}),
+    ]
+    click(desktop, "Восстановить")
+    click(desktop, "Заменить базу")
+    assert len(events) == 3
+    code, = widgets(desktop.content, ttk.Entry)
+    code.insert(0, item.id[-8:])
+    click(desktop, "Заменить базу")
+    wait_for(desktop, lambda: not desktop.busy)
+    assert events[-1] == (BackupOperation.RESTORE, {"backup": item, "confirmation": item.id[-8:]})
+    tree, = widgets(desktop.content, ttk.Treeview)
+    assert len(tree.get_children()) == 2 and tree.selection() == ("c" * 32,)

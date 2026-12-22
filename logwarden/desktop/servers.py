@@ -78,7 +78,15 @@ class ServerManager:
         app.button("Добавить", self.edit, actions)
         app.button("Изменить", lambda: choose(self.edit), actions)
         app.button("Обновить", lambda: choose(self.update), actions)
+        app.button("Копии", lambda: choose(self.backups), actions)
         app.button("Удалить", lambda: choose(self.remove), actions)
+        for button in actions.winfo_children():
+            button.configure(width=0)
+
+    def backups(self, profile):
+        from logwarden.desktop.backups import Backups
+
+        Backups(self.app, profile).open()
 
     def update(self, profile):
         from logwarden.desktop.deployment import show_update

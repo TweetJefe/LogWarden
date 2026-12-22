@@ -84,7 +84,9 @@ def parse_installation(
         raise SSHError(FailureCode.INSTALLATION_MISMATCH) from None
 
 
-async def inspect_installation(session: RemoteSession, report: ServerDiagnostics, use_sudo: bool) -> InstalledRelease:
+async def inspect_installation(
+    session: RemoteSession, report: ServerDiagnostics, use_sudo: bool, *, allow_stopped_api: bool = False,
+) -> InstalledRelease:
     identity = await session.execute(configuration_command(report, identify=True), timeout=30)
     project, _, environment_digest = identity.stdout.removesuffix("\n").partition("\n")
     if identity.exit_code == 21:
@@ -94,9 +96,16 @@ async def inspect_installation(session: RemoteSession, report: ServerDiagnostics
         or not re.fullmatch(r"[a-f0-9]{64}", environment_digest)
     ):
         raise SSHError(FailureCode.CONFIGURATION_CONFLICT)
+    template = INSPECT_FORMAT
+    if allow_stopped_api:
+        template = template.replace(
+            "{{json .NetworkSettings.Ports}}",
+            '{{if and (eq (index .Config.Labels "com.docker.compose.service") "api") (eq .State.Status "exited")}}'
+            '{{json .HostConfig.PortBindings}}{{else}}{{json .NetworkSettings.Ports}}{{end}}',
+        )
     result = await session.execute((
         "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", *docker_command(use_sudo),
-        "container", "inspect", "--format", INSPECT_FORMAT,
+        "container", "inspect", "--format", template,
         f"{project}-api-1", f"{project}-postgres-1", f"{project}-redis-1",
     ), timeout=20)
     if result.exit_code:
@@ -104,10 +113,9 @@ async def inspect_installation(session: RemoteSession, report: ServerDiagnostics
     return parse_installation(report, project, result.stdout, use_sudo, environment_digest)
 
 
-async def check_update(
-    session: RemoteSession, report: ServerDiagnostics, confirm: ConfirmDocker | None,
+async def existing_installation(
+    session: RemoteSession, report: ServerDiagnostics, confirm: ConfirmDocker | None, *, allow_stopped_api: bool = False,
 ) -> InstalledRelease | None:
-    target = version_parts(report.plan.version)
     socket = await session.execute(("test", "-S", LOCAL_SOCKET), timeout=10)
     if socket.exit_code:
         raise SSHError(FailureCode.DOCKER_UNAVAILABLE)
@@ -117,7 +125,16 @@ async def check_update(
             raise SSHError(FailureCode.DOCKER_CONFIRMATION_REQUIRED)
         if await confirm(DockerRequest(report.plan, DockerAction.USE_SUDO, (), True)) is not True:
             return None
-    current = await inspect_installation(session, report, use_sudo)
+    return await inspect_installation(session, report, use_sudo, allow_stopped_api=allow_stopped_api)
+
+
+async def check_update(
+    session: RemoteSession, report: ServerDiagnostics, confirm: ConfirmDocker | None,
+) -> InstalledRelease | None:
+    target = version_parts(report.plan.version)
+    current = await existing_installation(session, report, confirm)
+    if current is None:
+        return None
     installed = version_parts(current.version)
     if target < installed:
         raise SSHError(FailureCode.DOWNGRADE_BLOCKED)
