@@ -1,3 +1,4 @@
+import { enOperations, ruOperations } from '../features/operations/translations'
 import { enServers, ruServers } from '../features/servers/translations'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
@@ -5,6 +6,7 @@ import { readPreferences } from './preferences'
 
 const en = {
   ...enServers,
+  ...enOperations,
   desktop: 'Desktop',
   tagline: 'Incident intelligence',
   intro: 'Investigate incidents and trace errors to their source with AI.',
@@ -50,6 +52,7 @@ const en = {
 
 const ru: typeof en = {
   ...ruServers,
+  ...ruOperations,
   desktop: 'Десктоп',
   tagline: 'Анализ инцидентов',
   intro: 'Расследуйте инциденты и находите причины ошибок с помощью ИИ.',

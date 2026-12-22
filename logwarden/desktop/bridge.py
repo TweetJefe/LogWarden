@@ -9,9 +9,10 @@ from logwarden.auth.schemas import LoginRequest
 from logwarden.deployment.exceptions import SSHError
 from logwarden.deployment.ssh import AsyncSSHConnector
 from logwarden.deployment.tunnel import verified_tunnel
-from logwarden.desktop.api import AccessDenied, ApiError, DesktopApi, InvalidLogin, RateLimited, SessionExpired
+from logwarden.desktop.api import AccessDenied, ApiError, DesktopApi, InvalidLogin, RateLimited, ResponseError, SessionExpired
 from logwarden.desktop.profiles import Endpoint, Profiles
 from logwarden.desktop.server_profiles import DuplicateProfile, ProfileError
+from logwarden.desktop.workspace import PERMISSIONS, workspace_request
 
 
 class DesktopBridge:
@@ -70,6 +71,10 @@ class DesktopBridge:
                 raise SessionExpired()
             await asyncio.to_thread(self.api.refresh_profile)
             return self.session()
+        if action in PERMISSIONS:
+            if not self.api:
+                raise SessionExpired()
+            return await asyncio.to_thread(workspace_request, self.api, request)
         if self.api:
             raise ValueError("Sign out first")
         if action == "servers":
@@ -102,6 +107,9 @@ class DesktopBridge:
             return {"error": "storage"}
         except SSHError as error:
             return {"error": error.code.value}
+        except ResponseError as error:
+            codes = {400: "input", 404: "notFound", 409: "conflict", 422: "input"}
+            return {"error": codes.get(error.status, "unavailable")}
         except ApiError:
             return {"error": "unavailable"}
         except (ValidationError, ValueError, TypeError, KeyError, RuntimeError, OSError):
