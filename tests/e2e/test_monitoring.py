@@ -280,7 +280,7 @@ def test_desktop_opens_report_from_notification(stack, completed, desktop_root, 
         assert run.result.root_cause_analysis.summary in markdown
         exported = json.loads((tmp_path / f"logwarden-{run.id}.json").read_text(encoding="utf-8"))
         assert exported == run.result.final_report.model_dump(mode="json")
-        assert "agent_metrics" not in exported and "log_analyst_v2" not in markdown
+        assert "agent_metrics" not in exported and "log_analyst_v3" not in markdown
         assert ui.api.unread_count() == before - 1
         assert all(item.investigation_id != run.id for item in ui.api.notifications(0, unread_only=True))
         click("View snapshot")

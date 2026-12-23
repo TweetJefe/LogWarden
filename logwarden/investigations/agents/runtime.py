@@ -10,9 +10,10 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from logwarden.core.config import DEFAULT_AGENT_OUTPUT_TOKENS, DEFAULT_AGENT_TIMEOUT_SECONDS
 from logwarden.investigations.agents.prompts import AgentSpec
 from logwarden.investigations.exceptions import (
+    AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded,
     ProviderQuotaError, ProviderUnavailableError, ReportGenerationError,
 )
-from logwarden.investigations.metrics import current_step
+from logwarden.investigations.metrics import GenerationDiagnostics, current_step
 from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.contracts import ModelRequest, PriceLimits, ProviderConfigurationError
 from logwarden.providers.factory import ModelFactory
@@ -34,18 +35,43 @@ class AgentModel:
     privacy: ProviderPrivacy = ProviderPrivacy()
 
 
+def _diagnostics(response: ModelResponse, parsed: bool) -> GenerationDiagnostics:
+    usage = response.usage
+    measured = usage.input_tokens > 0 or usage.output_tokens > 0
+    reasoning = usage.details.get("reasoning_tokens")
+    if type(reasoning) is not int or not 0 <= reasoning <= usage.output_tokens:
+        reasoning = None
+    outcome = "parsed" if parsed else "invalid_format"
+    if response.finish_reason == "length":
+        outcome = "truncated"
+    elif response.finish_reason == "content_filter":
+        outcome = "filtered"
+    elif response.finish_reason == "error":
+        outcome = "provider_error"
+    return GenerationDiagnostics(
+        outcome=outcome,
+        input_tokens=usage.input_tokens if measured and usage.input_tokens >= 0 else None,
+        output_tokens=usage.output_tokens if measured and usage.output_tokens >= 0 else None,
+        reasoning_tokens=reasoning if measured else None,
+    )
+
+
 async def _generate[Output: BaseModel](
     agent: Agent[None, Output], payload: str, provider: str, max_tokens: int,
 ) -> Output:
     step = current_step.get()
     attempts = 2 if provider.casefold() == "openrouter" else 1
+    reason = None
     for attempt in range(attempts):
         usage = RunUsage()
         correction = None
         if attempt:
             correction = (
-                "The previous response was incomplete or invalid. Return a concise result using the "
-                "required structured output, with all required fields and no additional commentary."
+                "The last response was cut off. Use one sentence per field and one item per required list. "
+                if reason == "length" else
+                "The last response did not match the output schema. Check field names, types and allowed values. "
+            ) + (
+                "Call the output tool once with all required fields. No extra fields, Markdown or commentary."
             )
         with capture_run_messages() as messages:
             try:
@@ -62,7 +88,7 @@ async def _generate[Output: BaseModel](
         reason = response.finish_reason if response is not None else None
         if step is not None:
             if response is not None and step.http_attempts:
-                step.finishes.append((step.http_attempts, reason or "unknown"))
+                step.finishes.append((step.http_attempts, reason or "unknown", _diagnostics(response, result is not None)))
             step.check_deadline()
         if reason == "content_filter":
             raise ReportGenerationError(f"{provider} filtered the response. Review the submitted evidence.")
@@ -126,13 +152,15 @@ async def run_agent[Output: BaseModel](
             )
             prepared = model.factory.create(request, client=client)
             if step is not None:
-                async def capture_cost(response: httpx.Response) -> None:
+                async def capture_response(response: httpx.Response) -> None:
+                    if response.is_error:
+                        step.record_http_error(response.status_code)
                     cost = await prepared.response_cost(response)
                     if cost is not None:
                         await step.record_cost(cost)
 
                 client.event_hooks["request"].append(step.count_attempt)
-                client.event_hooks["response"].append(capture_cost)
+                client.event_hooks["response"].append(capture_response)
             settings = prepared.settings
             if model.temperature is not None:
                 settings["temperature"] = model.temperature
@@ -145,6 +173,10 @@ async def run_agent[Output: BaseModel](
                 retries=0,
             )
             return await _generate(agent, payload, model.provider, max_tokens)
+    except (AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded):
+        if step is not None and step.last_http_error == 429:
+            raise ProviderQuotaError(429, provider=model.provider) from None
+        raise
     except ReportGenerationError:
         raise
     except (ProviderConfigurationError, ExternalProviderBlocked) as exc:

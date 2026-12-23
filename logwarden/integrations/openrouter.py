@@ -41,6 +41,8 @@ class OpenRouterAdapter:
             raise ProviderConfigurationError("Set OPENROUTER_API_KEY on the worker to generate an AI report")
 
         settings = OpenRouterModelSettings()
+        if model_name == "google/gemma-4-31b-it:free":
+            settings["openrouter_reasoning"] = {"enabled": False}
         if price_limits is not None:
             settings["openrouter_provider"] = {"max_price": {
                 "prompt": price_limits.prompt_per_million,

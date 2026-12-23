@@ -53,11 +53,35 @@ export const enOperations = {
   "copy": "Copy to clipboard",
   "copied": "Copied",
   "results": "Analysis results",
+  "generationHistory": "Model responses",
+  "rateLimited": "Provider rate limit reached",
+  "noUsage": "Token usage unavailable",
+  "attemptNumber": "Attempt {{number}}",
+  "backupNumber": "Fallback {{number}}",
+  "attemptInput": "Input tokens",
+  "attemptOutput": "Output tokens / limit",
+  "reasoningSubset": "Of which reasoning",
+  "outcomes": {
+    "parsed": "Valid format", "invalid_format": "Invalid report format", "truncated": "Output limit reached",
+    "filtered": "Response filtered", "provider_error": "Provider error"
+  },
+  "finishReasons": {
+    "stop": "Generation stopped", "length": "Output limit reached", "tool_call": "Tool call",
+    "content_filter": "Response filtered", "error": "Provider error", "unknown": "No finish reason reported"
+  },
   "analyzed": "Lines analyzed",
   "errorLines": "Error lines",
   "duration": "Duration",
   "credits": "Reported cost (credits)",
-  "fallback": "Local fallback",
+  "fallback": "Analyzed locally without AI",
+  "fallbackReasons": {
+    "openrouter_rate_limit": "OpenRouter limited requests (HTTP 429). Try again later or choose a different model.",
+    "openrouter_credits": "OpenRouter reported insufficient credits.",
+    "investigation_budget": "The investigation budget cannot cover another request.",
+    "connection_budget": "The connection budget cannot cover another request.",
+    "daily_budget": "The remaining daily budget is too low.",
+    "monthly_budget": "The remaining monthly budget is too low."
+  },
   "insufficient": "Insufficient evidence to suggest a cause.",
   "noReport": "No findings available for this investigation.",
   "confidence": "Confidence",
@@ -142,11 +166,35 @@ export const ruOperations: typeof enOperations & { eventCount_few: string; event
   "copy": "Скопировать",
   "copied": "Скопировано",
   "results": "Результаты анализа",
+  "generationHistory": "Ответы модели",
+  "rateLimited": "Провайдер ограничил частоту запросов",
+  "noUsage": "Расход токенов неизвестен",
+  "attemptNumber": "Попытка {{number}}",
+  "backupNumber": "Резервная модель {{number}}",
+  "attemptInput": "Входные токены",
+  "attemptOutput": "Выходные токены / лимит",
+  "reasoningSubset": "Из них на рассуждения",
+  "outcomes": {
+    "parsed": "Формат корректен", "invalid_format": "Неверный формат отчёта", "truncated": "Достигнут лимит ответа",
+    "filtered": "Ответ отфильтрован", "provider_error": "Ошибка провайдера"
+  },
+  "finishReasons": {
+    "stop": "Генерация остановлена", "length": "Достигнут лимит ответа", "tool_call": "Вызов инструмента",
+    "content_filter": "Ответ отфильтрован", "error": "Ошибка провайдера", "unknown": "Причина остановки неизвестна"
+  },
   "analyzed": "Строк изучено",
   "errorLines": "Строки с ошибками",
   "duration": "Длительность",
   "credits": "Стоимость в кредитах",
-  "fallback": "Переход на локальный анализ",
+  "fallback": "Локальный анализ без ИИ",
+  "fallbackReasons": {
+    "openrouter_rate_limit": "OpenRouter ограничил запросы (HTTP 429). Повторите позже или выберите другую модель.",
+    "openrouter_credits": "Недостаточно кредитов OpenRouter.",
+    "investigation_budget": "Бюджета расследования не хватает на следующий запрос.",
+    "connection_budget": "Бюджета подключения не хватает на следующий запрос.",
+    "daily_budget": "Недостаточно средств в дневном бюджете.",
+    "monthly_budget": "Недостаточно средств в месячном бюджете."
+  },
   "insufficient": "Недостаточно данных для вывода о причине сбоя.",
   "noReport": "В этом расследовании нет выводов.",
   "confidence": "Уверенность",

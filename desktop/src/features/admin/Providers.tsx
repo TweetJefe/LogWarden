@@ -73,11 +73,15 @@ export function profileChanges(form: FormData, providerId: string, item?: Model)
   })
 }
 
+const freeGemma = 'google/gemma-4-31b-it:free'
+
 function ModelForm({ providers, item, close }: { providers: Provider[]; item?: Model; close: Close }) {
   const { t } = useTranslation()
   const [id, setId] = useState(item?.provider_id ?? '')
   const catalog = useTask()
   const [models, setModels] = useState<string[]>([])
+  const [model, setModel] = useState(item?.model_name ?? '')
+  const router = providers.some(provider => provider.id === id && provider.provider_type === 'openrouter')
   const [status, setStatus] = useState('')
   return <Form title={t(item ? 'editProfile' : 'addProfile')} close={close} submit={async form => {
     const data = profileChanges(form, id, item)
@@ -86,7 +90,10 @@ function ModelForm({ providers, item, close }: { providers: Provider[]; item?: M
     <Field name="name" label={t('profile')} maxLength={100} defaultValue={item?.name}/>
     <label className="field">{t('provider')}
       <select required disabled={catalog.busy} value={id} onChange={event => {
-        setId(event.target.value); setModels([]); setStatus('')
+        setId(event.target.value)
+        setModel(event.target.value === item?.provider_id ? item.model_name : '')
+        setModels([])
+        setStatus('')
       }}>
         <option value="">{t('selectProvider')}</option>
         {providers.map(row => <option key={row.id} value={row.id}>{row.name} · {row.provider_type}</option>)}
@@ -99,7 +106,11 @@ function ModelForm({ providers, item, close }: { providers: Provider[]; item?: M
       })}>{t('loadModels')}</Button>
     <Feedback error={catalog.error}/>
     {status && <p role="status">{status}</p>}
-    <Field key={id} name="model" label={t('modelId')} list="available-models" defaultValue={item?.provider_id === id ? item.model_name : ''}/>
+    <Field name="model" label={t('modelId')} list="available-models" value={model} onChange={event => setModel(event.target.value)}/>
+    {router && model.trim() === 'openrouter/free' && <p>{t('dynamicRouterHint')}</p>}
+    {router && model.trim() === freeGemma && <p>{t('gemmaHint')}</p>}
+    {router && model.trim() !== freeGemma && models.includes(freeGemma) &&
+      <Button variant="outline" onClick={() => setModel(freeGemma)}>{t('pickFreeGemma')}</Button>}
     <datalist id="available-models">{models.map(model => <option key={model} value={model}/>)}</datalist>
     <div className="pair">
       <Field name="temp" label={t('temperature')} type="number" min={0} max={2} step="any" required={false} defaultValue={item?.temperature ?? ''}/>

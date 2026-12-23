@@ -41,6 +41,7 @@ def simulated_model(monkeypatch, *reasons):
         if reason == "length":
             size = body.get("max_completion_tokens", body.get("max_tokens"))
             payload["usage"].update(completion_tokens=size, total_tokens=100 + size)
+        payload["usage"]["completion_tokens_details"] = {"reasoning_tokens": 3}
         if reason != "invalid":
             choice["finish_reason"] = reason
         if reason in {"content_filter", "error", "stop"}:
@@ -71,6 +72,15 @@ async def test_profile_can_recover_with_one_clean_retry(monkeypatch, reason):
     first, last = trace.generation_attempts
     assert first.finish_reason == ("tool_call" if reason == "invalid" else reason)
     assert last.finish_reason == "tool_call" and last.http_attempt == 2
+    assert first.diagnostics.outcome == ("truncated" if reason == "length" else "invalid_format")
+    assert first.diagnostics.input_tokens == 100
+    assert first.diagnostics.output_tokens == (4096 if reason == "length" else 7)
+    assert first.diagnostics.reasoning_tokens == 3
+    assert last.diagnostics.outcome == "parsed"
+    assert last.diagnostics.output_tokens == 7
+    assert "private" not in first.model_dump_json()
+    assert "unfinished" not in first.model_dump_json()
+    assert ("cut off" if reason == "length" else "output schema") in json.dumps(calls[1]["messages"])
     step, = trace.snapshot().steps
     assert step.http_attempts == 2 and step.input_tokens == 200
     assert step.accounted_output_tokens == step.output_tokens == (4103 if reason == "length" else 14)
@@ -144,6 +154,19 @@ async def test_unknown_price_stays_reserved_on_invalid_output(monkeypatch, block
     assert len(requests) == (1 if block else 2)
     assert budget.accounted == budget.estimate(len(requests[0].content), 4096)
     assert trace.snapshot().steps[0].accounted_output_tokens == 7 * len(requests)
+
+
+@pytest.mark.parametrize("name", ["google/gemma-4-31b-it:free", "openrouter/free", "vendor/mandatory:free"])
+async def test_reasoning_is_disabled_only_for_selected_gemma(monkeypatch, name):
+    calls = simulated_model(monkeypatch, "tool_calls")
+    result = await run_agent(TASK, "input", model=replace(PROFILE, model_name=name))
+    assert result.summary == "done"
+    body, = calls
+    assert body["model"] == name
+    if name == "google/gemma-4-31b-it:free":
+        assert body["reasoning"] == {"enabled": False}
+    else:
+        assert "reasoning" not in body
 
 
 def test_default_token_setting(monkeypatch):

@@ -25,7 +25,18 @@ export type RunDraft = { incident_id: string; local_only: boolean } & (
 type Finding = { explanation: string; confidence: 'low' | 'medium' | 'high'; evidence_ids: string[] }
 type Section = { source: string; status: string; summary: string; findings: Finding[] }
 type Report = { assessment: string; sections: Section[]; next_steps: string[] }
+export type GenerationAttempt = {
+  stage: string; fallback_index: number; http_attempt: number; max_tokens: number
+  finish_reason: 'stop' | 'length' | 'tool_call' | 'content_filter' | 'error' | 'unknown'
+  diagnostics?: {
+    http_status?: number | null
+    outcome: 'parsed' | 'invalid_format' | 'truncated' | 'filtered' | 'provider_error'
+    input_tokens: number | null; output_tokens: number | null; reasoning_tokens: number | null
+  } | null
+}
+
 type Data = {
+  generation_attempts?: GenerationAttempt[]
   agent_metrics: { duration_ms: number; cost: { credits: string } | null } | null
   analyzed_lines: number; fallback_reason: string | null
   errors: { line_number: number; level: string; message: string }[]

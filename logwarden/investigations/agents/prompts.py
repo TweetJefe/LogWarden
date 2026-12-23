@@ -24,18 +24,15 @@ class AgentSpec[Output: BaseModel]:
         return f"{COMMON_INSTRUCTIONS}\n\n{self.task}"
 
 
-LOG_ANALYST_V2 = AgentSpec(
-    name="log_analyst_v2",
-    task="""Analyze a sampled JSON array of log excerpts from one service.
-Reconstruct the sequence by timestamp. Use level, message and optional HTTP status_code
-to identify the first visible failure, recurring symptoms and possible downstream effects.
-The sample is incomplete. Do not infer request counts, rates or causality from ordering alone.
-Summarize what was observed. Rank up to three distinct hypotheses by supporting evidence.
-For each hypothesis cite only the original line_number values that directly support it.
-Put each cited number once in line_numbers. Never use array indices as line numbers.
-Use high confidence only for direct evidence. Treat a generic HTTP 5xx as a symptom.
-If no cause is supported, choose insufficient_evidence and leave hypotheses empty.
-Suggest a specific check that could confirm or disprove the leading explanation.""",
+LOG_ANALYST_V3 = AgentSpec(
+    name="log_analyst_v3",
+    task="""Analyze this incomplete sample of log entries. Return one structured report without commentary.
+Summarize the first visible failure and recurring symptoms in at most two short sentences.
+Group repeats. Do not infer request rates, totals or causality from order or HTTP status alone.
+Give one short hypothesis per distinct supported cause, at most three. Reserve high confidence for direct evidence.
+Cite 1-3 representative original line_number integers per hypothesis, never array positions or ranges.
+If no cause is supported, set assessment to insufficient_evidence and hypotheses to [].
+Give one or two short, concrete diagnostic checks in next_steps. Keep all prose under 120 words.""",
     output_type=ReportDraft,
 )
 

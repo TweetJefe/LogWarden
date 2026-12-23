@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import LogEvidence
 from logwarden.investigations.agents.contracts import AgentInput, AgentResult, AgentStatus, Analyst, Finding
-from logwarden.investigations.agents.prompts import LOG_ANALYST_V2
+from logwarden.investigations.agents.prompts import LOG_ANALYST_V3
 from logwarden.investigations.agents.runtime import AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.report_input import MAX_LINES, MAX_PAYLOAD_BYTES, encode_lines, prompt_line
@@ -15,7 +15,7 @@ LogAnalyzer = Callable[[list[PromptLine]], Awaitable[ReportDraft]]
 
 
 async def analyze_logs(lines: list[PromptLine], *, model: AgentModel) -> ReportDraft:
-    return await run_agent(LOG_ANALYST_V2, encode_lines(lines), model=model)
+    return await run_agent(LOG_ANALYST_V3, encode_lines(lines), model=model)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,7 +1,9 @@
 import json
+from dataclasses import replace
 from decimal import Decimal
 from functools import partial
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -14,7 +16,8 @@ from logwarden.investigations.exceptions import (
     ProviderQuotaError,
     ReportGenerationError,
 )
-from logwarden.investigations.metrics import AnalysisTrace
+from logwarden.investigations.metrics import AnalysisTrace, Stage
+from logwarden.providers.budgets import ConnectionLimits
 from logwarden.investigations.workflow import run_investigation
 from tests.agents.provider import agent_model
 from tests.support.reports import draft, snapshot
@@ -90,6 +93,31 @@ async def test_non_quota_errors_still_fail(transport, response):
     replies.extend([response] * 3)
     with pytest.raises(ReportGenerationError):
         await run_investigation(snapshot([("ERROR", "timeout")]), analyze, local_fallback=True)
+
+
+@pytest.mark.parametrize("local_fallback", [True, False])
+async def test_rate_limit_is_preserved_when_next_sdk_retry_cannot_fit(transport, local_fallback):
+    requests, replies = transport
+    replies.extend([429, 429])
+    connection = ConnectionLimits(id=uuid4(), max_output_tokens_per_run=8192, max_http_attempts_per_run=5)
+    trace = AnalysisTrace(stage_connections={Stage.LOG: connection})
+    model = replace(agent_model("google/gemma-4-31b-it:free"), max_output_tokens=4096, connection=connection)
+    run = run_investigation(
+        snapshot([("ERROR", "timeout")]), partial(analyze_logs, model=model),
+        local_fallback=local_fallback, trace=trace,
+    )
+    if local_fallback:
+        state = await run
+        assert state.fallback_reason == "openrouter_rate_limit"
+        assert state.final_report.assessment == "insufficient_evidence"
+    else:
+        with pytest.raises(ProviderQuotaError, match="HTTP 429"):
+            await run
+    assert len(requests) == 2
+    assert [attempt.diagnostics.http_status for attempt in trace.generation_attempts] == [429, 429]
+    step = trace.snapshot().steps[0]
+    assert step.output_limit_blocked and step.accounted_output_tokens == 8192
+    assert step.output_tokens is None
 
 
 async def test_rate_limit_followed_by_success_stays_on_model(transport):

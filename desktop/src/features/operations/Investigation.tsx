@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowUpRight, FileText, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { call } from '../../shared/client'
 import { Button, Dialog } from '../../shared/ui'
-import { active, phase, reference, reportFor, type Detail } from './data'
+import { active, phase, reference, reportFor, type Detail, type GenerationAttempt } from './data'
 import { Badge, Feedback, Loading, Stamp, useDesk, useLoad, useTask } from './shared'
 import { Refresh } from './Lists'
 
@@ -70,6 +70,40 @@ function Export({ id, close }: { id: string; close: () => void }) {
   </Dialog>
 }
 
+export function GenerationHistory({ attempts, failed, fallback }: {
+  attempts: GenerationAttempt[]; failed: boolean; fallback?: string | null
+}) {
+  const { t } = useTranslation()
+  return <>
+    {fallback && <div className="op-fallback" role="status">
+      <strong>{t('fallback')}</strong>
+      <span>{t('fallbackReasons.' + fallback, { defaultValue: fallback.replaceAll('_', ' ') })}</span>
+    </div>}
+    {attempts.length > 0 && <details className="op-section" open={failed || !!fallback}>
+      <summary>{t('generationHistory')} · {attempts.length}</summary>
+      {attempts.map(attempt => {
+        const info = attempt.diagnostics
+        const key = [attempt.stage, attempt.fallback_index, attempt.http_attempt].join('/')
+        return <div key={key} className="op-attempt">
+          <strong>{t('analysts.' + attempt.stage)} · {t('attemptNumber', { number: attempt.http_attempt })}
+            {attempt.fallback_index > 0 && ' · ' + t('backupNumber', { number: attempt.fallback_index })}
+          </strong>
+          <span>{info?.http_status === 429 ? t('rateLimited')
+            : info ? t('outcomes.' + info.outcome) : t('finishReasons.' + attempt.finish_reason)}
+            {info?.http_status && ' · HTTP ' + info.http_status}
+          </span>
+          <div className="op-meta">
+            {info?.input_tokens != null && <span>{t('attemptInput')} · {info.input_tokens}</span>}
+            {info?.http_status ? <span>{t('noUsage')}</span>
+              : <span>{t('attemptOutput')} · {info?.output_tokens ?? '—'} / {attempt.max_tokens}</span>}
+            {info?.reasoning_tokens != null && <span>{t('reasoningSubset')} · {info.reasoning_tokens}</span>}
+          </div>
+        </div>
+      })}
+    </details>}
+  </>
+}
+
 function Results({ run, inspect }: { run: Detail; inspect: (line: number) => void }) {
   const { t } = useTranslation()
   const [exporting, setExporting] = useState(false)
@@ -90,7 +124,7 @@ function Results({ run, inspect }: { run: Detail; inspect: (line: number) => voi
       {data.agent_metrics && <span>{t('duration')} · {data.agent_metrics.duration_ms} ms</span>}
       {data.agent_metrics?.cost && <span>{t('credits')} · {data.agent_metrics.cost.credits}</span>}
     </div>
-    {data.fallback_reason && <p>{t('fallback')} · {data.fallback_reason.replaceAll('_', ' ')}</p>}
+    <GenerationHistory attempts={data.generation_attempts ?? []} failed={run.status === 'failed'} fallback={data.fallback_reason}/>
     {report?.assessment === 'insufficient_evidence' && <p>{t('insufficient')}</p>}
     {report?.sections.map(section => (
       <article key={section.source} className="op-section">
@@ -117,7 +151,7 @@ function Results({ run, inspect }: { run: Detail; inspect: (line: number) => voi
       <h2>{t('nextSteps')}</h2>
       <ol>{report.next_steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
     </article>}
-    {data.errors.length > 0 && <details className="op-section" open={!report}>
+    {data.errors.length > 0 && <details className="op-section" open={!report && run.status !== 'failed'}>
       <summary>{t('errorLines')} · {data.errors.length}</summary>
       {data.errors.map(row => <button className="op-line" key={row.line_number} onClick={() => inspect(row.line_number)}>
         <code>#{row.line_number} · {row.level}</code> {row.message}
@@ -167,7 +201,7 @@ export function Investigation({ id }: { id: string }) {
       </>}
       {active(run) && <p role="status">{t('polling')}</p>}
       {run.error_message && <p role="alert" className="op-error">{run.error_message}</p>}
-      {run.status === 'completed' && <Results run={run} inspect={setLine}/>}
+      {(run.status === 'completed' || (run.status === 'failed' && run.result)) && <Results run={run} inspect={setLine}/>}
       {line !== undefined && <Evidence id={run.id} line={line} close={() => setLine(undefined)}/>}
     </>}
   </>

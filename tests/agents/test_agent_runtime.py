@@ -7,7 +7,7 @@ import pytest
 from pydantic import SecretStr
 
 from logwarden.investigations.agents import runtime
-from logwarden.investigations.agents.prompts import COMMON_INSTRUCTIONS, LOG_ANALYST_V2
+from logwarden.investigations.agents.prompts import COMMON_INSTRUCTIONS, LOG_ANALYST_V3
 from logwarden.investigations.exceptions import ReportGenerationError
 from logwarden.investigations.metrics import AnalysisTrace, Stage
 from tests.agents.provider import MODEL, SPEC, Analysis, agent_model
@@ -36,7 +36,7 @@ async def test_spec_selects_instructions_schema_and_token_budget(transport):
     assert system["role"] in ("system", "developer")
     assert "Write the report in English." in system["content"]
     assert COMMON_INSTRUCTIONS in system["content"] and SPEC.task in system["content"]
-    assert PAYLOAD not in system["content"] and LOG_ANALYST_V2.task not in system["content"]
+    assert PAYLOAD not in system["content"] and LOG_ANALYST_V3.task not in system["content"]
     assert user["role"] == "user" and user["content"] == PAYLOAD
 
 

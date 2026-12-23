@@ -35,12 +35,21 @@ class Stage(StrEnum):
 FinishReason = Literal["stop", "length", "tool_call", "content_filter", "error", "unknown"]
 
 
+class GenerationDiagnostics(Contract):
+    http_status: int | None = Field(default=None, ge=400, le=599)
+    outcome: Literal["parsed", "invalid_format", "truncated", "filtered", "provider_error"]
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    reasoning_tokens: int | None = Field(default=None, ge=0)
+
+
 class GenerationAttempt(Contract):
     stage: Stage
     fallback_index: int = Field(ge=0)
     http_attempt: int = Field(gt=0)
     max_tokens: int = Field(gt=0)
     finish_reason: FinishReason
+    diagnostics: GenerationDiagnostics | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ReportedCost(Contract):
@@ -128,7 +137,7 @@ class StepCounter:
     status: AgentStatus = AgentStatus.FAILED
     prompt_version: str | None = None
     http_attempts: int = 0
-    finishes: list[tuple[int, FinishReason]] = field(default_factory=list)
+    finishes: list[tuple[int, FinishReason, GenerationDiagnostics]] = field(default_factory=list)
     costs: list[Decimal] = field(default_factory=list)
     reserved_cost: Decimal = Decimal(0)
     reserved_on: date | None = None
@@ -226,6 +235,16 @@ class StepCounter:
             await cost.settle(amount, Decimal(0), self.reserved_on, connection=self.connection)
             raise
         self.reserved_cost = amount
+
+    @property
+    def last_http_error(self) -> int | None:
+        if not self.finishes or self.finishes[-1][0] != self.http_attempts:
+            return None
+        return self.finishes[-1][2].http_status
+
+    def record_http_error(self, status: int) -> None:
+        details = GenerationDiagnostics(outcome="provider_error", http_status=status)
+        self.finishes.append((self.http_attempts, "error", details))
 
     async def record_cost(self, actual: Decimal) -> None:
         self.costs.append(actual)
@@ -334,9 +353,9 @@ class AnalysisTrace:
         self.generation_attempts.extend(
             GenerationAttempt(
                 stage=stage, fallback_index=len(self._steps[stage]), http_attempt=attempt,
-                max_tokens=counter.request_limit, finish_reason=reason,
+                max_tokens=counter.request_limit, finish_reason=reason, diagnostics=diagnostics,
             )
-            for attempt, reason in counter.finishes
+            for attempt, reason, diagnostics in counter.finishes
         )
         self._steps[stage].append(StageMetrics(
             stage=stage, status=status, duration_ms=_elapsed_ms(counter.started_ns),

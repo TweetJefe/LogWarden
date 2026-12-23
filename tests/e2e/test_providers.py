@@ -253,6 +253,10 @@ def test_report_generation_diagnostics(stack, desktop, calls, model, limit, expe
     assert len(attempts) == len(requests) == (1 if expected == "completed" else 2)
     assert all(body.get("max_completion_tokens", body.get("max_tokens")) == limit for body in requests)
     assert all(item.stage == "log" and item.max_tokens == limit for item in attempts)
+    assert all(item.diagnostics.reasoning_tokens is None for item in attempts)
+    assert all(item.diagnostics.outcome == ("parsed" if expected == "completed" else "truncated") for item in attempts)
+    legacy = desktop.request("GET", f"investigations/{run.id}", dict)
+    assert all("diagnostics" not in item for item in legacy["result"]["generation_attempts"])
     if expected == "completed":
         assert detail.result.final_report and attempts[0].finish_reason == "tool_call"
     else:

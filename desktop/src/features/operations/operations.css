@@ -94,6 +94,17 @@
 .op-references button:hover, .op-line:hover { background: var(--hover); }
 .op-line { display: block; text-align: left; width: 100%; font-size: 14px; padding: 14px 0; white-space: pre-wrap; }
 .op-line code { color: var(--open); margin-right: 10px; }
+.op-fallback {
+  display: grid;
+  gap: 6px;
+  padding: 18px;
+  margin-bottom: 20px;
+  border-radius: 16px;
+  background: var(--surface);
+}
+.op-fallback span { color: var(--muted); line-height: 1.5; }
+.op-attempt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding-top: 18px; }
+.op-attempt .op-meta { flex-basis: 100%; margin: 0; row-gap: 4px; font-variant-numeric: tabular-nums; }
 .op-section summary { cursor: pointer; font-weight: 600; }
 .ops dialog:has(.op-lines, .op-export) { width: min(840px, 94vw); }
 .ops .dialog-content { grid-template-columns: minmax(0, 1fr); }

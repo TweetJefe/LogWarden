@@ -1,7 +1,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES, require_permission
 from logwarden.auth.permissions import Permission
@@ -90,8 +90,14 @@ async def start_investigation(
 )
 async def get_investigation(
     investigation_id: UUID, service: InvestigationServiceDependency,
+    diagnostics: bool = Header(False, alias="X-LogWarden-Generation-Diagnostics"),
 ) -> InvestigationDetail:
-    return await service.get_by_id(investigation_id)
+    detail = await service.get_by_id(investigation_id)
+    if not diagnostics and detail.result is not None:
+        detail.result.generation_attempts = tuple(
+            attempt.model_copy(update={"diagnostics": None}) for attempt in detail.result.generation_attempts
+        )
+    return detail
 
 
 @router.get(
