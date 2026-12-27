@@ -69,6 +69,8 @@ class StageMetrics(Contract):
     duration_ms: int = Field(ge=0)
     prompt_version: str | None = None
     http_attempts: int = Field(ge=0)
+    tool_calls: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    tool_bytes: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     cost: ReportedCost | None = None
     input_bytes: int | None = Field(default=None, ge=0)
     blocked_input_bytes: int | None = Field(default=None, gt=0)
@@ -130,6 +132,9 @@ class StepCounter:
     fallback_trigger: str | None = None
     connection: ConnectionLimits | None = None
     connection_budget: RunBudget | None = None
+    code_budget: RunBudget | None = None
+    tool_calls: int = 0
+    tool_bytes: int = 0
     request_limit: int = 0
     accounted_output_tokens: int = 0
     deadline_exceeded: bool = False
@@ -151,9 +156,7 @@ class StepCounter:
 
     @property
     def budgets(self) -> tuple[RunBudget, ...]:
-        if self.connection_budget is None:
-            return (self.budget,)
-        return self.budget, self.connection_budget
+        return tuple(b for b in (self.budget, self.connection_budget, self.code_budget) if b is not None)
 
     @property
     def cost_budget(self) -> CostBudget | None:
@@ -197,7 +200,11 @@ class StepCounter:
     async def count_attempt(self, request) -> None:
         size = len(await request.aread())
         async with self.budget.lock:
-            await self._start_attempt(size)
+            if self.code_budget is None:
+                await self._start_attempt(size)
+            else:
+                async with self.code_budget.lock:
+                    await self._start_attempt(size)
 
     async def _start_attempt(self, size: int) -> None:
         self.check_deadline()
@@ -372,6 +379,7 @@ class AnalysisTrace:
             provider_id=counter.connection.id if counter.connection else None,
             model_provider=provider, model_name=model,
             prompt_version=counter.prompt_version, http_attempts=counter.http_attempts,
+            tool_calls=counter.tool_calls, tool_bytes=counter.tool_bytes,
             cost=ReportedCost(credits=sum(counter.costs, Decimal(0)), attempts=len(counter.costs))
             if counter.costs else None,
             input_bytes=counter.input_bytes, blocked_input_bytes=counter.blocked_input_bytes,

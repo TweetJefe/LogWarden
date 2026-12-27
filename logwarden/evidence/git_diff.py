@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from logwarden.evidence.code_access import CodeAccess
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import CommitSha
 
@@ -63,7 +64,7 @@ def source_path(raw: bytes) -> str | None:
     return path
 
 
-def changed_files(raw: bytes) -> tuple[list[FileChange], bool]:
+def changed_files(raw: bytes, *, access: CodeAccess = CodeAccess()) -> tuple[list[FileChange], bool]:
     fields = iter(raw.rstrip(b"\0").split(b"\0") if raw else ())
     changes = []
     skipped = False
@@ -78,6 +79,9 @@ def changed_files(raw: bytes) -> tuple[list[FileChange], bool]:
         path = source_path(last)
         previous = source_path(first) if first != last else path
         if not kind or old_mode not in modes or new_mode not in modes or not path or not previous:
+            skipped = True
+            continue
+        if not access.permits(path) or not access.permits(previous):
             skipped = True
             continue
         if len(changes) == MAX_FILES:

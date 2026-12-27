@@ -4,6 +4,7 @@ from pathlib import Path
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from logwarden.evidence.code_access import SourcePaths
 from logwarden.providers.configuration import CompatibleOutputMode, ProviderType, normalize_base_url
 from logwarden.providers.privacy import ProviderPrivacy
 
@@ -31,6 +32,13 @@ class Settings(BaseSettings):
     git_diff_include_code: bool = False
     git_context_include_code: bool = False
     git_code_tools_enabled: bool = False
+    git_code_allowed_paths: SourcePaths = ()
+    git_code_denied_paths: SourcePaths = ()
+    git_code_max_tool_calls: int = Field(default=2, ge=0, le=2)
+    git_code_max_tool_bytes: int = Field(default=4096, ge=0, le=4096)
+    git_code_max_http_attempts: int = Field(default=5, ge=1, le=100)
+    git_code_max_input_bytes: int = Field(default=131072, ge=1, le=2**31 - 1)
+    git_code_max_output_tokens: int = Field(default=5400, ge=1, le=2**31 - 1)
     api_analysis_enabled: bool = False
     root_cause_analysis_enabled: bool = False
     git_lookback_hours: int = Field(default=24, ge=1, le=168)

@@ -16,7 +16,7 @@ from logwarden.investigations.exceptions import (
     AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded,
     ProviderQuotaError, ProviderUnavailableError, ReportGenerationError,
 )
-from logwarden.investigations.metrics import GenerationDiagnostics, current_step
+from logwarden.investigations.metrics import GenerationDiagnostics, RunBudget, StepCounter, current_step
 from logwarden.providers.budgets import ConnectionLimits
 from logwarden.providers.contracts import ModelRequest, PriceLimits, ProviderConfigurationError
 from logwarden.providers.factory import ModelFactory
@@ -76,11 +76,11 @@ def _diagnostics(response: ModelResponse, parsed: bool) -> GenerationDiagnostics
 
 
 async def _generate[Output: BaseModel](
-    agent: Agent[None, Output], payload: str, provider: str, max_tokens: int, *, with_tools: bool,
+    agent: Agent[None, Output], payload: str, provider: str, max_tokens: int, *,
+    tool_limit: int, step: StepCounter | None,
 ) -> Output:
-    step = current_step.get()
-    attempts = 2 if provider.casefold() == "openrouter" and not with_tools else 1
-    limits = UsageLimits(request_limit=3, tool_calls_limit=2) if with_tools else UsageLimits(request_limit=1)
+    attempts = 2 if provider.casefold() == "openrouter" and not tool_limit else 1
+    limits = UsageLimits(request_limit=tool_limit + 1, tool_calls_limit=tool_limit or None)
     reason = None
     for attempt in range(attempts):
         usage = RunUsage()
@@ -103,7 +103,7 @@ async def _generate[Output: BaseModel](
             except UnexpectedModelBehavior:
                 result = None
             finally:
-                if step is not None and not with_tools:
+                if step is not None and not tool_limit:
                     step.record_tokens(usage.input_tokens, usage.output_tokens)
 
         response = next((message for message in reversed(messages) if isinstance(message, ModelResponse)), None)
@@ -140,8 +140,15 @@ async def run_agent[Output: BaseModel](
     *,
     model: AgentModel,
     tools: tuple[Tool, ...] = (),
+    code_budget: RunBudget | None = None,
 ) -> Output:
     step = current_step.get()
+    standalone = step is None and code_budget is not None
+    if code_budget is not None:
+        if step is None:
+            step = StepCounter(code_budget)
+        else:
+            step.code_budget = code_budget
     remaining = None
     if step is not None:
         remaining = step.check_deadline()
@@ -224,7 +231,7 @@ async def run_agent[Output: BaseModel](
                 model_settings=settings,
                 retries=0,
             )
-            return await _generate(agent, payload, model.provider, max_tokens, with_tools=bool(tools))
+            return await _generate(agent, payload, model.provider, max_tokens, tool_limit=len(tools), step=step)
     except (AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded):
         if step is not None and step.last_http_error == 429:
             raise ProviderQuotaError(429, provider=model.provider) from None
@@ -258,3 +265,6 @@ async def run_agent[Output: BaseModel](
         raise ReportGenerationError(f"{model.provider} request failed") from None
     except Exception:
         raise ReportGenerationError(f"{model.provider} could not produce a valid incident report") from None
+    finally:
+        if standalone and step is not None and not step.http_attempts:
+            step.adjust_output(-step.request_limit)

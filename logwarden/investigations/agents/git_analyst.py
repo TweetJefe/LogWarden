@@ -30,7 +30,10 @@ async def analyze_git(
     payload: str, *, model: AgentModel, source: CodeToolSource | None = None,
 ) -> GitAnalysisDraft:
     tools = source.tools_for(payload) if source else ()
-    return await run_agent(GIT_ANALYST_V4 if tools else GIT_ANALYST_V3, payload, model=model, tools=tools)
+    return await run_agent(
+        GIT_ANALYST_V4 if tools else GIT_ANALYST_V3, payload, model=model, tools=tools,
+        code_budget=source.budget if source else None,
+    )
 
 
 def prepare_commits(data: AgentInput, log_summary: str) -> tuple[str, dict[str, str]]:

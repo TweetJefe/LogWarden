@@ -8,6 +8,7 @@ from time import monotonic
 
 from logwarden.core.config import Settings
 from logwarden.evidence.code import CONTEXT_RADIUS, CodeContext, collect_code, source_blob, source_lines, source_window
+from logwarden.evidence.code_access import CodeAccess
 from logwarden.evidence.code_search import MAX_MATCHES, CodeSearchQuery, CodeSearchResult, SymbolMatch
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff, changed_files, with_hunks
@@ -37,7 +38,15 @@ class GitClient:
         self.root = settings.git_source_root
         self.include_code = settings.git_diff_include_code
         self.include_context = settings.git_context_include_code
-        self.code_tools_enabled = self.include_context and settings.git_code_tools_enabled
+        self.access = CodeAccess(settings.git_code_allowed_paths, settings.git_code_denied_paths)
+        self.max_tool_calls = settings.git_code_max_tool_calls
+        self.max_tool_bytes = settings.git_code_max_tool_bytes
+        self.max_http_attempts = settings.git_code_max_http_attempts
+        self.max_input_bytes = settings.git_code_max_input_bytes
+        self.max_output_tokens = settings.git_code_max_output_tokens
+        self.code_tools_enabled = (
+            self.include_context and settings.git_code_tools_enabled and self.max_tool_calls > 0 and self.max_tool_bytes > 0
+        )
         self.sources = settings.git_sources
         self.lookback = timedelta(hours=settings.git_lookback_hours)
 
@@ -76,14 +85,16 @@ class GitClient:
                 except GitOutputTooLarge:
                     return None
 
-            locations, truncated = collect_code(tree, traces, read_blob, diff=diff, include_code=self.include_context)
+            locations, truncated = collect_code(
+                tree, traces, read_blob, diff=diff, include_code=self.include_context, access=self.access,
+            )
             return result.model_copy(update={"status": "available", "locations": locations, "truncated": truncated})
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
             return result
 
     def read_match(self, context: GitContext, match: SymbolMatch) -> tuple[int, tuple[str, ...]] | None:
         release = context.deployment
-        if not self.code_tools_enabled or not context.git_repository or not release:
+        if not self.code_tools_enabled or not context.git_repository or not release or not self.access.permits(match.path):
             return None
         try:
             repository = self._repository(Path(context.git_repository))
@@ -154,7 +165,7 @@ class GitClient:
             patterns.insert(0, "-w")
         raw = self._git(
             repository, "grep", "--no-color", "--no-textconv", "--no-recurse-submodules", "--threads=1",
-            "--full-name", "-I", "-F", "-l", "-z", *patterns, sha, "--",
+            "--full-name", "-I", "-F", "-l", "-z", *patterns, sha, "--", *self.access.grep_paths(),
             deadline=deadline, max_bytes=MAX_TREE_BYTES, allow_no_match=True,
         )
         prefix = sha.encode("ascii") + b":"
@@ -173,7 +184,7 @@ class GitClient:
             if path not in paths:
                 continue
             blob = source_blob(header, path)
-            if blob and Path(blob[0]).suffix.lower() in LANGUAGES:
+            if blob and self.access.permits(blob[0]) and Path(blob[0]).suffix.lower() in LANGUAGES:
                 candidates.append(blob)
         return candidates
 
@@ -195,7 +206,7 @@ class GitClient:
             raw = self._git(
                 repository, *DIFF_OPTIONS, "--raw", "-z", "--find-renames=100%", *revisions, "--", deadline=deadline,
             )
-            changes, truncated = changed_files(raw)
+            changes, truncated = changed_files(raw, access=self.access)
             files = []
             for change in changes:
                 if change.change == "renamed":
@@ -268,7 +279,8 @@ class GitClient:
             GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", LC_ALL="C",
         )
         command = [
-            "git", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+            "git", "--no-pager", "--no-replace-objects",
+            *([] if args[0] == "grep" else ["--literal-pathspecs"]),
             "-c", f"safe.directory={repository.as_posix()}", "-c", "core.hooksPath=" + os.devnull,
             f"--git-dir={repository / '.git'}", *args,
         ]

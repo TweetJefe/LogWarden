@@ -28,7 +28,9 @@ CodeAnalyzer = Callable[[str], Awaitable[CodeAnalysisDraft]]
 async def analyze_code(payload: str, *, model: AgentModel, source: CodeToolSource) -> CodeAnalysisDraft:
     if not source.allows_context(json.loads(payload).get("code_context")):
         raise ReportGenerationError("Source access is disabled or the deployment does not match.")
-    return await run_agent(CODE_ANALYST_V1, payload, model=model, tools=source.tools_for(payload))
+    return await run_agent(
+        CODE_ANALYST_V1, payload, model=model, tools=source.tools_for(payload), code_budget=source.budget,
+    )
 
 
 def _snippets(code: CodeContext) -> Iterator[tuple[int, CodeLocation, tuple[CodeEvidence, ...]]]:

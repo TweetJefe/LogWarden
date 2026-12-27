@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from logwarden.evidence.code_access import CodeAccess
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff, source_path
 from logwarden.evidence.items import CommitSha
@@ -118,7 +119,7 @@ def source_window(lines: list[str], start: int, end: int) -> tuple[str, ...]:
 
 def collect_code(
     tree: bytes, traces: tuple[StackTrace, ...], read_blob: Callable[[str], bytes | None],
-    *, diff: DeploymentDiff | None, include_code: bool,
+    *, diff: DeploymentDiff | None, include_code: bool, access: CodeAccess = CodeAccess(),
 ) -> tuple[tuple[CodeLocation, ...], bool]:
     requests = []
     for trace in traces:
@@ -132,7 +133,8 @@ def collect_code(
     for hint, number, log_line in requests:
         if hint in matches:
             path, oid = matches[hint]
-            targets[path, oid, number].add(log_line)
+            if access.permits(path):
+                targets[path, oid, number].add(log_line)
 
     locations = []
     cache = {}

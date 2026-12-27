@@ -17,9 +17,13 @@ from logwarden.investigations.agents.code_analyst import CodeAnalystAgent, analy
 from logwarden.investigations.agents.code_tools import CodeToolSource, CodeTools
 from logwarden.investigations.agents.contracts import AgentInput, AgentStatus, Analyst, InvestigationContext
 from logwarden.investigations.agents.git_analyst import analyze_git
-from logwarden.investigations.exceptions import AttemptLimitExceeded, ReportGenerationError
+from logwarden.investigations.exceptions import (
+    AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded, ProviderQuotaError, ReportGenerationError,
+)
 from logwarden.investigations.metrics import AnalysisTrace, Stage
+from logwarden.providers.budgets import ConnectionLimits
 from logwarden.services.schemas import DeploymentCreate
+from logwarden.workers.fallback import route_analyzer
 from tests.agents.provider import agent_model, responded
 from tests.support.git_history import build_history
 
@@ -27,10 +31,10 @@ WHEN = datetime(2026, 1, 2, tzinfo=UTC)
 DRAFT = {"summary": "Check the pool", "hypotheses": [], "next_steps": ["Compare traces"]}
 
 
-def client(root, *, snippets=True, enabled=True):
+def client(root, *, snippets=True, enabled=True, **limits):
     return GitClient(Settings(
         _env_file=None, database_url="postgresql://localhost/test", git_source_root=root,
-        git_code_tools_enabled=enabled, git_context_include_code=snippets,
+        git_code_tools_enabled=enabled, git_context_include_code=snippets, **limits,
     ))
 
 
@@ -64,6 +68,8 @@ def provider(monkeypatch, replies):
         body = json.loads(request.content)
         calls.append(body)
         name, args = replies[len(calls) - 1]
+        if name == "limited":
+            return httpx.Response(429, json={"error": {"code": 429, "message": "limited"}})
         data = responded(request, args, 20).json()
         data["usage"]["cost"] = 0.001
         call, = data["choices"][0]["message"]["tool_calls"]
@@ -98,6 +104,7 @@ async def test_git_tools_search_then_read_pinned_match_with_per_request_accounti
     step, = trace.snapshot().steps
     assert step.http_attempts == 3 and step.prompt_version == "git_analyst_v4"
     assert step.output_tokens == step.accounted_output_tokens == 21 and step.input_tokens == 60
+    assert step.tool_calls == 2 and step.tool_bytes == source.bytes_used > 0
     assert step.cost.credits == Decimal("0.003")
     assert [item.http_attempt for item in trace.generation_attempts] == [1, 2, 3]
 
@@ -189,3 +196,83 @@ async def test_code_analyst_refuses_unapproved_source_before_any_request(monkeyp
     with pytest.raises(ReportGenerationError):
         await analyze_code(body.replace(source.context.deployment.commit_sha, "a" * 40), model=model, source=source)
     assert not calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("limit", [0, 1])
+async def test_restrict_tools_per_run(monkeypatch, source, tmp_path, limit):
+    source = replace(source, client=client(tmp_path, git_code_max_tool_calls=limit))
+    replies = [("search_code", {"symbol": "pool_limit"})] if limit else []
+    calls = provider(monkeypatch, [*replies, ("final_result", DRAFT)])
+    await analyze_code(payload(source), model=agent_model(), source=source)
+    assert len(calls) == limit + 1
+    assert names(calls[-1]) == {"final_result"}
+    assert source.calls_used == limit and not source.tools_for(payload(source))
+
+
+@pytest.mark.anyio
+async def test_tool_bytes_are_shared_across_new_tool_instances(source, tmp_path):
+    sample = await CodeTools(source, {"pool_limit"}).search_code("pool_limit")
+    size = len(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+    source = replace(source, client=client(tmp_path, git_code_max_tool_bytes=size * 2 - 1))
+    first = CodeTools(source, {"pool_limit"})
+    second = CodeTools(source, {"pool_limit"})
+    assert (await first.search_code("pool_limit"))["status"] == "available"
+    used = source.bytes_used
+    assert used == size
+    assert await second.search_code("pool_limit") == {"status": "unavailable"}
+    assert not second.matches and source.bytes_used == used and source.remaining_calls == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("limit,exception,requests", [
+    ({"git_code_max_input_bytes": 1}, InputSizeLimitExceeded, 0),
+    ({"git_code_max_http_attempts": 1}, AttemptLimitExceeded, 1),
+    ({"git_code_max_output_tokens": 40}, OutputTokenLimitExceeded, 1),
+])
+async def test_code_caps_apply_on_top_of_investigation_limits(monkeypatch, source, tmp_path, limit, exception, requests):
+    source = replace(source, client=client(tmp_path, **limit))
+    calls = provider(monkeypatch, [("search_code", {"symbol": "pool_limit"})])
+    trace = AnalysisTrace()
+    with trace.measure(Stage.CODE), pytest.raises(exception):
+        await analyze_code(payload(source), model=agent_model(), source=source)
+    assert len(calls) == source.budget.attempts == requests
+    assert source.budget.allocated == requests * 7
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("attempts", [2, 3])
+async def test_model_switch_preserves_code_and_tool_limits(monkeypatch, source, tmp_path, attempts):
+    source = replace(source, client=client(tmp_path, git_code_max_tool_calls=1, git_code_max_http_attempts=attempts))
+    connection = ConnectionLimits(id=uuid4())
+    model = replace(agent_model("vendor/first:free"), connection=connection, free_fallback_models=("openrouter/free",))
+    trace = AnalysisTrace(
+        stage_models={Stage.CODE: ("openrouter", model.model_name)}, stage_connections={Stage.CODE: connection},
+    )
+    route = route_analyzer(partial(analyze_code, source=source), Stage.CODE, trace, model, ())
+    calls = provider(monkeypatch, [("search_code", {"symbol": "pool_limit"}), ("limited", {}), ("final_result", DRAFT)])
+    with trace.measure(Stage.CODE):
+        if attempts == 2:
+            with pytest.raises(ProviderQuotaError):
+                await route(payload(source))
+        else:
+            assert (await route(payload(source))).summary == DRAFT["summary"]
+            assert names(calls[-1]) == {"final_result"} and calls[-1]["model"] == "openrouter/free"
+    assert len(calls) == source.budget.attempts == attempts
+    assert [step.tool_calls for step in trace.snapshot().steps] == [1, 0]
+
+
+@pytest.mark.anyio
+async def test_git_and_code_share_budget_across_connections(monkeypatch, source, tmp_path):
+    source = replace(source, client=client(tmp_path, enabled=False, git_code_max_http_attempts=1))
+    calls = provider(monkeypatch, [("final_result", DRAFT)])
+    trace = AnalysisTrace(stage_connections={
+        Stage.GIT: ConnectionLimits(id=uuid4()), Stage.CODE: ConnectionLimits(id=uuid4()),
+    })
+    with trace.measure(Stage.GIT):
+        await analyze_git(payload(source), model=agent_model(), source=source)
+    with trace.measure(Stage.CODE), pytest.raises(AttemptLimitExceeded):
+        await analyze_code(payload(source), model=agent_model(), source=source)
+    assert len(calls) == 1
+    assert source.budget.allocated == 7
+    assert source.budget.input_bytes == trace.snapshot().steps[0].input_bytes > 0

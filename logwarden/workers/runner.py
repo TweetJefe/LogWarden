@@ -303,13 +303,14 @@ async def process_one(
             if git_client is not None:
                 await capture_git(snapshot, analysis, git_client)
             code_source = None
-            if (
-                git_client and snapshot.git_context and analysis.git_revision
-                and analysis.git_revision.status == "verified" and analysis.code_context
+            has_snippets = (
+                analysis.git_revision and analysis.git_revision.status == "verified" and analysis.code_context
                 and any(location.preview for location in analysis.code_context.locations)
-            ):
+            )
+            has_patch = analysis.git_diff and any(hunk.preview for file in analysis.git_diff.files for hunk in file.hunks)
+            if git_client and snapshot.git_context and (has_snippets or has_patch):
                 code_source = CodeToolSource(git_client, snapshot.git_context)
-            if code_source is None:
+            if not has_snippets or code_source is None:
                 stages = tuple(stage for stage in stages if stage != Stage.CODE)
             models, fallbacks = await resolve_agent_models(
                 session, agent_default_output_tokens=agent_default_output_tokens, agent_timeout_seconds=agent_timeout_seconds,
@@ -355,7 +356,7 @@ async def process_one(
                 git_analyzer = None
                 if analysis.git is not None:
                     git_call = analyze_git
-                    if code_source and code_source.client.code_tools_enabled and code_analyzer is None:
+                    if code_source and (has_patch or code_analyzer is None):
                         git_call = partial(analyze_git, source=code_source)
                     git_analyzer = route(git_call, Stage.GIT)
                 api_analyzer = route(analyze_api, Stage.API)

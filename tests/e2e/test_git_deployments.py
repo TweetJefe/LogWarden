@@ -221,6 +221,7 @@ def test_agent_follows_symbol_in_deployed_code_without_persisting_source(stack, 
     steps = {item.stage: item for item in result.agent_metrics.steps}
     step = steps["code" if separate else "git"]
     assert step.http_attempts == 3 and step.output_tokens == 45
+    assert step.tool_calls == 2 and 0 < step.tool_bytes <= 4096
     assert "return 37" not in result.model_dump_json()
     calls = requests_for(stack, REPORT_MODEL)
     assert detail.agent_profile_ids == profiles
