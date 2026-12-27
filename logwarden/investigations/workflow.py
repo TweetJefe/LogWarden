@@ -4,6 +4,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 
+from logwarden.evidence.git_diff import DeploymentDiff
 from logwarden.evidence.items import ApiEvidence, GitEvidence, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.investigations.agents.api_analyst import ApiAnalystAgent, ApiAnalyzer
@@ -72,6 +73,7 @@ async def run_investigation(
     snapshot: EvidenceResponse, analyze: LogAnalyzer, *, incident_id: UUID | None = None,
     git_evidence: tuple[GitEvidence, ...] = (),
     git_analyzer: GitAnalyzer | None = None,
+    git_diff: DeploymentDiff | None = None,
     api_evidence: tuple[ApiEvidence, ...] = (),
     api_analyzer: ApiAnalyzer | None = None,
     root_cause_analyzer: RootCauseAnalyzer | None = None,
@@ -115,7 +117,7 @@ async def run_investigation(
     branches: list[str] = []
 
     if git_analyzer is not None:
-        git_analyst = GitAnalystAgent(git_analyzer)
+        git_analyst = GitAnalystAgent(git_analyzer, git_diff)
 
         async def analyze_commits(state: InvestigationState):
             with trace.measure(Stage.GIT) as step:

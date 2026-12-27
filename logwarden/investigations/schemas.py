@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from logwarden.evidence.git_diff import DeploymentDiff
 from logwarden.evidence.items import ApiEvidence, CommitSha
 from logwarden.evidence.schemas import GitSnapshot
 from logwarden.evidence.stack_trace import StackTrace
@@ -106,6 +107,7 @@ class GitRevision(BaseModel):
 
 class InvestigationResult(BaseModel):
     stack_traces: tuple[StackTrace, ...] = Field(default=(), exclude_if=lambda value: not value)
+    git_diff: DeploymentDiff | None = Field(default=None, exclude_if=lambda value: value is None)
     git_revision: GitRevision | None = Field(default=None, exclude_if=lambda value: value is None)
     fallback_reason: FallbackReason | None = None
     agent_metrics: AnalysisMetrics | None = None

@@ -41,11 +41,15 @@ class EvidenceService:
         service = await services.get(incident.service_id)
         if service is None or (service.git_repository is None and not service.git_repository_disabled):
             return None
-        records = await services.deployments(service.id, at=center)
+        records = await services.deployments(service.id, at=center, limit=2)
         if not records:
             return GitContext(git_repository=service.git_repository)
         release = records[0]
+        previous = None
+        if len(records) > 1 and records[1].git_repository == release.git_repository:
+            previous = DeploymentCreate.model_validate(records[1], from_attributes=True)
         return GitContext(
+            previous_deployment=previous,
             git_repository=release.git_repository,
             deployment=DeploymentCreate.model_validate(release, from_attributes=True),
         )

@@ -9,7 +9,8 @@ from logwarden.detection.schemas import RuleCreate
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
 from logwarden.services.schemas import ServiceCreate, ServiceUpdate
-from tests.e2e.helpers import wait_for, wait_for_run
+from tests.e2e.helpers import requests_for, wait_for, wait_for_run
+from tests.e2e.model_server import REPORT_MODEL
 from tests.support.git_history import build_history
 
 WHEN = datetime(2026, 1, 2, 12, tzinfo=UTC)
@@ -71,6 +72,7 @@ def test_automatic_investigation_uses_deployed_revision_in_the_right_environment
     detail = wait_for_run(desktop, run.id)
     assert detail.status == "completed" and detail.source == "automatic"
     revision = detail.result.git_revision
+    assert detail.result.git_diff is None
     assert revision.status == "verified" and revision.commit_sha == older and revision.deployed_at == WHEN
     assert [item.commit_sha for item in detail.result.git.commits] == [older]
     assert subprocess.check_output(
@@ -116,3 +118,48 @@ def test_manual_snapshot_pins_release_and_never_guesses_head(stack, desktop):
     assert [item.commit_sha for item in result.git.commits] == [older]
     result = finish(capture())
     assert result.git_revision.status == "unavailable" and not result.git.commits
+
+
+def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, desktop):
+    repo = stack.workspace / "repositories" / "release-diff"
+    build_history(
+        repo, [(WHEN - timedelta(days=days), f"Version {days}") for days in (5, 4, 3)],
+        trees=[{"src/db.py": f"pool_limit = {n}\n".encode()} for n in (30, 2, 20)],
+    )
+    base, target, head = subprocess.check_output(
+        ["git", "rev-list", "--reverse", "HEAD"], cwd=repo, text=True,
+    ).splitlines()
+    path = stack.workspace / "diff.jsonl"
+    path.write_text(json.dumps({
+        "timestamp": WHEN.isoformat(), "service_name": "diff", "level": "ERROR", "message": "database timeout",
+        "status_code": 500, "method": "POST", "route": "/checkout",
+    }), encoding="utf-8")
+    service = desktop.create_service(ServiceCreate(
+        name="diff", environment="production", log_path=path.name, git_repository=repo.name,
+    ))
+    incident = desktop.create_incident(IncidentCreate(service_id=service.id, error_code=500, description="Timeout"))
+    deploy(desktop, service, base, WHEN - timedelta(minutes=10))
+    deploy(desktop, service, target, WHEN - timedelta(minutes=1))
+    deploy(desktop, service, head, WHEN + timedelta(minutes=1))
+    run = desktop.create_run(InvestigationCreate(
+        incident_id=incident.id, model_provider="openrouter", model_name=REPORT_MODEL,
+    ))
+    desktop.request("PUT", f"investigations/{run.id}/evidence", dict, params={"occurred_at": WHEN.isoformat()})
+    deploy(desktop, service, head, WHEN - timedelta(minutes=5))
+    desktop.start(run.id)
+    detail = wait_for_run(desktop, run.id)
+    assert detail.status == "completed", detail.error_message
+    result = desktop.detail(run.id).result
+    diff = result.git_diff
+    assert diff.status == "available" and (diff.base_sha, diff.target_sha) == (base, target)
+    file, = diff.files
+    assert file.path == "src/db.py" and file.hunks[0].new_start == 1
+    assert result.git_analysis.findings[0].evidence_ids == ("git:" + target,)
+    calls = requests_for(stack, REPORT_MODEL)
+    content, = [
+        message["content"] for call in calls for message in call["body"]["messages"]
+        if message["role"] == "user" and "deployment_diff" in message["content"]
+    ]
+    assert json.loads(content)["deployment_diff"]["files"][0]["file"] == "db.py"
+    assert head not in content and "src/" not in content
+    assert "pool_limit" not in json.dumps(calls) and "pool_limit" not in result.model_dump_json()

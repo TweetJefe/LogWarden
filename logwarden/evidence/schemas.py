@@ -13,6 +13,7 @@ class GitContext(BaseModel):
 
     git_repository: RepositoryPath | None
     deployment: DeploymentCreate | None = None
+    previous_deployment: DeploymentCreate | None = None
 
 
 class GitSnapshot(BaseModel):

@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from logwarden.evidence.git_diff import DeploymentDiff, DiffHunk, FileChange
 from logwarden.evidence.items import GitEvidence
 from logwarden.investigations.agents.contracts import (
     AgentInput,
@@ -138,3 +139,45 @@ async def test_git_hypothesis_limits(changes):
     fields = dict(explanation="Pool size changed", confidence="medium", commit_shas=[SHA])
     with pytest.raises(ValidationError):
         GitHypothesis.model_validate({**fields, **changes})
+
+
+def deployment_diff():
+    hunk = DiffHunk(old_start=1, removed=1, new_start=1, added=1, preview=("-pool = 10", "+pool = 1"))
+    file = FileChange(path="src/db.py", change="modified", hunks=(hunk,))
+    return DeploymentDiff(
+        base_sha=SECOND_SHA, target_sha=SHA, status="available", files=(file,),
+        base_deployed_at=NOW - timedelta(hours=2), target_deployed_at=NOW,
+    )
+
+
+async def test_diff_permits_only_deployed_target_citation_and_bounded_samples():
+    diff = deployment_diff()
+    data = agent_input(commit(), commit(SECOND_SHA))
+    analyze = AsyncMock(return_value=draft(SECOND_SHA))
+    result = await GitAnalystAgent(analyze, diff).run(data, log_summary=SUMMARY)
+    assert result.status == AgentStatus.FAILED
+    payload = json.loads(analyze.await_args.args[0])
+    assert [item["sha"] for item in payload["commits"]] == [SHA]
+    file, = payload["deployment_diff"]["files"]
+    assert file["file"] == "db.py" and file["hunks"][0]["sample"] == ["-pool = 10", "+pool = 1"]
+    assert "pool =" not in diff.model_dump_json()
+    change = diff.files[0]
+    large = diff.model_copy(update={"files": (change.model_copy(update={"hunks": change.hunks * 16}),) * 12})
+    analyze = AsyncMock(return_value=draft(SHA))
+    result = await GitAnalystAgent(analyze, large).run(data, log_summary=SUMMARY)
+    raw = analyze.await_args.args[0]
+    assert result.status == AgentStatus.COMPLETED and len(raw.encode("utf-8")) <= MAX_GIT_PAYLOAD_BYTES
+    assert json.loads(raw)["deployment_diff"]["truncated"]
+
+
+async def test_diff_never_substitutes_history_for_empty_or_unlinked_changes():
+    diff = deployment_diff()
+    analyze = AsyncMock()
+    for data, change in (
+        (agent_input(commit()), diff.model_copy(update={"files": ()})),
+        (agent_input(commit(SECOND_SHA)), diff),
+        (agent_input(commit()), diff.model_copy(update={"target_deployed_at": NOW + timedelta(hours=1)})),
+    ):
+        result = await GitAnalystAgent(analyze, change).run(data, log_summary=SUMMARY)
+        assert result.status == AgentStatus.SKIPPED
+    analyze.assert_not_awaited()

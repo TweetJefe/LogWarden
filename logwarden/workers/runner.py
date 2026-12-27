@@ -16,11 +16,12 @@ from logwarden.core.config import (
 )
 from logwarden.evidence.api import api_error
 from logwarden.evidence.exceptions import EvidenceConflictError
+from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
 from logwarden.evidence.stack_trace import stack_trace
-from logwarden.integrations.git import GitClient
+from logwarden.integrations.git import MAX_COMMITS, GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
@@ -232,6 +233,16 @@ async def capture_git(snapshot: EvidenceResponse, analysis: InvestigationResult,
         status="verified" if analysis.git.status == "available" else "unavailable",
         commit_sha=context.deployment.commit_sha, deployed_at=context.deployment.deployed_at,
     )
+    if context.previous_deployment is None:
+        return
+    analysis.git_diff = await asyncio.to_thread(client.capture_diff, context)
+    diff = analysis.git_diff
+    if diff and diff.files and not any(item.commit_sha == diff.target_sha for item in analysis.git.commits):
+        deployed = GitEvidence(commit_sha=diff.target_sha, summary="Deployed revision")
+        commits = (deployed, *analysis.git.commits)
+        analysis.git = analysis.git.model_copy(update={
+            "commits": commits[:MAX_COMMITS], "truncated": analysis.git.truncated or len(commits) > MAX_COMMITS,
+        })
 
 
 async def process_one(
@@ -323,6 +334,7 @@ async def process_one(
                         state = await run_investigation(
                             snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                             git_evidence=analysis.git.commits if analysis.git else (),
+                            git_diff=analysis.git_diff,
                             api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
                             root_cause_analyzer=root_cause_analyzer, trace=trace,
                             local_fallback=is_openrouter and local_fallback,

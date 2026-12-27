@@ -3,9 +3,12 @@ import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Timer
+from time import monotonic
 
 from logwarden.core.config import Settings
 from logwarden.evidence.filters import SENSITIVE
+from logwarden.evidence.git_diff import DeploymentDiff, changed_files, with_hunks
 from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.schemas import GitContext, GitSnapshot
 
@@ -13,11 +16,18 @@ MAX_COMMITS = 20
 MAX_SUBJECT_CHARS = 240
 OMITTED_SUBJECT = "[subject omitted]"
 GIT_TIMEOUT_SECONDS = 5
+MAX_DIFF_BYTES = 128 * 1024
+DIFF_OPTIONS = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all")
+
+
+class DiffTooLarge(ValueError):
+    pass
 
 
 class GitClient:
     def __init__(self, settings: Settings):
         self.root = settings.git_source_root
+        self.include_code = settings.git_diff_include_code
         self.sources = settings.git_sources
         self.lookback = timedelta(hours=settings.git_lookback_hours)
 
@@ -32,6 +42,54 @@ class GitClient:
             raise ValueError("Expected a deployment at or before the incident")
         return self._capture(Path(context.git_repository), occurred_at, context.deployment.commit_sha)
 
+    def capture_diff(self, context: GitContext) -> DeploymentDiff | None:
+        base = context.previous_deployment
+        target = context.deployment
+        if not context.git_repository or not base or not target or base.deployed_at >= target.deployed_at:
+            return None
+        result = DeploymentDiff(
+            base_sha=base.commit_sha, target_sha=target.commit_sha, status="unavailable",
+            base_deployed_at=base.deployed_at, target_deployed_at=target.deployed_at,
+        )
+        try:
+            repository = self._repository(Path(context.git_repository))
+            deadline = monotonic() + GIT_TIMEOUT_SECONDS
+            revisions = (base.commit_sha, target.commit_sha)
+            for sha in revisions:
+                self._verify(repository, sha, deadline=deadline)
+            raw = self._git(
+                repository, *DIFF_OPTIONS, "--raw", "-z", "--find-renames=100%", *revisions, "--", deadline=deadline,
+            )
+            changes, truncated = changed_files(raw)
+            files = []
+            for change in changes:
+                if change.change == "renamed":
+                    files.append(change)
+                    continue
+                try:
+                    patch = self._git(
+                        repository, *DIFF_OPTIONS, "--no-renames", "--unified=0", "--inter-hunk-context=0",
+                        *revisions, "--", change.path, deadline=deadline,
+                    )
+                except DiffTooLarge:
+                    truncated = True
+                    continue
+                file = with_hunks(change, patch, include_code=self.include_code)
+                if file is None:
+                    truncated = True
+                    continue
+                files.append(file)
+                truncated |= file.truncated
+            return result.model_copy(update={"status": "available", "files": tuple(files), "truncated": truncated})
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
+            return result
+
+    @classmethod
+    def _verify(cls, repository: Path, sha: str, *, deadline: float | None = None) -> None:
+        resolved = cls._git(repository, "rev-parse", "--verify", f"{sha}^{{commit}}", deadline=deadline)
+        if resolved.strip() != sha.encode("ascii"):
+            raise ValueError("Expected an exact commit")
+
     def _capture(self, relative: Path, occurred_at: datetime, revision: str) -> GitSnapshot:
         if occurred_at.tzinfo is None:
             raise ValueError("Git history requires a timezone-aware incident time")
@@ -40,9 +98,7 @@ class GitClient:
         try:
             repository = self._repository(relative)
             if revision != "HEAD":
-                resolved = self._git(repository, "rev-parse", "--verify", f"{revision}^{{commit}}")
-                if resolved.strip() != revision.encode("ascii"):
-                    raise ValueError("Expected an exact commit")
+                self._verify(repository, revision)
             records = self._history(repository, start, end, revision)
             commits = tuple(self._parse(record) for record in records[:MAX_COMMITS])
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
@@ -67,21 +123,39 @@ class GitClient:
         return repository
 
     @staticmethod
-    def _git(repository: Path, *args: str) -> bytes:
+    def _git(repository: Path, *args: str, deadline: float | None = None) -> bytes:
         env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR") if key in os.environ}
         env.update(
             GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
-            GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1",
+            GIT_OPTIONAL_LOCKS="0", GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", LC_ALL="C",
         )
-        result = subprocess.run(
-            [
-                "git", "--no-pager", "--no-replace-objects", "-c", f"safe.directory={repository.as_posix()}",
-                f"--git-dir={repository / '.git'}", *args,
-            ],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=GIT_TIMEOUT_SECONDS, check=True,
-        )
-        return result.stdout
+        command = [
+            "git", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+            "-c", f"safe.directory={repository.as_posix()}", "-c", "core.hooksPath=" + os.devnull,
+            f"--git-dir={repository / '.git'}", *args,
+        ]
+        if deadline is None:
+            return subprocess.run(
+                command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=GIT_TIMEOUT_SECONDS, check=True,
+            ).stdout
+        if monotonic() >= deadline:
+            raise TimeoutError("Git diff timed out")
+        with subprocess.Popen(
+            command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as process:
+            timer = Timer(max(0, deadline - monotonic()), process.kill)
+            timer.start()
+            try:
+                output = process.stdout.read(MAX_DIFF_BYTES + 1)
+                if len(output) > MAX_DIFF_BYTES:
+                    process.kill()
+                    raise DiffTooLarge()
+                if process.wait():
+                    raise ValueError("Git diff failed")
+                return output
+            finally:
+                timer.cancel()
 
     @classmethod
     def _history(cls, repository: Path, start: datetime, end: datetime, revision: str) -> list[bytes]:
