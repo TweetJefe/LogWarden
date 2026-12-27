@@ -5,8 +5,10 @@ from uuid import uuid4
 import pytest
 
 from logwarden.desktop.app import Desktop
+from logwarden.investigations.agents.contracts import AgentResult, AgentStatus, Analyst, Finding
 from logwarden.investigations.schemas import InvestigationDetail
 from logwarden.investigations.workflow import run_investigation
+from logwarden.reports.agent import ReportWriterAgent
 from logwarden.reports.export import ReportFormat, render_report
 from logwarden.reports.models import Report
 from tests.support.reports import SHA, draft, investigate, snapshot, synthesis
@@ -109,3 +111,22 @@ async def test_desktop_save_cancel_wrong_extension_and_write_failure(desktop_roo
         assert list(tmp_path.iterdir()) == [target]
     finally:
         ui.close()
+
+
+async def test_report_supports_code_alongside_all_other_analysts():
+    state = await investigate(AsyncMock(return_value=synthesis("log-1", "git-1")))
+    reference = f"code:{SHA}:2:17"
+    code = AgentResult(
+        investigation_id=state.context.investigation_id, agent=Analyst.CODE, status=AgentStatus.COMPLETED,
+        summary="Pool wait has no deadline.",
+        findings=[Finding(explanation="The wait may block checkout.", confidence="low", evidence_ids=[reference])],
+    )
+    api = AgentResult(
+        investigation_id=state.context.investigation_id, agent=Analyst.API, status=AgentStatus.SKIPPED,
+        summary="No HTTP errors.",
+    )
+    report = ReportWriterAgent.run(state.context, (*state.results, api, code), state.root_cause_analysis)
+    assert len(report.sections) == 5
+    assert Report.model_validate_json(render_report(report, ReportFormat.JSON)) == report
+    markdown = render_report(report, ReportFormat.MARKDOWN).decode("utf-8")
+    assert "## Code" in markdown and f"`{reference}`" in markdown

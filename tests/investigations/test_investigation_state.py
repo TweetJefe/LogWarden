@@ -5,7 +5,7 @@ import pytest
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from logwarden.evidence.items import ApiEvidence, GitEvidence, LogEvidence
+from logwarden.evidence.items import ApiEvidence, CodeEvidence, GitEvidence, LogEvidence
 from logwarden.investigations.agents.contracts import (
     AgentInput,
     AgentResult,
@@ -19,6 +19,7 @@ from logwarden.investigations.state import InvestigationState, merge_results
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 LOG = LogEvidence(line_number=17, timestamp=NOW, level="ERROR", message="Database timeout")
 GIT = GitEvidence(commit_sha="a" * 40, summary="Adjust connection pool")
+CODE = CodeEvidence(commit_sha=GIT.commit_sha, path="src/db.py", snippet_id=1, line_number=12)
 API = ApiEvidence(request_id="r-17", timestamp=NOW, method="POST", route="/payments", status_code=500)
 
 
@@ -40,11 +41,12 @@ def result_for(context, agent, reference):
 
 
 def test_agent_inputs_are_scoped_and_serializable(context):
-    state = InvestigationState(context=context, evidence=(LOG, GIT, API))
+    state = InvestigationState(context=context, evidence=(LOG, GIT, API, CODE))
     for analyst, item, ref in [
         (Analyst.LOG, LOG, "log:17"),
         (Analyst.GIT, GIT, "git:" + "a" * 40),
         (Analyst.API, API, "api:r-17"),
+        (Analyst.CODE, CODE, f"code:{GIT.commit_sha}:1:12"),
     ]:
         data = state.for_agent(analyst)
         assert data.context == context and data.evidence == (item,)
@@ -128,7 +130,7 @@ def test_langgraph_merges_independent_node_outputs(context):
 
         return run
 
-    initial = InvestigationState(context=context, evidence=(LOG, GIT, API))
+    initial = InvestigationState(context=context, evidence=(LOG, GIT, API, CODE))
     graph = StateGraph(InvestigationState)
     for analyst in Analyst:
         graph.add_node(analyst.value, node(analyst))

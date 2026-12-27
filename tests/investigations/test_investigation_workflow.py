@@ -127,7 +127,8 @@ async def test_optional_failure_preserves_sibling_and_report(evidence, failed, c
             api_evidence=(request,), api_analyzer=fail if failed == Analyst.API else succeed,
         )
     assert {item.agent: item.status for item in state.results} == {
-        agent: AgentStatus.FAILED if agent == failed else AgentStatus.COMPLETED for agent in Analyst
+        agent: AgentStatus.FAILED if agent == failed else AgentStatus.COMPLETED
+        for agent in (Analyst.LOG, Analyst.GIT, Analyst.API)
     }
     assert state.require_report().summary == draft(1).summary
     assert "private provider response" not in state.model_dump_json()

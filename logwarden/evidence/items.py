@@ -40,6 +40,18 @@ class GitEvidence(EvidenceItem):
         return f"git:{self.commit_sha}"
 
 
+class CodeEvidence(EvidenceItem):
+    source: Literal["code"] = "code"
+    commit_sha: CommitSha
+    path: str = Field(min_length=1, max_length=512)
+    snippet_id: int = Field(strict=True, gt=0)
+    line_number: int = Field(strict=True, gt=0)
+
+    @property
+    def reference(self) -> str:
+        return f"code:{self.commit_sha}:{self.snippet_id}:{self.line_number}"
+
+
 class ApiEvidence(EvidenceItem):
     source: Literal["api"] = "api"
     line_number: int | None = Field(default=None, strict=True, gt=0)
@@ -54,7 +66,7 @@ class ApiEvidence(EvidenceItem):
         return f"api:{self.request_id}"
 
 
-Evidence = Annotated[LogEvidence | GitEvidence | ApiEvidence, Field(discriminator="source")]
+Evidence = Annotated[LogEvidence | GitEvidence | ApiEvidence | CodeEvidence, Field(discriminator="source")]
 
 
 def unique_references(items: tuple[Evidence, ...]) -> tuple[Evidence, ...]:

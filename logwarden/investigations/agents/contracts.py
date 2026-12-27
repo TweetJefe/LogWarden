@@ -12,6 +12,7 @@ class Analyst(StrEnum):
     LOG = "log"
     GIT = "git"
     API = "api"
+    CODE = "code"
 
 
 class AgentStatus(StrEnum):
@@ -65,6 +66,23 @@ class GitHypothesis(Contract):
 class GitAnalysisDraft(Contract):
     summary: ReportText
     hypotheses: tuple[GitHypothesis, ...] = Field(max_length=3)
+    next_steps: tuple[ReportText, ...] = Field(min_length=1, max_length=3)
+
+
+class CodeCitation(Contract):
+    snippet_id: int = Field(strict=True, gt=0)
+    line_number: LineNumber
+
+
+class CodeHypothesis(Contract):
+    explanation: ReportText
+    confidence: Literal["low", "medium"]
+    citations: tuple[CodeCitation, ...] = Field(min_length=1, max_length=3)
+
+
+class CodeAnalysisDraft(Contract):
+    summary: ReportText
+    hypotheses: tuple[CodeHypothesis, ...] = Field(max_length=3)
     next_steps: tuple[ReportText, ...] = Field(min_length=1, max_length=3)
 
 

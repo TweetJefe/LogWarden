@@ -19,12 +19,19 @@ class CodeToolSource:
     client: GitClient
     context: GitContext
 
-    def tools_for(self, payload: str) -> tuple[Tool, ...]:
+    def allows_context(self, code: dict | None) -> bool:
         release = self.context.deployment
-        if not self.client.code_tools_enabled or not release or not self.context.git_repository:
+        return bool(
+            self.client.include_context and release and self.context.git_repository and code
+            and code.get("commit_sha") == release.commit_sha
+            and code.get("deployed_at") == release.deployed_at.isoformat()
+        )
+
+    def tools_for(self, payload: str) -> tuple[Tool, ...]:
+        if not self.client.code_tools_enabled:
             return ()
         code = json.loads(payload).get("code_context")
-        if not code or code["commit_sha"] != release.commit_sha or code["deployed_at"] != release.deployed_at.isoformat():
+        if not self.allows_context(code):
             return ()
         names = {
             name for snippet in code["snippets"] for line in snippet["lines"] if not SENSITIVE.search(line)

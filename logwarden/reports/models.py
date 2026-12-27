@@ -28,8 +28,8 @@ class ReportSection(Contract):
 class Report(Contract):
     context: InvestigationContext
     assessment: Literal["hypotheses", "insufficient_evidence"]
-    sections: tuple[ReportSection, ...] = Field(min_length=1, max_length=4)
-    next_steps: tuple[ReportText, ...] = Field(max_length=12)
+    sections: tuple[ReportSection, ...] = Field(min_length=1, max_length=5)
+    next_steps: tuple[ReportText, ...] = Field(max_length=15)
 
     @model_validator(mode="after")
     def check_sections(self) -> Self:

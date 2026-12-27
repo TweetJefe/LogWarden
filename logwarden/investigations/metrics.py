@@ -28,6 +28,7 @@ class Stage(StrEnum):
     LOG = "log"
     GIT = "git"
     API = "api"
+    CODE = "code"
     INVESTIGATOR = "investigator"
     REPORT = "report"
 

@@ -3,16 +3,21 @@ import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
+from uuid import uuid4
 
 import httpx
 import pytest
 
 from logwarden.core.config import Settings
 from logwarden.evidence.schemas import GitContext
+from logwarden.evidence.stack_trace import parse_stack_trace
 from logwarden.integrations.git import GitClient
+from logwarden.investigations.agents.code_analyst import CodeAnalystAgent, analyze_code, code_evidence
 from logwarden.investigations.agents.code_tools import CodeToolSource, CodeTools
+from logwarden.investigations.agents.contracts import AgentInput, AgentStatus, Analyst, InvestigationContext
 from logwarden.investigations.agents.git_analyst import analyze_git
-from logwarden.investigations.exceptions import AttemptLimitExceeded
+from logwarden.investigations.exceptions import AttemptLimitExceeded, ReportGenerationError
 from logwarden.investigations.metrics import AnalysisTrace, Stage
 from logwarden.services.schemas import DeploymentCreate
 from tests.agents.provider import agent_model, responded
@@ -139,3 +144,48 @@ async def test_invalid_match_cannot_select_another_file(source):
     await tools.search_code("pool_limit")
     assert await tools.read_code(0) == {"status": "unavailable"}
     assert await tools.read_code(1) == {"status": "unavailable"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_code_analyst_uses_stack_context_and_optional_tools(monkeypatch, source, tmp_path, enabled):
+    source = replace(source, client=client(tmp_path, enabled=enabled))
+    trace = parse_stack_trace('File "src/db.py", line 2, in acquire', 17)
+    code = source.client.capture_code(source.context, (trace,))
+    data = AgentInput(
+        context=InvestigationContext(
+            investigation_id=uuid4(), service_name="billing", window_start=WHEN, window_end=WHEN,
+        ),
+        agent=Analyst.CODE, evidence=code_evidence(code),
+    )
+    replies = [("search_code", {"symbol": "pool_limit"}), ("read_code", {"match_id": 1})] if enabled else []
+    replies.append(("final_result", {**DRAFT, "hypotheses": [{
+        "explanation": "A low pool limit could increase contention.", "confidence": "low",
+        "citations": [{"snippet_id": 1, "line_number": 2}],
+    }]}))
+    calls = provider(monkeypatch, replies)
+    analyst = CodeAnalystAgent(partial(analyze_code, model=agent_model(), source=source), code)
+    metrics = AnalysisTrace(max_http_attempts=len(replies))
+    with metrics.measure(Stage.CODE) as step:
+        result = await analyst.run(data, log_summary="Checkout timed out")
+        step.status = result.status
+    assert result.status == AgentStatus.COMPLETED
+    assert result.findings[0].evidence_ids == (f"code:{code.commit_sha}:1:2",)
+    assert ("return 32" in json.dumps(calls)) == enabled
+    assert "return 42" not in json.dumps(calls) and "internal/" not in json.dumps(calls)
+    assert "pool_limit" not in result.model_dump_json()
+    step, = metrics.snapshot().steps
+    assert step.stage == Stage.CODE and step.prompt_version == "code_analyst_v1"
+    assert step.http_attempts == len(replies) and step.accounted_output_tokens == len(replies) * 7
+
+
+@pytest.mark.anyio
+async def test_code_analyst_refuses_unapproved_source_before_any_request(monkeypatch, source, tmp_path):
+    calls = provider(monkeypatch, [])
+    model = agent_model()
+    body = payload(source)
+    with pytest.raises(ReportGenerationError):
+        await analyze_code(body, model=model, source=replace(source, client=client(tmp_path, snippets=False)))
+    with pytest.raises(ReportGenerationError):
+        await analyze_code(body.replace(source.context.deployment.commit_sha, "a" * 40), model=model, source=source)
+    assert not calls

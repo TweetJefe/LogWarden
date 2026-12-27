@@ -22,7 +22,7 @@ class ReportFormat(StrEnum):
         return f"logwarden-{investigation_id}{self.extension}"
 
 
-SOURCES = {"investigator": "Possible causes", "log": "Logs", "git": "Git", "api": "API"}
+SOURCES = {"investigator": "Possible causes", "log": "Logs", "git": "Git", "api": "API", "code": "Code"}
 STATUSES = {"completed": "Analysis completed", "skipped": "Analysis skipped", "failed": "Failed"}
 
 
