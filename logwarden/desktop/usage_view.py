@@ -10,7 +10,7 @@ PERIODS = {
     UsagePeriod.WEEK: "7 days",
     UsagePeriod.MONTH: "This month",
 }
-AGENTS = {"log": "Logs", "git": "Git", "api": "API", "investigator": "Investigator"}
+AGENTS = {"log": "Logs", "git": "Git", "api": "API", "code": "Code", "investigator": "Investigator"}
 
 
 def credits(row: UsageTotals) -> str:

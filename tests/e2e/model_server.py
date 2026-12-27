@@ -20,14 +20,26 @@ def analysis(body):
     prompt, = [json.loads(message["content"]) for message in body["messages"] if message["role"] == "user"]
     if isinstance(prompt, dict) and "findings" in prompt:
         tokens = 400
+        available = {row["id"] for row in prompt["findings"]}
         report = {
             "summary": "Pool change and checkout failures may be related",
             "hypotheses": [{
                 "explanation": "A smaller pool may have delayed checkout",
                 "confidence": "low",
-                "finding_ids": ["log-1", "git-1", "api-1"],
+                "finding_ids": [key for key in ("log-1", "git-1", "api-1", "code-1") if key in available],
             }],
             "next_steps": ["Compare pool usage with the deployment timeline"],
+        }
+    elif isinstance(prompt, dict) and "code_context" in prompt and "commits" not in prompt:
+        tokens = 250
+        report = {
+            "summary": "Check the pool limit.",
+            "hypotheses": [{
+                "explanation": "A low pool limit could delay checkout.",
+                "confidence": "low",
+                "citations": [{"snippet_id": 1, "line_number": 1}],
+            }],
+            "next_steps": ["Compare pool usage to available capacity."],
         }
     elif isinstance(prompt, dict) and "http_errors" in prompt:
         tokens = 300

@@ -9,6 +9,7 @@ from logwarden.evidence.git_diff import DeploymentDiff
 from logwarden.evidence.items import ApiEvidence, GitEvidence, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.investigations.agents.api_analyst import ApiAnalystAgent, ApiAnalyzer
+from logwarden.investigations.agents.code_analyst import CodeAnalystAgent, CodeAnalyzer, code_evidence
 from logwarden.investigations.agents.contracts import (
     AgentInput,
     AgentResult,
@@ -76,6 +77,7 @@ async def run_investigation(
     git_analyzer: GitAnalyzer | None = None,
     git_diff: DeploymentDiff | None = None,
     code_context: CodeContext | None = None,
+    code_analyzer: CodeAnalyzer | None = None,
     api_evidence: tuple[ApiEvidence, ...] = (),
     api_analyzer: ApiAnalyzer | None = None,
     root_cause_analyzer: RootCauseAnalyzer | None = None,
@@ -83,12 +85,13 @@ async def run_investigation(
     local_fallback: bool = False,
 ) -> InvestigationState:
     trace = trace or AnalysisTrace()
+    code_rows = code_evidence(code_context) if code_analyzer is not None else ()
     initial = InvestigationState(
         context=InvestigationContext(
             investigation_id=snapshot.investigation_id, incident_id=incident_id,
             service_name=snapshot.service_name, window_start=snapshot.window_start, window_end=snapshot.window_end,
         ),
-        evidence=(*prepare_evidence(snapshot), *git_evidence, *api_evidence),
+        evidence=(*prepare_evidence(snapshot), *git_evidence, *api_evidence, *code_rows),
     )
 
     log_analyst = LogAnalystAgent(analyze)
@@ -119,7 +122,7 @@ async def run_investigation(
     branches: list[str] = []
 
     if git_analyzer is not None:
-        git_analyst = GitAnalystAgent(git_analyzer, git_diff, code_context)
+        git_analyst = GitAnalystAgent(git_analyzer, git_diff, code_context if code_analyzer is None else None)
 
         async def analyze_commits(state: InvestigationState):
             with trace.measure(Stage.GIT) as step:
@@ -132,6 +135,21 @@ async def run_investigation(
 
         graph.add_node("git_analyst", analyze_commits)
         branches.append("git_analyst")
+
+    if code_analyzer is not None:
+        code_analyst = CodeAnalystAgent(code_analyzer, code_context)
+
+        async def analyze_source(state: InvestigationState):
+            with trace.measure(Stage.CODE) as step:
+                logs = next(item for item in state.results if item.agent == Analyst.LOG)
+                data = state.for_agent(Analyst.CODE)
+                summary = logs.summary if logs.status == AgentStatus.COMPLETED else None
+                result = await _run_optional(data, code_analyst.run(data, log_summary=summary))
+                step.status = result.status
+                return {"results": (result,)}
+
+        graph.add_node("code_analyst", analyze_source)
+        branches.append("code_analyst")
 
     if api_analyzer is not None:
         api_analyst = ApiAnalystAgent(api_analyzer)

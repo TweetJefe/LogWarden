@@ -106,6 +106,7 @@ export const enOperations = {
     "log": "Logs",
     "git": "Git changes",
     "api": "API requests",
+    "code": "Source code",
     "investigator": "Possible causes"
   }
 }
@@ -220,6 +221,7 @@ export const ruOperations: typeof enOperations & { eventCount_few: string; event
     "log": "Логи",
     "git": "Изменения в Git",
     "api": "Запросы API",
+    "code": "Исходный код",
     "investigator": "Возможные причины"
   }
 }

@@ -33,10 +33,10 @@ def stack(tmp_path_factory, request):
     context = multiprocessing.get_context("spawn")
     reader, writer = context.Pipe(duplex=False)
     stop = context.Event()
-    code_tools = getattr(request, "param", None) == "code_tools"
+    mode = getattr(request, "param", None)
     process = context.Process(
         target=run_stack,
-        args=(scoped.render_as_string(hide_password=False), workspace, credentials, writer, stop, code_tools),
+        args=(scoped.render_as_string(hide_password=False), workspace, credentials, writer, stop, mode),
     )
     engine = create_engine(url)
     try:

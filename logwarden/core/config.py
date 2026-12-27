@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     git_source_root: Path = Path("data/git-sources")
     git_sources: dict[str, Path] = Field(default_factory=dict)
     git_analysis_enabled: bool = False
+    code_analysis_enabled: bool = False
     git_diff_include_code: bool = False
     git_context_include_code: bool = False
     git_code_tools_enabled: bool = False

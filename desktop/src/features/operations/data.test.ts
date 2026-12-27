@@ -38,6 +38,18 @@ describe('investigation workspace', () => {
     expect(reference('git:abc123', result).text).toContain('Adjust pool')
   })
 
+  it('resolves source references only inside the deployed snippet without opening the log viewer', () => {
+    const sha = 'a'.repeat(40)
+    const data = { ...result, code_context: {
+      commit_sha: sha, locations: [{ path: 'src/pool.py', start_line: 10, end_line: 16 }],
+    } }
+    const prefix = 'code:' + sha + ':'
+    expect(reference(prefix + '1:12', data)).toEqual({ text: 'src/pool.py:12 · aaaaaaaaaa' })
+    for (const id of [prefix + '1:9', prefix + '1:17', prefix + '2:12', 'code:' + 'b'.repeat(40) + ':1:12']) {
+      expect(reference(id, data)).toEqual({ text: id })
+    }
+  })
+
   it('keeps citations in older reports and prefers the final report', () => {
     const legacy = {
       summary: 'Timeout', assessment: 'hypotheses', next_steps: ['Check pool'],

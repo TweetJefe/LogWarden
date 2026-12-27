@@ -173,3 +173,39 @@ def test_login_role_change_and_logout(monkeypatch, desktop_root):
         assert "Sign in" in buttons()
     finally:
         ui.close()
+
+
+def test_code_section_shows_deployed_path_and_line_without_log_link(desktop_root):
+    ui = Desktop(desktop_root)
+    run_id = uuid4()
+    date = "2026-01-03T08:15:00Z"
+    sha = "a" * 40
+    run = InvestigationDetail(
+        id=run_id, incident_id=uuid4(), status="completed", created_at=date, queued_at=date,
+        started_at=date, finished_at=date, model_provider="openrouter", model_name="vendor/model",
+        error_message=None, result={
+            "analyzed_lines": 1, "errors": [],
+            "code_context": {
+                "commit_sha": sha, "deployed_at": date, "status": "available",
+                "locations": [dict(path="src/db.py", start_line=10, end_line=16, line_number=12, log_line_numbers=[1])],
+            },
+            "final_report": {
+                "context": dict(investigation_id=run_id, service_name="demo", window_start=date, window_end=date),
+                "assessment": "hypotheses", "next_steps": [],
+                "sections": [
+                    dict(source="log", status="completed", summary="Timeout", findings=[]),
+                    dict(source="code", status="completed", summary="Check pool limit", findings=[
+                        dict(explanation="Pool contention", confidence="low", evidence_ids=[f"code:{sha}:1:12"]),
+                    ]),
+                ],
+            },
+        },
+    )
+    try:
+        text = tk.Text(desktop_root)
+        ui.render_result(text, run, lambda line: None)
+        content = text.get("1.0", "end")
+        assert "Code analysis" in content and "src/db.py:12  aaaaaaaaaa" in content
+        assert "line-12" not in text.tag_names()
+    finally:
+        ui.close()

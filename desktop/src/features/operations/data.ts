@@ -51,6 +51,10 @@ type Data = {
     summary: string; assessment: string; next_steps: string[]
     hypotheses: (Omit<Finding, 'evidence_ids'> & { line_numbers: number[] })[]
   } | null
+  code_context?: {
+    commit_sha: string
+    locations: { path: string; start_line: number; end_line: number }[]
+  } | null
   git: { commits: { commit_sha: string; summary: string }[] } | null
   api_errors: { request_id: string; method: string; route: string; status_code: number; line_number: number | null }[]
 }
@@ -105,6 +109,15 @@ export function reportFor(data: Data): Report | null {
 export function reference(id: string, data: Data) {
   const match = /^log:([1-9]\d*)$/.exec(id)
   if (match) return { text: id, line: Number(match[1]) }
+  const code = /^code:([a-f0-9]{40}|[a-f0-9]{64}):([1-9]\d*):([1-9]\d*)$/.exec(id)
+  const context = data.code_context
+  if (code && context && code[1] === context.commit_sha) {
+    const location = context.locations[Number(code[2]) - 1]
+    const line = Number(code[3])
+    if (location && line >= location.start_line && line <= location.end_line) {
+      return { text: location.path + ':' + line + ' \u00b7 ' + context.commit_sha.slice(0, 10) }
+    }
+  }
   const commit = data.git?.commits.find(row => 'git:' + row.commit_sha === id)
   if (commit) return { text: commit.commit_sha.slice(0, 10) + ' · ' + commit.summary }
   const request = data.api_errors.find(row => 'api:' + row.request_id === id)

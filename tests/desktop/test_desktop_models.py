@@ -152,10 +152,11 @@ def test_engineer_routes_and_edits_private_investigation(models, window):
     click()
     modes = {w.cget("value"): w for w in controls(ttk.Radiobutton)}
     modes["profile"].invoke()
-    primary, log, git, api, investigator, first, second, third = controls(ttk.Combobox)
+    primary, log, git, api, code, investigator, first, second, third = controls(ttk.Combobox)
     assert len(primary.cget("values")) == 5
     primary.current(1)
     log.current(2)
+    code.current(2)
     first.current(2)
     click("Create investigation")
     assert "Fallback" in ui.notice.get() and not models.run
@@ -167,13 +168,13 @@ def test_engineer_routes_and_edits_private_investigation(models, window):
     click("Create investigation")
     assert models.calls[-2][2] == {
         "incident_id": str(incident.id), "local_only": True, "model_profile_id": main["id"],
-        "agent_profile_ids": {"log": agent["id"]}, "fallback_profile_ids": [backup["id"]],
+        "agent_profile_ids": {"log": agent["id"], "code": agent["id"]}, "fallback_profile_ids": [backup["id"]],
     }
     click("Model settings")
     assert controls(ttk.Checkbutton)[0].instate(["disabled"])
     selectors = controls(ttk.Combobox)
-    assert [w.current() for w in selectors] == [1, 2, 0, 0, 0, 3, 0, 0]
-    selectors[5].current(0)
+    assert [w.current() for w in selectors] == [1, 2, 0, 0, 2, 0, 3, 0, 0]
+    selectors[6].current(0)
     click("Save")
     assert models.calls[-2][:3] == ("PATCH", f"investigations/{models.run['id']}", {"fallback_profile_ids": []})
     assert not any(path.startswith("providers") for _, path, *_ in models.calls)

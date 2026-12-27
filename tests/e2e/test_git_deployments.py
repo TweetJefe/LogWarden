@@ -8,6 +8,8 @@ from logwarden.desktop.api import DesktopApi
 from logwarden.detection.schemas import RuleCreate
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
+from logwarden.model_profiles.schemas import ProfileCreate
+from logwarden.providers.schemas import ProviderCreate
 from logwarden.services.schemas import ServiceCreate, ServiceUpdate
 from tests.e2e.helpers import requests_for, wait_for, wait_for_run
 from tests.e2e.model_server import REPORT_MODEL
@@ -179,8 +181,8 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     assert "pool_limit" not in json.dumps(calls) and "pool_limit" not in result.model_dump_json()
 
 
-@pytest.mark.parametrize("stack", ["code_tools"], indirect=True)
-def test_git_agent_follows_symbol_in_deployed_code_without_persisting_source(stack, desktop):
+@pytest.mark.parametrize(("stack", "separate"), [("code_tools", False), ("code_analyst", True)], indirect=["stack"])
+def test_agent_follows_symbol_in_deployed_code_without_persisting_source(stack, desktop, separate):
     repo = stack.workspace / "repositories" / "tool-demo"
     build_history(repo, [(WHEN - timedelta(hours=2), "Deploy"), (WHEN + timedelta(hours=1), "Later")], trees=[
         {"src/db.py": b"def acquire(): return pool_limit()\n", "internal/limits.py": b"def pool_limit(): return 37\n"},
@@ -191,14 +193,24 @@ def test_git_agent_follows_symbol_in_deployed_code_without_persisting_source(sta
     path.write_text(json.dumps({
         "timestamp": WHEN.isoformat(), "service_name": "demo", "level": "ERROR", "message": "database timeout",
         "stack_trace": 'File "/opt/db.py", line 1, in acquire',
+        "status_code": 500, "method": "POST", "route": "/checkout",
     }), encoding="utf-8")
     service = desktop.create_service(ServiceCreate(
         name="demo", environment="production", log_path=path.name, git_repository=repo.name,
     ))
     incident = desktop.create_incident(IncidentCreate(service_id=service.id, error_code=500, description="Timeout"))
     deploy(desktop, service, sha, WHEN - timedelta(minutes=5))
+    profiles = {}
+    if separate:
+        provider = desktop.create_provider(ProviderCreate(
+            name="Source review", provider_type="openrouter", api_key="router-test", max_http_attempts_per_run=3,
+        ))
+        profile = desktop.create_model_profile(ProfileCreate(
+            name="Code", model_name="vendor/reasoner", provider_id=provider.id,
+        ))
+        profiles["code"] = profile.id
     run = desktop.create_run(InvestigationCreate(
-        incident_id=incident.id, model_provider="openrouter", model_name=REPORT_MODEL,
+        incident_id=incident.id, model_provider="openrouter", model_name=REPORT_MODEL, agent_profile_ids=profiles,
     ))
     desktop.request("PUT", f"investigations/{run.id}/evidence", dict, params={"occurred_at": WHEN.isoformat()})
     desktop.start(run.id)
@@ -206,10 +218,26 @@ def test_git_agent_follows_symbol_in_deployed_code_without_persisting_source(sta
     assert detail.status == "completed", detail.error_message
     result = desktop.detail(run.id).result
     assert result.git_analysis.findings[0].evidence_ids == ("git:" + sha,)
-    step, = [item for item in result.agent_metrics.steps if item.stage == "git"]
+    steps = {item.stage: item for item in result.agent_metrics.steps}
+    step = steps["code" if separate else "git"]
     assert step.http_attempts == 3 and step.output_tokens == 45
     assert "return 37" not in result.model_dump_json()
     calls = requests_for(stack, REPORT_MODEL)
+    assert detail.agent_profile_ids == profiles
+    if separate:
+        ref = f"code:{sha}:1:1"
+        assert result.code_analysis.findings[0].evidence_ids == (ref,)
+        assert ref in result.root_cause_analysis.findings[0].evidence_ids
+        assert {s.source for s in result.final_report.sections} == {"log", "api", "git", "code", "investigator"}
+        assert steps["git"].http_attempts == 1 and step.model_name == "vendor/reasoner"
+        assert step.provider_id == provider.id
+        assert "pool_limit" not in json.dumps(calls) and "return 37" not in json.dumps(calls)
+        calls = requests_for(stack, "vendor/reasoner")
+        assert len(calls) == 3
+        usage, = desktop.ai_usage(provider_id=provider.id).by_agent
+        assert usage.stage == "code" and usage.http_attempts == 3
+    else:
+        assert result.code_analysis is None and "code" not in steps
     assert "return 42" not in json.dumps(calls) and "internal/" not in json.dumps(calls)
     final, = [call["body"] for call in calls if "return 37" in json.dumps(call)]
     assert final["messages"][-1]["role"] == "tool"

@@ -26,6 +26,7 @@ from logwarden.integrations.git import MAX_COMMITS, GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
+from logwarden.investigations.agents.code_analyst import analyze_code
 from logwarden.investigations.agents.code_tools import CodeToolSource
 from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
 LEASE_GRACE = timedelta(minutes=1)
 OPENROUTER_CLAIM_LOCK = int.from_bytes(b"LWAIRate", "big")
-MODEL_STAGES = (Stage.LOG, Stage.GIT, Stage.API, Stage.INVESTIGATOR)
+MODEL_STAGES = (Stage.LOG, Stage.GIT, Stage.API, Stage.CODE, Stage.INVESTIGATOR)
 
 
 def openrouter_run(stages: tuple[Stage, ...]):
@@ -264,7 +265,7 @@ async def process_one(
     provider_encryption_key: SecretStr | None = None, privacy: ProviderPrivacy = ProviderPrivacy(),
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
     openai_compatible: OpenAICompatibleAdapter | None = None,
-    git_client: GitClient | None = None, git_analysis_enabled: bool = False,
+    git_client: GitClient | None = None, git_analysis_enabled: bool = False, code_analysis_enabled: bool = False,
     api_analysis_enabled: bool = False, root_cause_analysis_enabled: bool = False,
     max_http_attempts: int | None = None, max_output_tokens: int | None = None,
     agent_timeout_seconds: int = DEFAULT_AGENT_TIMEOUT_SECONDS,
@@ -281,6 +282,8 @@ async def process_one(
         stages += (Stage.GIT,)
     if api_analysis_enabled:
         stages += (Stage.API,)
+    if code_analysis_enabled and git_client is not None and git_client.include_context:
+        stages += (Stage.CODE,)
     if root_cause_analysis_enabled:
         stages += (Stage.INVESTIGATOR,)
     async with sessions() as session:
@@ -299,6 +302,15 @@ async def process_one(
             analysis = analyze_snapshot(snapshot)
             if git_client is not None:
                 await capture_git(snapshot, analysis, git_client)
+            code_source = None
+            if (
+                git_client and snapshot.git_context and analysis.git_revision
+                and analysis.git_revision.status == "verified" and analysis.code_context
+                and any(location.preview for location in analysis.code_context.locations)
+            ):
+                code_source = CodeToolSource(git_client, snapshot.git_context)
+            if code_source is None:
+                stages = tuple(stage for stage in stages if stage != Stage.CODE)
             models, fallbacks = await resolve_agent_models(
                 session, agent_default_output_tokens=agent_default_output_tokens, agent_timeout_seconds=agent_timeout_seconds,
                 stages=stages, provider=claim.provider, model_name=claim.model_name,
@@ -337,14 +349,14 @@ async def process_one(
                     return route_analyzer(analyzer, stage, trace, models[stage], fallbacks) if stage in models else None
 
                 analyze = route(analyze_logs, Stage.LOG)
+                code_analyzer = None
+                if code_source and Stage.CODE in models:
+                    code_analyzer = route(partial(analyze_code, source=code_source), Stage.CODE)
                 git_analyzer = None
                 if analysis.git is not None:
                     git_call = analyze_git
-                    if (
-                        git_client and git_client.code_tools_enabled and snapshot.git_context
-                        and analysis.git_revision and analysis.git_revision.status == "verified"
-                    ):
-                        git_call = partial(analyze_git, source=CodeToolSource(git_client, snapshot.git_context))
+                    if code_source and code_source.client.code_tools_enabled and code_analyzer is None:
+                        git_call = partial(analyze_git, source=code_source)
                     git_analyzer = route(git_call, Stage.GIT)
                 api_analyzer = route(analyze_api, Stage.API)
                 root_cause_analyzer = route(analyze_root_cause, Stage.INVESTIGATOR)
@@ -356,7 +368,7 @@ async def process_one(
                         state = await run_investigation(
                             snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                             git_evidence=analysis.git.commits if analysis.git else (),
-                            git_diff=analysis.git_diff, code_context=analysis.code_context,
+                            git_diff=analysis.git_diff, code_context=analysis.code_context, code_analyzer=code_analyzer,
                             api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
                             root_cause_analyzer=root_cause_analyzer, trace=trace,
                             local_fallback=is_openrouter and local_fallback,
@@ -374,6 +386,7 @@ async def process_one(
                 analysis.root_cause_analysis = state.root_cause_analysis
                 results = {item.agent: item for item in state.results}
                 analysis.git_analysis = results.get(Analyst.GIT)
+                analysis.code_analysis = results.get(Analyst.CODE)
                 analysis.api_analysis = results.get(Analyst.API)
         except (EvidenceConflictError, ReportGenerationError, ExternalProviderBlocked) as exc:
             error = str(exc)

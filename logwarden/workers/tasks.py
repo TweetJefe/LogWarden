@@ -40,6 +40,7 @@ def process_next_investigation() -> None:
             ),
             git_client=GitClient(settings),
             git_analysis_enabled=settings.git_analysis_enabled,
+            code_analysis_enabled=settings.code_analysis_enabled,
             api_analysis_enabled=settings.api_analysis_enabled,
             root_cause_analysis_enabled=settings.root_cause_analysis_enabled,
             agent_timeout_seconds=settings.agent_timeout_seconds,

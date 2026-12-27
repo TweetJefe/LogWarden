@@ -54,7 +54,7 @@ def format_agent_metrics(metrics: AnalysisMetrics, provider: str = "openrouter")
 
     cloud_steps = [step for step in metrics.steps if provider_of(step) == "openrouter"]
     names = {
-        "log": "Logs", "git": "Git", "api": "API",
+        "log": "Logs", "git": "Git", "api": "API", "code": "Code",
         "investigator": "Hypothesis comparison", "report": "Report generation",
     }
     attempts = sum(step.http_attempts for step in metrics.steps)
@@ -551,6 +551,15 @@ class Desktop:
                 if row.line_number is not None:
                     link(row.line_number)
                 text.insert("end", f"   {row.method} {row.route}   HTTP {row.status_code}\n")
+            elif ref.startswith("code:") and result.code_context:
+                code = result.code_context
+                parts = ref.split(":")
+                if len(parts) == 4 and parts[1] == code.commit_sha and parts[2].isdecimal() and parts[3].isdecimal():
+                    index, line = int(parts[2]), int(parts[3])
+                    if 1 <= index <= len(code.locations):
+                        location = code.locations[index - 1]
+                        if location.start_line <= line <= location.end_line:
+                            text.insert("end", f"{location.path}:{line}  {code.commit_sha[:10]}\n")
             elif ref in lines:
                 link(lines[ref])
                 text.insert("end", "\n")
@@ -572,7 +581,7 @@ class Desktop:
                 text.insert("end", f"• {step}\n")
 
         def show_final_report(report):
-            names = {"investigator": "Root cause", "log": "Log", "git": "Git", "api": "API"}
+            names = {"investigator": "Root cause", "log": "Log", "git": "Git", "api": "API", "code": "Code"}
             context = report.context
             text.insert("end", f"Investigation summary · {context.service_name}\n", "heading")
             text.insert("end", f"{local_time(context.window_start)} — {local_time(context.window_end)}\n")
@@ -607,6 +616,8 @@ class Desktop:
                 show_analysis("Git", result.git_analysis, result.git_analysis.next_steps)
             if result.api_analysis:
                 show_analysis("API", result.api_analysis, result.api_analysis.next_steps)
+            if result.code_analysis:
+                show_analysis("Code", result.code_analysis, result.code_analysis.next_steps)
 
         if run.error_message:
             text.insert("end", run.error_message + "\n")

@@ -46,15 +46,19 @@ async def serve(credentials, ready, stop):
             await engine.dispose()
 
 
-def run_stack(database_url, workspace, credentials, ready, stop, code_tools):
+def run_stack(database_url, workspace, credentials, ready, stop, mode):
+    code_tools = mode in ("code_tools", "code_analyst")
+    code_analyst = mode == "code_analyst"
+    attempts = {"code_tools": "6", "code_analyst": "7"}.get(mode, "4")
     os.chdir(workspace)
     os.environ.update(
         DATABASE_URL=database_url, LOG_SOURCE_ROOT=str(workspace), LOG_SOURCES="{}",
         GIT_SOURCE_ROOT=str(workspace / "repositories"), GIT_SOURCES='{"payments":"billing"}',
         GIT_LOOKBACK_HOURS="24", GIT_ANALYSIS_ENABLED="true", API_ANALYSIS_ENABLED="true",
         GIT_CODE_TOOLS_ENABLED=str(code_tools), GIT_CONTEXT_INCLUDE_CODE=str(code_tools),
-        ROOT_CAUSE_ANALYSIS_ENABLED="true", OPENROUTER_MAX_ATTEMPTS_PER_RUN="6" if code_tools else "4",
-        OPENROUTER_MAX_OUTPUT_TOKENS_PER_RUN="4096",
+        CODE_ANALYSIS_ENABLED=str(code_analyst), ROOT_CAUSE_ANALYSIS_ENABLED="true",
+        OPENROUTER_MAX_ATTEMPTS_PER_RUN=attempts,
+        OPENROUTER_MAX_OUTPUT_TOKENS_PER_RUN="8192" if code_analyst else "4096",
         OPENROUTER_MAX_INPUT_BYTES_PER_RUN="131072",
         OPENROUTER_RUN_TIMEOUT_SECONDS="90", OPENROUTER_MAX_COST_PER_RUN="0.10",
         OPENROUTER_MAX_CONCURRENT_INVESTIGATIONS="3",

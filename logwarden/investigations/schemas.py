@@ -17,7 +17,7 @@ from logwarden.reports.models import Report
 from logwarden.reports.schemas import ReportResponse
 
 
-AgentProfileIds = dict[Literal["log", "git", "api", "investigator"], UUID]
+AgentProfileIds = dict[Literal["log", "git", "api", "code", "investigator"], UUID]
 
 
 def unique_profiles(ids: list[UUID]) -> list[UUID]:
@@ -118,6 +118,7 @@ class InvestigationResult(BaseModel):
     generation_attempts: tuple[GenerationAttempt, ...] = ()
     git: GitSnapshot | None = None
     git_analysis: AgentResult | None = None
+    code_analysis: AgentResult | None = Field(default=None, exclude_if=lambda value: value is None)
     api_errors: tuple[ApiEvidence, ...] = ()
     api_analysis: AgentResult | None = None
     report: ReportResponse | None = None
