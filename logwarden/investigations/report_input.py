@@ -4,6 +4,7 @@ from datetime import datetime
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.items import MAX_MESSAGE_CHARS, LogEvidence
 from logwarden.evidence.schemas import EvidenceResponse
+from logwarden.evidence.stack_trace import parse_stack_trace
 from logwarden.investigations.state import PromptLine
 from logwarden.logs.schemas import LogEntry
 
@@ -46,6 +47,24 @@ def prioritize(rows: list[LogEvidence], center: datetime) -> list[LogEvidence]:
     return [row for _, row in sorted(ranked, key=lambda pair: pair[0])]
 
 
+def compact_message(message: str, line_number: int) -> str:
+    trace = parse_stack_trace(message, line_number)
+    if trace is None:
+        return message[:MAX_MESSAGE_CHARS]
+    title = message.splitlines()[0].strip()
+    if title.startswith(("Traceback (", 'File "', "at ")):
+        title = ""
+    if trace.exception_type and trace.exception_type not in title:
+        title = f"{title[:200]} {trace.exception_type}".strip()
+    frames = trace.frames[-3:] if trace.language == "python" else trace.frames[:3]
+    locations = []
+    for frame in frames:
+        filename = frame.file_path.rsplit("/", 1)[-1]
+        method = f" in {frame.function}" if frame.function else ""
+        locations.append(f"{filename}:{frame.line_number}{method}")
+    return f"{title[:256]} [stack: {', '.join(locations)}]".strip()[:MAX_MESSAGE_CHARS]
+
+
 def prepare_evidence(snapshot: EvidenceResponse) -> tuple[LogEvidence, ...]:
     candidates = []
     for line in snapshot.lines:
@@ -54,7 +73,7 @@ def prepare_evidence(snapshot: EvidenceResponse) -> tuple[LogEvidence, ...]:
             continue
         candidates.append(LogEvidence(
             line_number=line.line_number, timestamp=entry.timestamp,
-            level=entry.level, status_code=entry.status_code, message=entry.message[:MAX_MESSAGE_CHARS],
+            level=entry.level, status_code=entry.status_code, message=compact_message(entry.message, line.line_number),
         ))
     center = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
     selected = []

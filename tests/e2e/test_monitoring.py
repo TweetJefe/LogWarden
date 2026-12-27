@@ -14,12 +14,14 @@ from tests.e2e.model_server import INVALID_CITATION_MODEL, REPORT_MODEL
 from tests.support.git_history import build_history
 
 
-def append_error(path, timestamp, message):
+def append_error(path, timestamp, message, *, stack_trace=None):
     entry = {
         "timestamp": f"2026-01-01T{timestamp}Z", "service_name": path.stem, "level": "ERROR",
         "status_code": 500, "message": message, "trace_id": "local-trace-only",
         "method": "POST", "route": "/checkout/124?coupon=local-only", "request_id": "request-private",
     }
+    if stack_trace:
+        entry["stack_trace"] = stack_trace
     with path.open("a", encoding="utf-8") as log:
         log.write(json.dumps(entry) + "\n")
 
@@ -41,7 +43,11 @@ def trigger(stack, client, name, model):
     wait_for("the first match", lambda: client.monitoring_status(service.id).entries_read == 1)
     assert client.detection_groups(service.id, 0) == []
     client.logout()
-    append_error(path, "10:00:01", "database timeout")
+    append_error(
+        path, "10:00:01", "database timeout",
+        stack_trace='Traceback (most recent call last):\n  File "/srv/app/connection.py", line 73, in reserve\n'
+                    'TimeoutError: internal-only-details',
+    )
     wait_for("an automatic model request with the client logged out", lambda: requests_for(stack, model))
     client.login(**stack.credentials)
 
@@ -152,7 +158,13 @@ def test_from_log_to_report_and_inbox(stack, completed):
         selected, = lines
         assert selected["line_number"] == 3 and selected["message"] == "database timeout"
         assert selected["status_code"] == 500
-        git = client.detail(run.id).result.git
+        saved = client.detail(run.id).result
+        trace, = saved.stack_traces
+        frame, = trace.frames
+        assert trace.log_line_number == 3 and trace.exception_type == "TimeoutError"
+        assert (frame.file_path, frame.line_number, frame.function) == ("connection.py", 73, "reserve")
+        assert "connection.py" not in json.dumps(requests) and "internal-only-details" not in json.dumps(requests)
+        git = saved.git
         assert git.status == "available" and git.window_end == run.triggered_at
         commit, = git.commits
         assert commit.summary == "adjust pool size"

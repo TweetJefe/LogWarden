@@ -6,6 +6,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, m
 
 from logwarden.evidence.items import ApiEvidence, CommitSha
 from logwarden.evidence.schemas import GitSnapshot
+from logwarden.evidence.stack_trace import StackTrace
 from logwarden.investigations.agents.contracts import AgentResult, RootCauseAnalysis
 from logwarden.investigations.investigation_status import FallbackReason, InvestigationSource, InvestigationStatus
 from logwarden.investigations.metrics import AnalysisMetrics, GenerationAttempt
@@ -104,6 +105,7 @@ class GitRevision(BaseModel):
 
 
 class InvestigationResult(BaseModel):
+    stack_traces: tuple[StackTrace, ...] = Field(default=(), exclude_if=lambda value: not value)
     git_revision: GitRevision | None = Field(default=None, exclude_if=lambda value: value is None)
     fallback_reason: FallbackReason | None = None
     agent_metrics: AnalysisMetrics | None = None

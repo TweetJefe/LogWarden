@@ -19,6 +19,7 @@ from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.repository import EvidenceRepository
 from logwarden.evidence.schemas import EvidenceResponse
 from logwarden.evidence.service import EvidenceService
+from logwarden.evidence.stack_trace import stack_trace
 from logwarden.integrations.git import GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
@@ -68,8 +69,12 @@ AUTOMATIC_OPENROUTER = and_(OPENROUTER_RUN, Investigation.triggered_at.is_not(No
 def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
     errors = []
     api_errors = []
+    traces = []
     for line in snapshot.lines:
         entry = LogEntry.model_validate_json(line.raw_line)
+        trace = stack_trace(entry, line.line_number)
+        if trace is not None:
+            traces.append(trace)
         observation = api_error(entry, line.line_number)
         if observation is not None:
             api_errors.append(observation)
@@ -77,7 +82,9 @@ def analyze_snapshot(snapshot: EvidenceResponse) -> InvestigationResult:
             errors.append(InvestigationErrorLine(
                 line_number=line.line_number, level=entry.level.value, message=entry.message,
             ))
-    return InvestigationResult(analyzed_lines=len(snapshot.lines), errors=errors, api_errors=tuple(api_errors))
+    return InvestigationResult(
+        analyzed_lines=len(snapshot.lines), errors=errors, api_errors=tuple(api_errors), stack_traces=tuple(traces),
+    )
 
 
 class ClaimedRun(NamedTuple):
