@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from logwarden.core.config import Settings
+from logwarden.evidence.schemas import GitContext
 from logwarden.integrations.git import MAX_COMMITS, GitClient
+from logwarden.services.schemas import DeploymentCreate
 from tests.support.git_history import build_history
 
 NOW = datetime(2026, 1, 2, 10, tzinfo=UTC)
@@ -109,3 +111,15 @@ def test_missing_git_or_timeout_is_optional(client, tmp_path, monkeypatch, error
     monkeypatch.setattr(subprocess, "run", fail)
     result = client.capture("payments", NOW)
     assert result.status == "unavailable" and not result.commits
+
+
+@pytest.mark.parametrize(("ref", "expected"), [("HEAD", "available"), ("HEAD^{tree}", "unavailable")])
+def test_deployment_requires_exact_commit_even_outside_history_window(client, tmp_path, ref, expected):
+    repo = tmp_path / "stable"
+    build_history(repo, [(NOW - DAY - SECOND, "old release")])
+    sha = subprocess.check_output(["git", "rev-parse", ref], cwd=repo, text=True).strip()
+    context = GitContext(
+        git_repository="stable", deployment=DeploymentCreate(commit_sha=sha, deployed_at=NOW),
+    )
+    result = client.capture_deployment(context, NOW)
+    assert result.status == expected and not result.commits

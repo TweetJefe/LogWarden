@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, func, text, true
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from logwarden.db.base import Base
@@ -18,6 +19,7 @@ class ModelProfile(Base):
     )
     provider: Mapped[ProviderConfiguration] = relationship(lazy="joined", innerjoin=True, viewonly=True)
     model_name: Mapped[str] = mapped_column(String(200))
+    free_fallback_models: Mapped[list[str]] = mapped_column(ARRAY(String(200)), server_default=text("'{}'"))
     temperature: Mapped[float | None]
     max_output_tokens: Mapped[int | None]
     timeout_seconds: Mapped[int | None]
@@ -31,6 +33,7 @@ class ModelProfile(Base):
         Index("uq_model_profiles_name", func.lower(name), unique=True),
         CheckConstraint("name = btrim(name) AND name <> ''", name="ck_model_profiles_name"),
         CheckConstraint("model_name = btrim(model_name) AND model_name <> ''", name="ck_model_profiles_model"),
+        CheckConstraint("cardinality(free_fallback_models) <= 3", name="ck_model_profiles_free_fallbacks"),
         CheckConstraint("temperature BETWEEN 0 AND 2", name="ck_model_profiles_temperature"),
         CheckConstraint("timeout_seconds BETWEEN 1 AND 3600", name="ck_model_profiles_timeout"),
         CheckConstraint("max_output_tokens > 0", name="ck_model_profiles_tokens"),

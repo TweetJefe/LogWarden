@@ -33,6 +33,22 @@ class AgentModel:
     connection: ConnectionLimits | None = None
     timeout_seconds: float = DEFAULT_AGENT_TIMEOUT_SECONDS
     privacy: ProviderPrivacy = ProviderPrivacy()
+    free_fallback_models: tuple[str, ...] = ()
+
+
+def _rate_limit_details(response: httpx.Response) -> tuple[bool, bool]:
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return False, False
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return False, False
+    metadata = error.get("metadata")
+    source = metadata.get("limit_source") if isinstance(metadata, dict) else None
+    shared = isinstance(source, str) and source.startswith(("openrouter_free_tier", "openrouter_account", "openrouter_key"))
+    rejected = error.get("code", 429) == 429 and body.get("usage") is None and not body.get("choices")
+    return shared, rejected
 
 
 def _diagnostics(response: ModelResponse, parsed: bool) -> GenerationDiagnostics:
@@ -127,7 +143,10 @@ async def run_agent[Output: BaseModel](
     limit = min(spec.max_tokens, model.max_output_tokens) if spec.max_tokens is not None else model.max_output_tokens
     max_tokens = step.reserve_output(limit) if step is not None else limit
     prices = None
-    if step is not None and step.cost_budget is not None:
+    allow_model_switch = True
+    if model.free_fallback_models:
+        prices = PriceLimits(prompt_per_million=0, completion_per_million=0)
+    elif step is not None and step.cost_budget is not None:
         prices = PriceLimits(
             prompt_per_million=step.cost_budget.prompt_price,
             completion_per_million=step.cost_budget.completion_price,
@@ -153,6 +172,14 @@ async def run_agent[Output: BaseModel](
             prepared = model.factory.create(request, client=client)
             if step is not None:
                 async def capture_response(response: httpx.Response) -> None:
+                    nonlocal allow_model_switch
+                    if response.status_code == 429 and model.free_fallback_models:
+                        response.headers["x-should-retry"] = "false"
+                        await response.aread()
+                        shared, rejected = _rate_limit_details(response)
+                        allow_model_switch = not shared
+                        if rejected:
+                            await step.release_rejected_request()
                     if response.is_error:
                         step.record_http_error(response.status_code)
                     cost = await prepared.response_cost(response)
@@ -189,7 +216,9 @@ async def run_agent[Output: BaseModel](
         ) from None
     except ModelHTTPError as exc:
         if exc.status_code in (402, 429):
-            raise ProviderQuotaError(exc.status_code, provider=model.provider) from None
+            raise ProviderQuotaError(
+                exc.status_code, provider=model.provider, allow_model_switch=allow_model_switch,
+            ) from None
         message = f"{model.provider} request failed (HTTP {exc.status_code})"
         if exc.status_code == 408 or 500 <= exc.status_code < 600:
             raise ProviderUnavailableError(message, f"http_{exc.status_code}") from None

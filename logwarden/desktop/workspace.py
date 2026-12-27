@@ -61,7 +61,7 @@ def workspace_request(api: DesktopApi, request: dict):
         ]
     if action == "profiles":
         return [
-            profile.model_dump(mode="json", include={"id", "name", "model_name", "provider_type"})
+            profile.model_dump(mode="json", include={"id", "name", "model_name", "provider_type", "free_fallback_models"})
             for profile in api.model_profiles() if profile.is_enabled and profile.provider_enabled
         ]
     if action == "createIncident":

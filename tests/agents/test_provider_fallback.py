@@ -10,7 +10,7 @@ from logwarden.desktop.app import format_agent_metrics
 from logwarden.investigations.agents.contracts import AgentStatus
 from logwarden.investigations.agents.runtime import run_agent
 from logwarden.investigations.exceptions import (
-    AttemptLimitExceeded, InputSizeLimitExceeded, ProviderUnavailableError, ReportGenerationError,
+    AttemptLimitExceeded, InputSizeLimitExceeded, ProviderQuotaError, ProviderUnavailableError, ReportGenerationError,
 )
 from logwarden.investigations.metrics import AnalysisTrace, Stage, current_step
 from logwarden.providers.budgets import ConnectionLimits
@@ -22,6 +22,56 @@ pytestmark = pytest.mark.anyio
 
 async def analyze(payload, *, model):
     return await run_agent(SPEC, payload, model=model)
+
+
+@pytest.mark.parametrize("scenario", ["success", "account", "attempts", "tokens", "unavailable", "exhausted", "payment"])
+async def test_free_models_only_switch_on_429_within_shared_budget(monkeypatch, scenario):
+    names = ("vendor/first:free", "vendor/second:free", "openrouter/free")
+    connection = ConnectionLimits(
+        id=uuid4(), max_http_attempts_per_run=1 if scenario == "attempts" else 3,
+        max_output_tokens_per_run=125,
+    )
+    model = replace(agent_model(names[0]), connection=connection, free_fallback_models=names[1:])
+    trace = AnalysisTrace(
+        stage_models={Stage.LOG: ("openrouter", model.model_name)}, stage_connections={Stage.LOG: connection},
+    )
+    calls = []
+
+    async def send(self, request):
+        body = json.loads(request.content)
+        calls.append(body["model"])
+        assert body["provider"]["max_price"] == {"prompt": 0, "completion": 0, "request": 0}
+        if scenario == "success" and calls[-1] == names[-1]:
+            return responded(request, {"summary": "success"}, 10)
+        if scenario == "tokens":
+            return httpx.Response(429, json={"error": {"message": "limited"}, "usage": {"completion_tokens": 125}})
+        status = {"unavailable": 503, "payment": 402}.get(scenario, 429)
+        source = "openrouter_free_tier_per_day" if scenario == "account" else "upstream_provider_shared_pool"
+        return httpx.Response(
+            status, headers={"x-should-retry": "true" if status == 429 else "false"},
+            json={"error": {"message": "limited", "metadata": {"limit_source": source}}},
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    route = route_analyzer(analyze, Stage.LOG, trace, model, ())
+    if scenario == "success":
+        with trace.measure(Stage.LOG) as step:
+            assert (await route("test")).summary == "success"
+            step.status = AgentStatus.COMPLETED
+        steps = trace.snapshot().steps
+        assert [step.model_name for step in steps] == list(names)
+        assert [step.fallback_trigger for step in steps] == [None, "http_429", "http_429"]
+        assert steps[-1].status == AgentStatus.COMPLETED
+        assert [step.accounted_output_tokens for step in steps] == [0, 0, 7]
+        assert all(step.http_attempts == 1 and step.input_bytes > 0 for step in steps)
+    else:
+        expected = ProviderUnavailableError if scenario == "unavailable" else ProviderQuotaError
+        with pytest.raises(expected) as caught, trace.measure(Stage.LOG):
+            await route("test")
+        if scenario != "unavailable":
+            assert caught.value.status_code == (402 if scenario == "payment" else 429)
+    assert calls == list(names if scenario in ("success", "exhausted") else names[:1])
+    assert all(step.provider_id == connection.id for step in trace.snapshot().steps)
 
 
 def backup():

@@ -2,7 +2,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import type { GenerationAttempt } from './data'
+import type { GenerationAttempt, ModelStep } from './data'
 import { GenerationHistory } from './Investigation'
 import { enOperations, ruOperations } from './translations'
 
@@ -10,11 +10,11 @@ const first: GenerationAttempt = {
   stage: 'log', http_attempt: 1, fallback_index: 0, max_tokens: 4096, finish_reason: 'tool_call',
 }
 
-async function render(attempts: GenerationAttempt[], lng = 'en', failed = true, fallback?: string) {
+async function render(attempts: GenerationAttempt[], lng = 'en', failed = true, fallback?: string, steps?: ModelStep[]) {
   const i18n = createInstance()
   await i18n.init({ lng, resources: { en: { translation: enOperations }, ru: { translation: ruOperations } } })
   return renderToStaticMarkup(<I18nextProvider i18n={i18n}>
-    <GenerationHistory attempts={attempts} failed={failed} fallback={fallback}/>
+    <GenerationHistory attempts={attempts} failed={failed} fallback={fallback} steps={steps}/>
   </I18nextProvider>)
 }
 
@@ -47,6 +47,20 @@ it('explains a completed local fallback even with no historic response details',
   expect(html).toContain('open=""')
   expect(html).toContain('OpenRouter limited requests')
   expect(await render([], 'ru', false, 'openrouter_rate_limit')).toContain('Локальный анализ без ИИ')
+})
+
+it('matches models by stage and fallback index and only announces a completed switch', async () => {
+  const steps = [
+    { stage: 'log', status: 'failed', fallback_index: 0, model_name: 'vendor/first:free' },
+    { stage: 'git', status: 'failed', fallback_index: 1, model_name: 'other', fallback_trigger: 'http_429' },
+    { stage: 'log', status: 'completed', fallback_index: 1, model_name: 'vendor/second:free', fallback_trigger: 'http_429' },
+  ]
+  const html = await render([first, { ...first, fallback_index: 1 }], 'en', false, undefined, steps)
+  expect(html.split('<details')[0]).toContain('Completed with a fallback after HTTP 429')
+  expect(html.split('<details')[0]).toContain('vendor/second:free')
+  expect(html.split('<details')[1]).toContain('vendor/first:free')
+  expect(html.split('<details')[1]).toContain('vendor/second:free')
+  expect(html).not.toContain('other')
 })
 
 it('preserves legacy finish reasons without inventing token counts', async () => {

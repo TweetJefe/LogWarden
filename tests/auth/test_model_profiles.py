@@ -92,6 +92,26 @@ async def test_profile_crud_and_provider_reference(api, profile):
     assert (await api.delete(path)).status_code == 404
 
 
+async def test_free_fallbacks_validate_merged_profile_and_preserve_order(api, profile):
+    alternatives = ["vendor/b:free", "vendor/a:free", "openrouter/free"]
+    data = {**profile, "model_name": "vendor/main:free", "free_fallback_models": alternatives}
+    assert (await api.post(PROFILES, json=data)).status_code == 409
+    provider = await api.post(PROVIDERS, json={"name": "Router", "provider_type": "openrouter"})
+    data["provider_id"] = provider.json()["id"]
+    created = await api.post(PROFILES, json=data)
+    assert created.status_code == 201 and created.json()["free_fallback_models"] == alternatives
+    path = f"{PROFILES}/{created.json()['id']}"
+    assert "free_fallback_models" not in (await api.get(path)).json()
+    api.headers["X-LogWarden-Profile-Timeout"] = "true"
+    for invalid in (None, ["vendor/paid"], ["vendor/paid,other/model:free"], alternatives * 2, ["openrouter/free"] * 2):
+        assert (await api.patch(path, json={"free_fallback_models": invalid})).status_code == 422
+    for changes in ({"model_name": "paid"}, {"model_name": alternatives[0]}, {"provider_id": profile["provider_id"]}):
+        assert (await api.patch(path, json=changes)).status_code == 409
+    assert (await api.get(path)).json()["free_fallback_models"] == alternatives
+    cleared = await api.patch(path, json={"free_fallback_models": [], "model_name": "paid"})
+    assert cleared.status_code == 200 and cleared.json()["free_fallback_models"] == []
+
+
 async def test_profile_timeout_can_be_set_changed_and_cleared(api, profile):
     for value in (0, -5, True, 2.5, 3601, "10"):
         invalid = await api.post(PROFILES, json={**profile, "timeout_seconds": value})

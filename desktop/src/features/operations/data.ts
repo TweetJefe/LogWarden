@@ -17,7 +17,9 @@ export type Run = {
   model_provider: string; model_name: string; local_only: boolean; created_at: string
   queued_at: string | null; finished_at: string | null; error_message: string | null
 }
-export type Profile = { id: string; name: string; model_name: string; provider_type: string }
+export type Profile = {
+  id: string; name: string; model_name: string; provider_type: string; free_fallback_models?: string[]
+}
 export type RunDraft = { incident_id: string; local_only: boolean } & (
   | { model_profile_id: string }
   | { model_provider: string; model_name: string }
@@ -35,9 +37,13 @@ export type GenerationAttempt = {
   } | null
 }
 
+export type ModelStep = {
+  stage: string; fallback_index: number; fallback_trigger?: string | null; model_name?: string | null; status: string
+}
+
 type Data = {
   generation_attempts?: GenerationAttempt[]
-  agent_metrics: { duration_ms: number; cost: { credits: string } | null } | null
+  agent_metrics: { steps?: ModelStep[]; duration_ms: number; cost: { credits: string } | null } | null
   analyzed_lines: number; fallback_reason: string | null
   errors: { line_number: number; level: string; message: string }[]
   final_report: Report | null

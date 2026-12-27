@@ -93,6 +93,7 @@ export function NewRun({ incident, close }: { incident: Incident; close: () => v
             </option>)}
           </select>
         </label>
+        {!!selected?.free_fallback_models?.length && <p>HTTP 429 → {selected.free_fallback_models.join(' → ')}</p>}
         {profiles.value?.length === 0 && <p>{t('noProfiles')}</p>}
         <Feedback error={profiles.error} retry={profiles.reload}/>
       </>}

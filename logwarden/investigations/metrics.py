@@ -246,6 +246,14 @@ class StepCounter:
         details = GenerationDiagnostics(outcome="provider_error", http_status=status)
         self.finishes.append((self.http_attempts, "error", details))
 
+    async def release_rejected_request(self) -> None:
+        self.adjust_output(-self.request_limit)
+        self.accounted_output_tokens -= self.request_limit
+        if self.cost_budget is not None and self.reserved_cost:
+            async with self.budget.lock:
+                await self.cost_budget.settle(self.reserved_cost, Decimal(0), self.reserved_on, connection=self.connection)
+            self.reserved_cost = Decimal(0)
+
     async def record_cost(self, actual: Decimal) -> None:
         self.costs.append(actual)
         if self.cost_budget is not None:

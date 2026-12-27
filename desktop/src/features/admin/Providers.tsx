@@ -66,7 +66,11 @@ function ProviderForm({ item, close }: { item?: Provider; close: Close }) {
 }
 
 export function profileChanges(form: FormData, providerId: string, item?: Model) {
+  const previous = item?.free_fallback_models ?? []
+  const selected = form.getAll('fallback').map(String).filter(Boolean)
+  const changed = selected.length !== previous.length || selected.some((name, i) => name !== previous[i])
   return changes(item, {
+    ...(changed ? { free_fallback_models: selected } : {}),
     provider_id: providerId, name: text(form, 'name'), model_name: text(form, 'model'),
     is_enabled: form.has('enabled'), temperature: numeric(form, 'temp'), max_output_tokens: numeric(form, 'tokens'),
     timeout_seconds: numeric(form, 'timeout'),
@@ -75,12 +79,36 @@ export function profileChanges(form: FormData, providerId: string, item?: Model)
 
 const freeGemma = 'google/gemma-4-31b-it:free'
 
-function ModelForm({ providers, item, close }: { providers: Provider[]; item?: Model; close: Close }) {
+function isFree(name: string) {
+  return name === 'openrouter/free' || /^[a-zA-Z0-9_~.-]+\/[a-zA-Z0-9_.-]+:free$/.test(name)
+}
+
+export function freeOptions(primary: string, names: string[]) {
+  return [...new Set(names)].filter(name => isFree(name) && name !== primary)
+}
+
+export function selectFallback(selected: string[], index: number, name: string) {
+  const next = [...selected]
+  const other = selected.indexOf(name)
+  if (other !== -1) next[other] = selected[index] ?? ''
+  next[index] = name
+  return next.filter(Boolean)
+}
+
+function ModelForm({ providers, profiles, item, close }: {
+  providers: Provider[]; profiles: Model[]; item?: Model; close: Close
+}) {
   const { t } = useTranslation()
   const [id, setId] = useState(item?.provider_id ?? '')
   const catalog = useTask()
   const [models, setModels] = useState<string[]>([])
   const [model, setModel] = useState(item?.model_name ?? '')
+  const [fallbacks, setFallbacks] = useState(item?.free_fallback_models ?? [])
+  const selected = fallbacks.filter(name => name !== model.trim())
+  const choices = freeOptions(model.trim(), [
+    ...profiles.filter(p => p.provider_id === id && p.is_enabled).map(p => p.model_name),
+    ...models, ...fallbacks, 'openrouter/free',
+  ])
   const router = providers.some(provider => provider.id === id && provider.provider_type === 'openrouter')
   const [status, setStatus] = useState('')
   return <Form title={t(item ? 'editProfile' : 'addProfile')} close={close} submit={async form => {
@@ -92,6 +120,7 @@ function ModelForm({ providers, item, close }: { providers: Provider[]; item?: M
       <select required disabled={catalog.busy} value={id} onChange={event => {
         setId(event.target.value)
         setModel(event.target.value === item?.provider_id ? item.model_name : '')
+        setFallbacks(event.target.value === item?.provider_id ? item.free_fallback_models ?? [] : [])
         setModels([])
         setStatus('')
       }}>
@@ -111,6 +140,17 @@ function ModelForm({ providers, item, close }: { providers: Provider[]; item?: M
     {router && model.trim() === freeGemma && <p>{t('gemmaHint')}</p>}
     {router && model.trim() !== freeGemma && models.includes(freeGemma) &&
       <Button variant="outline" onClick={() => setModel(freeGemma)}>{t('pickFreeGemma')}</Button>}
+    {router && isFree(model.trim()) && <div className="free-models">
+      <strong>{t('freeModels')}</strong>
+      <p>{t('freeModelsHint')}</p>
+      {[...selected, ''].slice(0, 3).map((name, i) => <label key={i} className="field">
+        {t('freePriority', { number: i + 1 })}
+        <select name="fallback" value={name} onChange={event => setFallbacks(selectFallback(selected, i, event.target.value))}>
+          <option value="">{t(name ? 'removeFreeModel' : 'addFreeModel')}</option>
+          {choices.filter(x => name || !selected.includes(x)).map(x => <option key={x}>{x}</option>)}
+        </select>
+      </label>)}
+    </div>}
     <datalist id="available-models">{models.map(model => <option key={model} value={model}/>)}</datalist>
     <div className="pair">
       <Field name="temp" label={t('temperature')} type="number" min={0} max={2} step="any" required={false} defaultValue={item?.temperature ?? ''}/>
@@ -183,7 +223,9 @@ function Connections() {
       <div><strong>{row.name}</strong><p>
         {providers.find(p => p.id === row.provider_id)?.name} · {row.model_name}
         {row.timeout_seconds && ' · ' + t('timeoutValue', { seconds: row.timeout_seconds })}
-      </p></div>
+      </p>
+        {!!row.free_fallback_models?.length && <p>HTTP 429 → {row.free_fallback_models.join(' → ')}</p>}
+      </div>
       <span>{t(row.is_enabled && row.provider_enabled ? 'enabled' : 'disabled')}</span>
       <Edit name={row.name} open={() => setModel(row)}/>
       <Remove name={row.name} remove={() => call('deleteProfile', { id: row.id })} reload={task.reload}/>
@@ -192,7 +234,7 @@ function Connections() {
       <p>{t('connection.' + test.status)} {test.latency !== null && ' · ' + test.latency + ' ms'}</p>
     </Dialog>}
     {provider && <ProviderForm item={provider === 'new' ? undefined : provider} close={close}/>}
-    {model && <ModelForm providers={providers} item={model === 'new' ? undefined : model} close={close}/>}
+    {model && <ModelForm profiles={models} providers={providers} item={model === 'new' ? undefined : model} close={close}/>}
   </>
 }
 

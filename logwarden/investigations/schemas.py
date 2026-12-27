@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from logwarden.evidence.items import ApiEvidence
+from logwarden.evidence.items import ApiEvidence, CommitSha
 from logwarden.evidence.schemas import GitSnapshot
 from logwarden.investigations.agents.contracts import AgentResult, RootCauseAnalysis
 from logwarden.investigations.investigation_status import FallbackReason, InvestigationSource, InvestigationStatus
@@ -97,7 +97,14 @@ class InvestigationErrorLine(BaseModel):
     message: str
 
 
+class GitRevision(BaseModel):
+    status: Literal["verified", "unknown", "unavailable"]
+    commit_sha: CommitSha | None = None
+    deployed_at: datetime | None = None
+
+
 class InvestigationResult(BaseModel):
+    git_revision: GitRevision | None = Field(default=None, exclude_if=lambda value: value is None)
     fallback_reason: FallbackReason | None = None
     agent_metrics: AnalysisMetrics | None = None
     generation_attempts: tuple[GenerationAttempt, ...] = ()

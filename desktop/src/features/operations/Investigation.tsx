@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowUpRight, FileText, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { call } from '../../shared/client'
 import { Button, Dialog } from '../../shared/ui'
-import { active, phase, reference, reportFor, type Detail, type GenerationAttempt } from './data'
+import { active, phase, reference, reportFor, type Detail, type GenerationAttempt, type ModelStep } from './data'
 import { Badge, Feedback, Loading, Stamp, useDesk, useLoad, useTask } from './shared'
 import { Refresh } from './Lists'
 
@@ -70,11 +70,16 @@ function Export({ id, close }: { id: string; close: () => void }) {
   </Dialog>
 }
 
-export function GenerationHistory({ attempts, failed, fallback }: {
-  attempts: GenerationAttempt[]; failed: boolean; fallback?: string | null
+export function GenerationHistory({ attempts, failed, fallback, steps = [] }: {
+  attempts: GenerationAttempt[]; failed: boolean; fallback?: string | null; steps?: ModelStep[]
 }) {
   const { t } = useTranslation()
   return <>
+    {steps.filter(step => step.fallback_trigger === 'http_429' && step.status === 'completed' && step.model_name)
+      .map(step => <div key={step.stage} className="op-fallback" role="status">
+        <strong>{t('analysts.' + step.stage)} · {t('switchedAfter429')}</strong>
+        <span>{step.model_name}</span>
+      </div>)}
     {fallback && <div className="op-fallback" role="status">
       <strong>{t('fallback')}</strong>
       <span>{t('fallbackReasons.' + fallback, { defaultValue: fallback.replaceAll('_', ' ') })}</span>
@@ -83,6 +88,7 @@ export function GenerationHistory({ attempts, failed, fallback }: {
       <summary>{t('generationHistory')} · {attempts.length}</summary>
       {attempts.map(attempt => {
         const info = attempt.diagnostics
+        const model = steps.find(step => step.stage === attempt.stage && step.fallback_index === attempt.fallback_index)?.model_name
         const key = [attempt.stage, attempt.fallback_index, attempt.http_attempt].join('/')
         return <div key={key} className="op-attempt">
           <strong>{t('analysts.' + attempt.stage)} · {t('attemptNumber', { number: attempt.http_attempt })}
@@ -93,6 +99,7 @@ export function GenerationHistory({ attempts, failed, fallback }: {
             {info?.http_status && ' · HTTP ' + info.http_status}
           </span>
           <div className="op-meta">
+            {model && <span>{model}</span>}
             {info?.input_tokens != null && <span>{t('attemptInput')} · {info.input_tokens}</span>}
             {info?.http_status ? <span>{t('noUsage')}</span>
               : <span>{t('attemptOutput')} · {info?.output_tokens ?? '—'} / {attempt.max_tokens}</span>}
@@ -124,7 +131,7 @@ function Results({ run, inspect }: { run: Detail; inspect: (line: number) => voi
       {data.agent_metrics && <span>{t('duration')} · {data.agent_metrics.duration_ms} ms</span>}
       {data.agent_metrics?.cost && <span>{t('credits')} · {data.agent_metrics.cost.credits}</span>}
     </div>
-    <GenerationHistory attempts={data.generation_attempts ?? []} failed={run.status === 'failed'} fallback={data.fallback_reason}/>
+    <GenerationHistory steps={data.agent_metrics?.steps} attempts={data.generation_attempts ?? []} failed={run.status === 'failed'} fallback={data.fallback_reason}/>
     {report?.assessment === 'insufficient_evidence' && <p>{t('insufficient')}</p>}
     {report?.sections.map(section => (
       <article key={section.source} className="op-section">

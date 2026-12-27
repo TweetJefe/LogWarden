@@ -27,6 +27,8 @@ class Service(Base):
             native_enum=False, create_constraint=True, name="ck_services_environment", length=16,
         )
     )
+    git_repository: Mapped[str | None] = mapped_column(String(512))
+    git_repository_disabled: Mapped[bool] = mapped_column(server_default=false())
     log_path: Mapped[str] = mapped_column(String(1024))
     is_monitoring_enabled: Mapped[bool] = mapped_column(server_default=false())
     auto_investigation: Mapped[bool] = mapped_column(server_default=false())
@@ -38,3 +40,16 @@ class Service(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(),
     )
+
+
+class ServiceDeployment(Base):
+    __tablename__ = "service_deployments"
+    __table_args__ = (
+        CheckConstraint("commit_sha ~ '^([a-f0-9]{40}|[a-f0-9]{64})$'", name="ck_service_deployment_sha"),
+    )
+
+    service_id: Mapped[UUID] = mapped_column(ForeignKey("services.id", ondelete="CASCADE"), primary_key=True)
+    deployed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    git_repository: Mapped[str] = mapped_column(String(512))
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    detached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -267,18 +267,46 @@ def test_report_generation_diagnostics(stack, desktop, calls, model, limit, expe
         assert "unfinished" not in detail.model_dump_json()
 
 
-def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, calls):
+def test_manual_run_keeps_free_fallback_snapshot_after_profile_edit(stack, desktop, calls):
     connection = desktop.create_provider(ProviderCreate(
-        name="Automatic Router", provider_type="openrouter", api_key="router-test",
+        name="Manual Free Router", provider_type="openrouter", api_key="router-test",
+        max_http_attempts_per_run=2, max_output_tokens_per_run=4096,
+    ))
+    selected = profile(
+        desktop, connection, "vendor/busy:free", free_fallback_models=("vendor/backup:free",), max_output_tokens=4096,
+    )
+    incident = incident_with_logs(stack, desktop, "free-manual")
+    run = desktop.create_run(InvestigationCreate(incident_id=incident.id, model_profile_id=selected.id))
+    desktop.update_model_profile(selected.id, ProfileUpdate(free_fallback_models=()))
+    detail = run_to_completion(desktop, run)
+    assert detail.result.fallback_reason is None and detail.result.final_report
+    failed, success = detail.result.generation_attempts
+    assert failed.diagnostics.http_status == 429 and failed.fallback_index == 0
+    assert success.fallback_index == 1 and success.diagnostics.outcome == "parsed"
+    assert sorted(item["body"]["model"] for item in calls() if item["method"] == "POST") == [
+        "vendor/backup:free", "vendor/busy:free",
+    ]
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, calls, busy):
+    service_name = "automatic-busy" if busy else "automatic"
+    limit = 4096
+    connection = desktop.create_provider(ProviderCreate(
+        name=service_name + " Router", provider_type="openrouter", api_key="router-test",
         max_http_attempts_per_run=2, max_output_tokens_per_run=8192,
     ))
-    selected = profile(desktop, connection, "vendor/reasoner", max_output_tokens=4096, temperature=0.25, timeout_seconds=75)
+    selected = profile(
+        desktop, connection, "vendor/busy:free" if busy else "vendor/reasoner",
+        free_fallback_models=("vendor/backup:free",) if busy else (),
+        max_output_tokens=limit, temperature=0.25, timeout_seconds=75,
+    )
     saved = next(item for item in desktop.model_profiles() if item.id == selected.id)
     assert saved.timeout_seconds == 75
-    path = stack.workspace / "automatic.jsonl"
+    path = stack.workspace / f"{service_name}.jsonl"
     path.touch()
     service = desktop.create_service(ServiceCreate(
-        name="automatic", environment="production", log_path=path.name, is_monitoring_enabled=True,
+        name=service_name, environment="production", log_path=path.name, is_monitoring_enabled=True,
         auto_investigation=True, auto_model_profile_id=selected.id,
     ))
     desktop.create_rule(service.id, RuleCreate(
@@ -287,7 +315,7 @@ def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, call
     wait_for("the first poll", lambda: desktop.monitoring_status(service.id).last_checked_at)
     with path.open("a", encoding="utf-8") as log:
         log.write(json.dumps({
-            "timestamp": "2026-01-01T10:00:00Z", "service_name": "automatic",
+            "timestamp": "2026-01-01T10:00:00Z", "service_name": service_name,
             "level": "ERROR", "message": "database timeout",
         }) + "\n")
     groups = wait_for("an automatic incident", lambda: desktop.detection_groups(service.id, 0))
@@ -295,9 +323,21 @@ def test_automatic_profile_sends_saved_limits_to_openrouter(stack, desktop, call
     detail = wait_for_run(desktop, run.id)
     assert detail.source == "automatic" and detail.model_profile_id == selected.id
     assert detail.status == "completed" and detail.result.final_report
-    call, = [item for item in calls() if item["method"] == "POST"]
-    assert call["read_timeout"] == 75
-    request = call["body"]
-    assert request.get("max_completion_tokens", request.get("max_tokens")) == 4096
-    assert request["model"] == selected.model_name and request["temperature"] == 0.25
+    posts = [item for item in calls() if item["method"] == "POST"]
+    assert sorted(item["body"]["model"] for item in posts) == sorted([selected.model_name, *saved.free_fallback_models])
+    if busy:
+        first, second = [step for step in detail.result.agent_metrics.steps if step.stage == "log"]
+        assert detail.result.agent_metrics.accounted_cost == 0
+        assert first.accounted_output_tokens == 0 and first.cost is None
+        assert detail.result.fallback_reason is None
+        assert first.model_name == selected.model_name and first.http_attempts == 1
+        assert second.fallback_trigger == "http_429" and second.model_name == "vendor/backup:free"
+        assert second.status == "completed" and second.provider_id == connection.id
+    for call in posts:
+        assert 0 < call["read_timeout"] <= 75
+        if not busy:
+            assert call["read_timeout"] == 75
+        request = call["body"]
+        assert request.get("max_completion_tokens", request.get("max_tokens")) == limit
+        assert request["temperature"] == 0.25
     assert detail.result.agent_metrics.steps[0].provider_id == connection.id

@@ -19,5 +19,6 @@ class Evidence(Base):
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     matched_count: Mapped[int] = mapped_column(Integer)
+    git_context: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     lines: Mapped[list[dict]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

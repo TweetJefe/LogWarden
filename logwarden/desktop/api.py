@@ -382,7 +382,8 @@ class DesktopApi:
         return self._all_pages("model-profiles", ProfileResponse)
 
     def create_model_profile(self, data: ProfileCreate) -> ProfileResponse:
-        return self.request("POST", "model-profiles", ProfileResponse, json=data.model_dump(mode="json"))
+        payload = data.model_dump(mode="json", exclude_unset=True)
+        return self.request("POST", "model-profiles", ProfileResponse, json=payload)
 
     def update_model_profile(self, profile_id: UUID, data: ProfileUpdate) -> ProfileResponse:
         return self.request("PATCH", f"model-profiles/{profile_id}", ProfileResponse,

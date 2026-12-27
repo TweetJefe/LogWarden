@@ -115,6 +115,7 @@ async def resolve_agent_models(
             factory=ModelFactory([adapter]), provider=adapter.name, connection=connection, privacy=privacy,
             model_name=profile.model_name if profile else model_name,
             trust_env=adapter.name.casefold() == ProviderType.OPENROUTER,
+            free_fallback_models=profile.free_fallback_models if profile else (),
             temperature=profile.temperature if profile else None,
             timeout_seconds=(profile.timeout_seconds if profile else None) or agent_timeout_seconds,
             max_output_tokens=(profile.max_output_tokens if profile else None) or agent_default_output_tokens,

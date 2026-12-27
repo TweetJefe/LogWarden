@@ -8,12 +8,14 @@ from logwarden.evidence.collector import WINDOW_RADIUS, select_lines
 from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoundError
 from logwarden.evidence.models import Evidence
 from logwarden.evidence.repository import EvidenceRepository
-from logwarden.evidence.schemas import EvidenceResponse
+from logwarden.evidence.schemas import EvidenceResponse, GitContext
 from logwarden.incidents.models import Incident
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.investigations.exceptions import InvestigationNotFoundError
 from logwarden.logs.exceptions import LogParseError, LogSourceError
 from logwarden.monitoring.reader import read_trigger_log
+from logwarden.services.repository import ServiceRepository
+from logwarden.services.schemas import DeploymentCreate
 
 
 class EvidenceService:
@@ -31,6 +33,22 @@ class EvidenceService:
         if not paths:
             raise LogSourceError(f"No log source configured for service '{incident.service_name}'")
         return Path(paths[0])
+
+    async def _git_context(self, incident: Incident, center: datetime) -> GitContext | None:
+        if incident.service_id is None:
+            return None
+        services = ServiceRepository(self.repository.session)
+        service = await services.get(incident.service_id)
+        if service is None or (service.git_repository is None and not service.git_repository_disabled):
+            return None
+        records = await services.deployments(service.id, at=center)
+        if not records:
+            return GitContext(git_repository=service.git_repository)
+        release = records[0]
+        return GitContext(
+            git_repository=release.git_repository,
+            deployment=DeploymentCreate.model_validate(release, from_attributes=True),
+        )
 
     async def get(self, investigation_id: UUID) -> EvidenceResponse:
         async with self.repository.session.begin():
@@ -76,7 +94,9 @@ class EvidenceService:
             except (LogParseError, LogSourceError) as exc:
                 raise EvidenceConflictError(str(exc)) from exc
 
+            git_context = await self._git_context(incident, center)
             snapshot = Evidence(
+                git_context=git_context.model_dump(mode="json") if git_context else None,
                 investigation_id=investigation_id, service_name=incident.service_name,
                 source_path=path.as_posix(), window_start=window_start, window_end=window_end,
                 matched_count=matched_count, lines=[line.model_dump() for line in lines],

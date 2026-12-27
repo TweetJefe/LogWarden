@@ -7,12 +7,16 @@ from logwarden.auth.audit import audit
 from logwarden.model_profiles.exceptions import ProfileConflictError, ProfileNotFoundError
 from logwarden.model_profiles.models import ModelProfile
 from logwarden.model_profiles.repository import ProfileRepository
-from logwarden.model_profiles.schemas import ProfileCreate, ProfileFilters, ProfileResponse, ProfileSnapshot, ProfileUpdate
+from logwarden.model_profiles.schemas import (
+    ProfileCreate, ProfileFilters, ProfileResponse, ProfileSnapshot, ProfileUpdate, supports_free_fallbacks,
+)
 from logwarden.providers.configuration import ProviderType, is_local_ollama_model
 from logwarden.providers.exceptions import ProviderNotFoundError
 
 
 def validate_model(profile: ModelProfile) -> None:
+    if not supports_free_fallbacks(profile.provider.provider_type, profile.model_name, profile.free_fallback_models):
+        raise ProfileConflictError("Free fallbacks require a distinct free OpenRouter primary model")
     if profile.provider.provider_type == ProviderType.OLLAMA and not is_local_ollama_model(profile.model_name):
         raise ProfileConflictError("Choose a local Ollama model")
 

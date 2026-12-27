@@ -1,12 +1,13 @@
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from logwarden.detection.models import DetectionRule
 from logwarden.incidents.models import Incident
 from logwarden.monitoring.models import LogCursor
-from logwarden.services.models import Service
+from logwarden.services.models import Service, ServiceDeployment
 from logwarden.services.schemas import ServiceFilters
 
 
@@ -24,6 +25,32 @@ class ServiceRepository:
             .with_for_update(read=True).execution_options(populate_existing=True)
         )
         return list(await self.session.scalars(statement))
+
+    async def deployments(
+        self, service_id: UUID, *, at: datetime | None = None, limit: int = 1, offset: int = 0,
+    ) -> list[ServiceDeployment]:
+        statement = select(ServiceDeployment).where(ServiceDeployment.service_id == service_id)
+        if at is not None:
+            statement = statement.where(
+                ServiceDeployment.deployed_at <= at,
+                or_(ServiceDeployment.detached_at.is_(None), ServiceDeployment.detached_at > at),
+            )
+        statement = statement.order_by(ServiceDeployment.deployed_at.desc()).limit(limit).offset(offset)
+        return list(await self.session.scalars(statement))
+
+    async def deployment_at(self, service_id: UUID, deployed_at: datetime) -> ServiceDeployment | None:
+        return await self.session.get(ServiceDeployment, (service_id, deployed_at))
+
+    async def detach_deployments(self, service_id: UUID, at: datetime) -> None:
+        await self.session.execute(
+            update(ServiceDeployment)
+            .where(ServiceDeployment.service_id == service_id, ServiceDeployment.detached_at.is_(None))
+            .values(detached_at=at)
+        )
+
+    async def add_deployment(self, deployment: ServiceDeployment) -> None:
+        self.session.add(deployment)
+        await self.session.flush()
 
     async def get_cursor(self, service_id: UUID) -> LogCursor | None:
         return await self.session.get(LogCursor, service_id)

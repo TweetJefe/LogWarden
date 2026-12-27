@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -10,9 +11,11 @@ from logwarden.model_profiles.repository import ProfileRepository
 from logwarden.model_profiles.service import snapshot_profile
 from logwarden.providers.privacy import ExternalProviderBlocked, ProviderPrivacy
 from logwarden.services.exceptions import InvalidLogPathError, ServiceConflictError, ServiceNotFoundError
-from logwarden.services.models import Service
+from logwarden.services.models import Service, ServiceDeployment
 from logwarden.services.repository import ServiceRepository
-from logwarden.services.schemas import MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate
+from logwarden.services.schemas import (
+    DeploymentCreate, DeploymentResponse, MonitoringStatus, ServiceCreate, ServiceFilters, ServiceResponse, ServiceUpdate,
+)
 
 
 class ServiceRegistry:
@@ -72,6 +75,30 @@ class ServiceRegistry:
         async with self.repository.session.begin():
             return ServiceResponse.model_validate(await self._get(service_id))
 
+    async def record_deployment(self, service_id: UUID, data: DeploymentCreate) -> DeploymentResponse:
+        async with self._write():
+            service = await self._get(service_id, lock=True)
+            if not service.git_repository:
+                raise ServiceConflictError("Connect a Git repository before recording a deployment")
+            existing = await self.repository.deployment_at(service_id, data.deployed_at)
+            if existing is not None:
+                if existing.commit_sha != data.commit_sha or existing.git_repository != service.git_repository:
+                    raise ServiceConflictError("Another deployment already exists at this time")
+                return DeploymentResponse.model_validate(existing)
+            deployment = ServiceDeployment(
+                service_id=service_id, git_repository=service.git_repository, **data.model_dump(),
+            )
+            await self.repository.add_deployment(deployment)
+            return DeploymentResponse.model_validate(deployment)
+
+    async def deployments(
+        self, service_id: UUID, *, at: datetime | None, limit: int, offset: int,
+    ) -> list[DeploymentResponse]:
+        async with self.repository.session.begin():
+            await self._get(service_id)
+            records = await self.repository.deployments(service_id, at=at, limit=limit, offset=offset)
+            return [DeploymentResponse.model_validate(row) for row in records]
+
     async def monitoring_status(self, service_id: UUID) -> MonitoringStatus:
         async with self.repository.session.begin():
             service = await self._get(service_id)
@@ -105,6 +132,10 @@ class ServiceRegistry:
                 raise ServiceConflictError("Cannot change the name or environment of a service with incidents")
             if {"name", "environment", "log_path", "is_monitoring_enabled"} & changes.keys():
                 await self.repository.reset_cursor(service_id)
+            if "git_repository" in changes and service.git_repository is not None:
+                await self.repository.detach_deployments(service.id, datetime.now(UTC))
+            if "git_repository" in data.model_fields_set:
+                service.git_repository_disabled = data.git_repository is None
             for key, value in changes.items():
                 setattr(service, key, value)
             if {"auto_model_profile_id", "auto_openrouter_model"} & changes.keys() or data.auto_investigation:

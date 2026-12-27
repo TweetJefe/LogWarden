@@ -3,13 +3,22 @@ from dataclasses import replace
 from functools import partial
 
 from logwarden.investigations.agents.runtime import AgentModel
-from logwarden.investigations.exceptions import ProviderQuotaError, ProviderUnavailableError
-from logwarden.investigations.metrics import AnalysisTrace, Stage
+from logwarden.investigations.exceptions import (
+    AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded, ProviderQuotaError, ProviderUnavailableError,
+)
+from logwarden.investigations.metrics import AnalysisTrace, Stage, current_step
 
 
 def route_analyzer(
     analyze, stage: Stage, trace: AnalysisTrace, primary: AgentModel, fallbacks: tuple[AgentModel, ...],
 ):
+    free_chain = bool(primary.free_fallback_models) and not fallbacks
+    if free_chain:
+        fallbacks = tuple(replace(primary, model_name=name) for name in primary.free_fallback_models)
+    elif fallbacks:
+        primary = replace(primary, free_fallback_models=())
+        fallbacks = tuple(replace(model, free_fallback_models=()) for model in fallbacks)
+
     seen = set()
     chain = []
     for model in (primary, *fallbacks):
@@ -34,14 +43,19 @@ def route_analyzer(
                     raise RuntimeError("Fallback profiles require a saved connection")
                 trace.advance(stage, model.provider, model.model_name, model.connection, trigger)
             try:
-                timeout = min(model.timeout_seconds, remaining / (len(chain) - index))
+                timeout = remaining if free_chain else min(model.timeout_seconds, remaining / (len(chain) - index))
                 return await analyze(payload, model=replace(model, timeout_seconds=timeout))
             except ProviderQuotaError as exc:
-                if last or exc.status_code != 429:
+                if last or exc.status_code != 429 or not exc.allow_model_switch:
                     raise
                 trigger = "http_429"
+            except (AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded):
+                step = current_step.get()
+                if free_chain and trigger and step is not None and not step.http_attempts:
+                    raise ProviderQuotaError(429, provider=model.provider) from None
+                raise
             except ProviderUnavailableError as exc:
-                if last:
+                if free_chain or last:
                     raise
                 trigger = exc.reason
 

@@ -13,6 +13,8 @@
   overflow-wrap: anywhere;
 }
 .adm-row > :first-child { flex: 1 1 170px; min-width: 0; }
+.free-models { display: grid; gap: 12px; min-width: 0; border-block: 1px solid var(--line); padding-block: 18px; }
+.free-models select { min-width: 0; width: 100%; text-overflow: ellipsis; }
 .adm-title { text-align: left; }
 .adm-row strong { font-weight: 550; font-size: 16px; letter-spacing: -.025em; }
 .adm-row small, .adm-row p { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }

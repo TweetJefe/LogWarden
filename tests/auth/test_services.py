@@ -1,7 +1,7 @@
 import base64
 import json
 import os
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -31,7 +31,7 @@ from logwarden.providers.models import ProviderConfiguration
 from logwarden.providers.repository import ProviderRepository
 from logwarden.providers.secrets import ProviderSecretService
 from logwarden.reports.schemas import ReportDraft
-from logwarden.services.models import Service
+from logwarden.services.models import Service, ServiceDeployment
 from logwarden.services.schemas import ServiceCreate
 from logwarden.workers.runner import process_one
 from logwarden.workers.spend import notify_budget
@@ -61,7 +61,7 @@ def test_invalid_log_path(path):
 async def api(client, admin_headers, session, tmp_path, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (ProviderConfiguration, ModelProfile, Service, LogCursor, DetectionRule, Detection,
+        for model in (ProviderConfiguration, ModelProfile, Service, ServiceDeployment, LogCursor, DetectionRule, Detection,
                       Incident, IncidentStatusChange,
                       Investigation, OpenRouterSpend, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
@@ -97,6 +97,40 @@ def write_log(path, incident):
         "timestamp": incident["created_at"], "service_name": incident["service_name"],
         "level": "ERROR", "message": path.name,
     }), encoding="utf-8")
+
+
+async def test_service_repository_and_deployment_history(api):
+    service = await create(api, SERVICES, PRODUCTION)
+    url = f"{SERVICES}/{service['id']}"
+    history = f"{url}/deployments"
+    first = {"commit_sha": "1" * 40, "deployed_at": "2026-01-02T10:00:00Z"}
+    assert (await api.post(history, json=first)).status_code == 409
+    for invalid in ("", ".", "../other", "repo/.git", "/root", "C:/private", "https://example.org/project"):
+        assert (await api.patch(url, json={"git_repository": invalid})).status_code == 422
+    linked = await api.patch(url, json={"git_repository": "team/billing"})
+    assert linked.json()["git_repository"] == "team/billing"
+    for invalid in ("HEAD", "-n1", "f" * 7, "z" * 40, "0" * 41):
+        assert (await api.post(history, json={**first, "commit_sha": invalid})).status_code == 422
+    assert (await api.post(history, json={**first, "deployed_at": "2026-01-02T10:00:00"})).status_code == 422
+    original = await create(api, history, first)
+    assert await create(api, history, first) == original
+    assert (await api.post(history, json={**first, "commit_sha": "2" * 40})).status_code == 409
+    newer = await create(api, history, {"commit_sha": "2" * 64, "deployed_at": "2026-01-02T11:00:00Z"})
+    rollback = await create(api, history, {**first, "deployed_at": "2026-01-02T12:00:00Z"})
+    assert (await api.get(history)).json() == [rollback, newer, original]
+    at = {"at": "2026-01-02T12:30:00+02:00", "limit": 1}
+    assert (await api.get(history, params=at)).json() == [original]
+    assert (await api.get(history, params={"limit": 1, "offset": 1})).json() == [newer]
+    await api.patch(url, json={"git_repository": "team/other"})
+    between = {"at": datetime.now(UTC).isoformat()}
+    await api.patch(url, json={"git_repository": "team/billing"})
+    assert (await api.get(history, params=between)).json() == []
+    assert (await api.get(history, params=at)).json() == [original]
+    assert (await api.patch(url, json={"git_repository": None})).json()["git_repository"] is None
+    assert (await api.get(history, params={"at": datetime.now(UTC).isoformat()})).json() == []
+    assert (await api.post(history, json=first)).status_code == 409
+    assert (await api.delete(url)).status_code == 204
+    assert (await api.get(history)).status_code == 404
 
 
 async def test_registry_crud_and_filters(api):
@@ -365,7 +399,7 @@ async def test_monitoring_lifecycle(api, session, tmp_path):
 async def test_poll_skips_locked_service_and_recovers_missing_file(auth_sessions, tmp_path):
     async with auth_sessions.begin() as session:
         connection = await session.connection()
-        for model in (ProviderConfiguration, ModelProfile, Service, LogCursor, DetectionRule, Detection,
+        for model in (ProviderConfiguration, ModelProfile, Service, ServiceDeployment, LogCursor, DetectionRule, Detection,
                       Incident, IncidentStatusChange,
                       Investigation, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)

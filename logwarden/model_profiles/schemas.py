@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Annotated, Self
 from uuid import UUID
@@ -20,8 +21,23 @@ def model_id(value: str) -> str:
     return printable(value)
 
 
+def is_free_model(name: str) -> bool:
+    return name == "openrouter/free" or re.fullmatch(r"[a-zA-Z0-9_~.-]+/[a-zA-Z0-9_.-]+:free", name) is not None
+
+
+def supports_free_fallbacks(provider: ProviderType, primary: str, models: tuple[str, ...] | list[str]) -> bool:
+    return not models or (provider == ProviderType.OPENROUTER and is_free_model(primary) and primary not in models)
+
+
+def validate_free_models(models: tuple[str, ...]) -> tuple[str, ...]:
+    if len(set(models)) != len(models) or not all(map(is_free_model, models)):
+        raise ValueError("Choose distinct free OpenRouter models")
+    return models
+
+
 ProfileName = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(printable)]
 ModelName = Annotated[str, Field(min_length=1, max_length=MAX_MODEL_NAME_LENGTH), AfterValidator(model_id)]
+FreeFallbackModels = Annotated[tuple[ModelName, ...], Field(max_length=3), AfterValidator(validate_free_models)]
 Temperature = Annotated[float, Field(strict=True, ge=0, le=2, allow_inf_nan=False)]
 AgentTimeout = Annotated[int, Field(strict=True, ge=1, le=3600)]
 TokenLimit = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
@@ -33,6 +49,7 @@ class ProfileCreate(BaseModel):
     name: ProfileName
     provider_id: UUID
     model_name: ModelName
+    free_fallback_models: FreeFallbackModels = ()
     temperature: Temperature | None = None
     timeout_seconds: AgentTimeout | None = None
     max_output_tokens: TokenLimit | None = Field(default=None, description="Upper bound per agent response.")
@@ -45,6 +62,7 @@ class ProfileUpdate(BaseModel):
     name: ProfileName | None = None
     provider_id: UUID | None = None
     model_name: ModelName | None = None
+    free_fallback_models: FreeFallbackModels | None = None
     temperature: Temperature | None = None
     timeout_seconds: AgentTimeout | None = None
     max_output_tokens: TokenLimit | None = None
@@ -87,9 +105,16 @@ class ProfileSnapshot(BaseModel):
     base_url: str | None = Field(validation_alias=AliasPath("provider", "base_url"), repr=False)
     output_mode: CompatibleOutputMode | None = Field(validation_alias=AliasPath("provider", "output_mode"))
     model_name: ModelName
+    free_fallback_models: FreeFallbackModels = ()
     temperature: Temperature | None
     timeout_seconds: AgentTimeout | None = None
     max_output_tokens: TokenLimit | None
+
+    @model_validator(mode="after")
+    def check_fallbacks(self) -> Self:
+        if not supports_free_fallbacks(self.provider_type, self.model_name, self.free_fallback_models):
+            raise ValueError("Free fallbacks require a distinct free OpenRouter primary model")
+        return self
 
     def investigation_settings(self) -> dict:
         return {

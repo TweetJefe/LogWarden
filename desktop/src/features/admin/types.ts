@@ -21,7 +21,7 @@ export type Provider = Key & {
   max_input_bytes_per_run: number | null; max_cost_per_run: string | null
 }
 export type Model = Key & {
-  name: string; provider_id: string; provider_type: string; model_name: string; temperature: number | null
+  name: string; provider_id: string; provider_type: string; model_name: string; free_fallback_models?: string[]; temperature: number | null
   timeout_seconds: number | null
   is_enabled: boolean; provider_enabled: boolean; max_output_tokens: number | null
 }

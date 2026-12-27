@@ -33,7 +33,7 @@ from logwarden.investigations.workflow import run_investigation
 from logwarden.investigations.investigation_status import InvestigationStatus as Status
 from logwarden.investigations.metrics import AnalysisTrace, Stage
 from logwarden.investigations.models import Investigation
-from logwarden.investigations.schemas import InvestigationErrorLine, InvestigationResult
+from logwarden.investigations.schemas import GitRevision, InvestigationErrorLine, InvestigationResult
 from logwarden.logs.enums import LogLevel
 from logwarden.logs.schemas import LogEntry
 from logwarden.notifications.enums import NotificationKind
@@ -211,6 +211,22 @@ async def save_cost(
         return result
 
 
+async def capture_git(snapshot: EvidenceResponse, analysis: InvestigationResult, client: GitClient) -> None:
+    occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
+    context = snapshot.git_context
+    if context is None:
+        analysis.git = await asyncio.to_thread(client.capture, snapshot.service_name, occurred_at)
+        return
+    if context.deployment is None:
+        analysis.git_revision = GitRevision(status="unknown")
+        return
+    analysis.git = await asyncio.to_thread(client.capture_deployment, context, occurred_at)
+    analysis.git_revision = GitRevision(
+        status="verified" if analysis.git.status == "available" else "unavailable",
+        commit_sha=context.deployment.commit_sha, deployed_at=context.deployment.deployed_at,
+    )
+
+
 async def process_one(
     sessions: async_sessionmaker, source: LogSourceClient, *, openrouter_api_key: SecretStr | None = None,
     provider_encryption_key: SecretStr | None = None, privacy: ProviderPrivacy = ProviderPrivacy(),
@@ -250,8 +266,7 @@ async def process_one(
             snapshot = await evidence.capture(investigation_id, occurred_at=None)
             analysis = analyze_snapshot(snapshot)
             if git_client is not None:
-                occurred_at = snapshot.window_start + (snapshot.window_end - snapshot.window_start) / 2
-                analysis.git = await asyncio.to_thread(git_client.capture, snapshot.service_name, occurred_at)
+                await capture_git(snapshot, analysis, git_client)
             models, fallbacks = await resolve_agent_models(
                 session, agent_default_output_tokens=agent_default_output_tokens, agent_timeout_seconds=agent_timeout_seconds,
                 stages=stages, provider=claim.provider, model_name=claim.model_name,

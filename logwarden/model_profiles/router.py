@@ -15,20 +15,23 @@ NOT_FOUND = {404: {"description": "Profile or provider not found"}}
 WRITE_ERRORS = NOT_FOUND | {409: {"description": "Duplicate name or incompatible model"}}
 
 
-IncludeTimeout = Annotated[bool, Header(alias="X-LogWarden-Profile-Timeout", description="Include timeout_seconds in v1 profile responses.")]
+IncludeTimeout = Annotated[bool, Header(
+    alias="X-LogWarden-Profile-Timeout", description="Include timeouts and free fallback models in v1 profile responses.",
+)]
+EXTENDED_FIELDS = {"timeout_seconds", "free_fallback_models"}
 
 
 def profile_view(profile: ProfileResponse, include_timeout: bool) -> ProfileResponse:
     if include_timeout:
         return profile
-    return ProfileResponse.model_validate(profile.model_dump(exclude={"timeout_seconds"}))
+    return ProfileResponse.model_validate(profile.model_dump(exclude=EXTENDED_FIELDS))
 
 
 @router.post("", status_code=201, dependencies=MANAGE, responses=WRITE_ERRORS, response_model_exclude_unset=True)
 async def create_profile(
     data: ProfileCreate, service: ProfileServiceDependency, include_timeout: IncludeTimeout = False,
 ) -> ProfileResponse:
-    return profile_view(await service.create(data), include_timeout or "timeout_seconds" in data.model_fields_set)
+    return profile_view(await service.create(data), include_timeout or not EXTENDED_FIELDS.isdisjoint(data.model_fields_set))
 
 
 @router.get("", dependencies=READ, response_model_exclude_unset=True)
@@ -50,7 +53,7 @@ async def update_profile(
     profile_id: UUID, data: ProfileUpdate, service: ProfileServiceDependency, include_timeout: IncludeTimeout = False,
 ) -> ProfileResponse:
     updated = await service.update(profile_id, data)
-    return profile_view(updated, include_timeout or "timeout_seconds" in data.model_fields_set)
+    return profile_view(updated, include_timeout or not EXTENDED_FIELDS.isdisjoint(data.model_fields_set))
 
 
 @router.delete("/{profile_id}", status_code=204, dependencies=MANAGE, responses=NOT_FOUND)

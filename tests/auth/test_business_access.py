@@ -18,7 +18,7 @@ from logwarden.model_profiles.models import ModelProfile
 from logwarden.monitoring.models import LogCursor
 from logwarden.notifications.models import Notification, NotificationRead
 from logwarden.providers.models import ProviderConfiguration
-from logwarden.services.models import Service
+from logwarden.services.models import Service, ServiceDeployment
 from logwarden.users.enums import UserRole
 from logwarden.users.models import User
 
@@ -64,6 +64,9 @@ ROUTES = [
     ("DELETE", RULES + "/{rule_id}", Permission.SERVICE_MANAGE, None, 204),
     ("GET", "/services", Permission.SERVICE_READ, None, 200),
     ("GET", "/services/{service_id}", Permission.SERVICE_READ, None, 200),
+    ("GET", "/services/{service_id}/deployments", Permission.SERVICE_READ, None, 200),
+    ("POST", "/services/{service_id}/deployments", Permission.SERVICE_MANAGE,
+     {"commit_sha": "a" * 40, "deployed_at": "2026-01-02T03:04:05Z"}, 201),
     ("GET", "/services/{service_id}/monitoring", Permission.SERVICE_READ, None, 200),
     ("POST", "/services", Permission.SERVICE_MANAGE, SERVICE, 201),
     ("PATCH", "/services/{service_id}", Permission.SERVICE_MANAGE, {"is_monitoring_enabled": True}, 200),
@@ -119,7 +122,7 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (ProviderConfiguration, ModelProfile, Service, LogCursor, DetectionRule, Detection,
+        for model in (ProviderConfiguration, ModelProfile, Service, ServiceDeployment, LogCursor, DetectionRule, Detection,
                       Incident, IncidentStatusChange,
                       Investigation, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
@@ -127,7 +130,7 @@ async def business_data(user, session: AsyncSession, monkeypatch):
         await session.flush()
         session.add(ModelProfile(id=PROFILE_ID, name="Seed", provider_id=PROFILE_PROVIDER_ID, model_name="seed"))
         session.add(ProviderConfiguration(id=PROVIDER_ID, name="Cloud", provider_type="openrouter"))
-        session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl"))
+        session.add(Service(id=SERVICE_ID, name="billing", environment="development", log_path="dev.jsonl", git_repository="billing"))
         session.add(User(id=MANAGED_USER_ID, username="member", password_hash="unused"))
         session.add_all([Incident(id=value, **INCIDENT) for value in (INCIDENT_ID, DELETE_INCIDENT_ID)])
         await session.flush()

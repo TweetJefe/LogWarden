@@ -60,6 +60,13 @@ async def test_manage_provider_and_profile_without_returning_secrets(admin):
         "name": "Analyst", "provider_id": key, "model_name": REPORT_MODEL,
     })
     assert profile in await request("modelProfiles")
+    order = ["vendor/backup:free", "openrouter/free"]
+    changed = await request("saveProfile", id=profile["id"], data={
+        "model_name": "vendor/busy:free", "free_fallback_models": order,
+    })
+    assert changed in await request("modelProfiles")
+    option = next(row for row in await request("profiles") if row["id"] == profile["id"])
+    assert option["free_fallback_models"] == order and "api_key" not in option
     assert await request("usage", period="month")
     await request("deleteProfile", id=profile["id"])
     await request("deleteProvider", id=key)

@@ -10,7 +10,7 @@ ROUTER = "https://openrouter.ai/api/v1"
 GATEWAY = "http://127.0.0.1:8081/v1"
 OLLAMA = "http://127.0.0.1:11434/v1"
 CATALOGS = {
-    ROUTER: [REPORT_MODEL, INVALID_CITATION_MODEL, "vendor/reasoner", "vendor/truncated"],
+    ROUTER: [REPORT_MODEL, INVALID_CITATION_MODEL, "vendor/reasoner", "vendor/truncated", "vendor/busy:free", "vendor/backup:free"],
     GATEWAY: ["team-logs", "offline"],
     OLLAMA: ["qwen:7b", "qwen:cloud"],
 }
@@ -99,12 +99,14 @@ async def provider_response(transport, request):
         key = "rotated-test"
     if request.headers.get("authorization") != f"Bearer {key}":
         return httpx.Response(401)
+    if model == "vendor/busy:free":
+        return httpx.Response(429, json={"error": {"message": "busy"}})
     if model == "offline":
         return httpx.Response(503, json={"error": {"message": "internal-provider-detail"}})
     report, tokens = analysis(body)
     usage = {"prompt_tokens": tokens, "completion_tokens": 15, "total_tokens": tokens + 15}
     if base == ROUTER:
-        usage["cost"] = tokens / 1_000_000
+        usage["cost"] = 0 if model.endswith(":free") else tokens / 1_000_000
         function = {"name": body["tools"][0]["function"]["name"], "arguments": json.dumps(report)}
         message = {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": function}]}
         reason = "tool_calls"
