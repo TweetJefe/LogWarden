@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from logwarden.evidence.code import CodeContext
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff
 from logwarden.evidence.items import GitEvidence
@@ -16,7 +17,7 @@ from logwarden.investigations.agents.contracts import (
     Finding,
     GitAnalysisDraft,
 )
-from logwarden.investigations.agents.prompts import GIT_ANALYST_V2
+from logwarden.investigations.agents.prompts import GIT_ANALYST_V3
 from logwarden.investigations.agents.runtime import AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
@@ -25,7 +26,7 @@ GitAnalyzer = Callable[[str], Awaitable[GitAnalysisDraft]]
 
 
 async def analyze_git(payload: str, *, model: AgentModel) -> GitAnalysisDraft:
-    return await run_agent(GIT_ANALYST_V2, payload, model=model)
+    return await run_agent(GIT_ANALYST_V3, payload, model=model)
 
 
 def prepare_commits(data: AgentInput, log_summary: str) -> tuple[str, dict[str, str]]:
@@ -58,38 +59,47 @@ def prepare_commits(data: AgentInput, log_summary: str) -> tuple[str, dict[str, 
     return payload, references
 
 
-def prepare_diff(data: AgentInput, log_summary: str, diff: DeploymentDiff) -> tuple[str, dict[str, str]]:
-    target = next((
-        item for item in data.evidence if isinstance(item, GitEvidence) and item.commit_sha == diff.target_sha
-    ), None)
-    context = data.context
-    incident_at = context.window_start + (context.window_end - context.window_start) / 2
-    if not target or not diff.files or not diff.base_deployed_at < diff.target_deployed_at <= incident_at:
-        return "", {}
-    subject = target.summary.strip()
-    if not subject or SENSITIVE.search(subject) or subject == OMITTED_SUBJECT:
-        subject = "Deployed revision"
+def _encode(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _size(payload: dict) -> int:
+    return len(_encode(payload).encode("utf-8"))
+
+
+def _add_code(payload: dict, code: CodeContext, budget: int) -> None:
+    snippets = []
+    payload["code_context"] = {
+        "commit_sha": code.commit_sha, "deployed_at": code.deployed_at.isoformat(), "snippets": snippets,
+    }
+    for location in code.locations:
+        if not location.preview or SENSITIVE.search(location.path) or any(SENSITIVE.search(s) for s in location.preview):
+            continue
+        snippets.append({
+            "file": location.path.rsplit("/", 1)[-1], "line_number": location.line_number,
+            "start_line": location.start_line, "lines": location.preview,
+            "changed_in_deployment": location.changed_in_deployment,
+        })
+        if _size(payload) > budget:
+            snippets.pop()
+    if not snippets:
+        del payload["code_context"]
+
+
+def _add_diff(payload: dict, diff: DeploymentDiff) -> None:
     changes = []
     comparison = {
         "base_sha": diff.base_sha, "target_sha": diff.target_sha,
         "base_deployed_at": diff.base_deployed_at.isoformat(), "target_deployed_at": diff.target_deployed_at.isoformat(),
         "files": changes, "truncated": diff.truncated,
     }
-    payload = {
-        "incident_at": incident_at.isoformat(), "log_summary": log_summary[:600],
-        "commits": [{"sha": target.commit_sha, "subject": subject[:MAX_SUBJECT_CHARS]}],
-        "deployment_diff": comparison,
-    }
-
-    def encode() -> str:
-        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-
+    payload["deployment_diff"] = comparison
     for file in diff.files:
         entry = {"file": file.path.rsplit("/", 1)[-1], "change": file.change, "hunks": []}
         if file.previous_path:
             entry["previous_file"] = file.previous_path.rsplit("/", 1)[-1]
         changes.append(entry)
-        if len(encode().encode("utf-8")) > MAX_GIT_PAYLOAD_BYTES:
+        if _size(payload) > MAX_GIT_PAYLOAD_BYTES:
             changes.pop()
             comparison["truncated"] = True
             break
@@ -98,22 +108,57 @@ def prepare_diff(data: AgentInput, log_summary: str, diff: DeploymentDiff) -> tu
             entry["hunks"].append(row)
             if hunk.preview:
                 row["sample"] = hunk.preview
-                if len(encode().encode("utf-8")) > MAX_GIT_PAYLOAD_BYTES:
+                if _size(payload) > MAX_GIT_PAYLOAD_BYTES:
                     del row["sample"]
                     comparison["truncated"] = True
-            if len(encode().encode("utf-8")) > MAX_GIT_PAYLOAD_BYTES:
+            if _size(payload) > MAX_GIT_PAYLOAD_BYTES:
                 entry["hunks"].pop()
                 comparison["truncated"] = True
                 break
     if not changes:
+        del payload["deployment_diff"]
+
+
+def prepare_deployment(
+    data: AgentInput, log_summary: str, diff: DeploymentDiff | None, code: CodeContext | None,
+) -> tuple[str, dict[str, str]]:
+    incident_at = data.context.window_start + (data.context.window_end - data.context.window_start) / 2
+    if diff is not None:
+        if not diff.base_deployed_at < diff.target_deployed_at <= incident_at:
+            return "", {}
+        sha = diff.target_sha
+        deployed_at = diff.target_deployed_at
+    elif code is not None and code.deployed_at <= incident_at:
+        sha = code.commit_sha
+        deployed_at = code.deployed_at
+    else:
         return "", {}
-    return encode(), {target.commit_sha: target.reference}
+    target = next((item for item in data.evidence if isinstance(item, GitEvidence) and item.commit_sha == sha), None)
+    if not target:
+        return "", {}
+    subject = target.summary.strip()
+    if not subject or SENSITIVE.search(subject) or subject == OMITTED_SUBJECT:
+        subject = "Deployed revision"
+    payload = {
+        "incident_at": incident_at.isoformat(), "log_summary": log_summary[:600],
+        "commits": [{"sha": sha, "subject": subject[:MAX_SUBJECT_CHARS]}],
+    }
+
+    has_diff = diff is not None and bool(diff.files)
+    if code and code.status == "available" and code.commit_sha == sha and code.deployed_at == deployed_at:
+        _add_code(payload, code, MAX_GIT_PAYLOAD_BYTES - (2048 if has_diff else 0))
+    if diff and diff.files:
+        _add_diff(payload, diff)
+    if "code_context" not in payload and "deployment_diff" not in payload:
+        return "", {}
+    return _encode(payload), {sha: target.reference}
 
 
 @dataclass(frozen=True, slots=True)
 class GitAnalystAgent:
     analyze: GitAnalyzer
     diff: DeploymentDiff | None = None
+    code_context: CodeContext | None = None
 
     async def run(self, data: AgentInput, *, log_summary: str | None) -> AgentResult:
         if data.agent != Analyst.GIT:
@@ -124,8 +169,10 @@ class GitAnalystAgent:
                 investigation_id=investigation_id, agent=Analyst.GIT, status=AgentStatus.SKIPPED,
                 summary="No incident summary is available to compare with commits.",
             )
-        if self.diff is not None and self.diff.status == "available":
-            payload, references = prepare_diff(data, log_summary, self.diff)
+        diff = self.diff if self.diff and self.diff.status == "available" else None
+        code = self.code_context
+        if diff or (code and any(location.preview for location in code.locations)):
+            payload, references = prepare_deployment(data, log_summary, diff, code)
         else:
             payload, references = prepare_commits(data, log_summary)
         if not references:

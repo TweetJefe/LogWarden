@@ -36,6 +36,7 @@ class StackFrame(BaseModel):
     line_number: int = Field(gt=0)
     function: str | None = None
     column_number: int | None = Field(default=None, gt=0)
+    dependency: bool = Field(default=False, exclude=True)
 
 
 class StackTrace(BaseModel):
@@ -96,7 +97,10 @@ def _frame(line: str) -> tuple[Language, StackFrame] | None:
     path = _path_hint(match["path"])
     if path is None or (function and len(function) > 256) or SENSITIVE.search(line):
         return None
+    parts = match["path"].replace("\\", "/").casefold().split("/")
+    dependency = any(part in {"node_modules", "site-packages", "dist-packages", ".venv", "venv"} for part in parts)
     return language, StackFrame(
+        dependency=dependency,
         file_path=path, line_number=int(match["line"]), function=function, column_number=column,
     )
 

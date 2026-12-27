@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from logwarden.evidence.code import CodeContext, CodeLocation
 from logwarden.evidence.git_diff import DeploymentDiff, DiffHunk, FileChange
 from logwarden.evidence.items import GitEvidence
 from logwarden.investigations.agents.contracts import (
@@ -181,3 +182,50 @@ async def test_diff_never_substitutes_history_for_empty_or_unlinked_changes():
         result = await GitAnalystAgent(analyze, change).run(data, log_summary=SUMMARY)
         assert result.status == AgentStatus.SKIPPED
     analyze.assert_not_awaited()
+
+
+def source_context(*lines):
+    return CodeContext(
+        commit_sha=SHA, deployed_at=NOW, status="available",
+        locations=(CodeLocation(
+            path="private-directory/db.py", line_number=2, start_line=1, end_line=len(lines),
+            log_line_numbers=(3, 10), preview=lines,
+        ),),
+    )
+
+
+async def test_context_can_be_analyzed_on_first_deployment_without_a_diff():
+    code = source_context("def acquire():", "    return pool.get()")
+    analyze = AsyncMock(return_value=draft(SHA))
+    result = await GitAnalystAgent(analyze, code_context=code).run(agent_input(commit(when=None)), log_summary=SUMMARY)
+    assert result.status == AgentStatus.COMPLETED and result.findings[0].evidence_ids == ("git:" + SHA,)
+    raw = analyze.await_args.args[0]
+    assert "private-directory" not in raw and "log_line_numbers" not in raw and "deployment_diff" not in raw
+    snippet, = json.loads(raw)["code_context"]["snippets"]
+    assert snippet["file"] == "db.py" and snippet["line_number"] == 2 and snippet["lines"][1] == "    return pool.get()"
+
+
+async def test_unrelated_or_sensitive_snippets_are_never_sent():
+    code = source_context("one", "hidden_source()")
+    for excluded in (
+        code.model_copy(update={"commit_sha": SECOND_SHA}),
+        code.model_copy(update={"deployed_at": NOW + timedelta(hours=1)}),
+        source_context("hidden_source()", "password = 'example'"),
+        source_context("hidden_source()", "normal()").model_copy(update={"status": "unavailable"}),
+    ):
+        analyze = AsyncMock(return_value=draft(SHA))
+        agent = GitAnalystAgent(analyze, deployment_diff(), excluded)
+        await agent.run(agent_input(commit(), commit(SECOND_SHA)), log_summary=SUMMARY)
+        raw = analyze.await_args.args[0]
+        assert "code_context" not in raw and "hidden_source" not in raw and "deployment_diff" in raw
+
+
+async def test_diff_and_source_share_existing_byte_budget():
+    code = source_context(*("\u754c" * 140 for _ in range(7)))
+    code = code.model_copy(update={"locations": code.locations * 8})
+    analyze = AsyncMock(return_value=draft(SHA))
+    result = await GitAnalystAgent(analyze, deployment_diff(), code).run(agent_input(commit()), log_summary=SUMMARY)
+    raw = analyze.await_args.args[0]
+    assert result.status == AgentStatus.COMPLETED and len(raw.encode("utf-8")) <= MAX_GIT_PAYLOAD_BYTES
+    payload = json.loads(raw)
+    assert payload["deployment_diff"]["files"] and 0 < len(payload["code_context"]["snippets"]) < 8

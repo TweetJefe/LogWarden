@@ -11,7 +11,7 @@ MAX_FILES = 12
 MAX_HUNKS = 16
 MAX_PREVIEW_LINES = 8
 SOURCE_EXTENSIONS = frozenset({
-    ".py", ".pyi", ".java", ".kt", ".kts", ".scala", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
+    ".py", ".pyi", ".pyw", ".java", ".kt", ".kts", ".scala", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
     ".mts", ".cts", ".go", ".rs", ".cs", ".cpp", ".c", ".h", ".rb", ".php", ".sql", ".swift",
 })
 HUNK = re.compile(rb"^@@ -(\d{1,10})(?:,(\d{1,10}))? \+(\d{1,10})(?:,(\d{1,10}))? @@")

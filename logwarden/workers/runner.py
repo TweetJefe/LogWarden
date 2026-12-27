@@ -233,12 +233,18 @@ async def capture_git(snapshot: EvidenceResponse, analysis: InvestigationResult,
         status="verified" if analysis.git.status == "available" else "unavailable",
         commit_sha=context.deployment.commit_sha, deployed_at=context.deployment.deployed_at,
     )
-    if context.previous_deployment is None:
-        return
-    analysis.git_diff = await asyncio.to_thread(client.capture_diff, context)
+    if context.previous_deployment is not None:
+        analysis.git_diff = await asyncio.to_thread(client.capture_diff, context)
+    if analysis.stack_traces and analysis.git_revision.status == "verified":
+        analysis.code_context = await asyncio.to_thread(
+            client.capture_code, context, analysis.stack_traces, analysis.git_diff,
+        )
     diff = analysis.git_diff
-    if diff and diff.files and not any(item.commit_sha == diff.target_sha for item in analysis.git.commits):
-        deployed = GitEvidence(commit_sha=diff.target_sha, summary="Deployed revision")
+    code = analysis.code_context
+    has_evidence = (diff and diff.files) or (code and any(location.preview for location in code.locations))
+    sha = context.deployment.commit_sha
+    if has_evidence and not any(item.commit_sha == sha for item in analysis.git.commits):
+        deployed = GitEvidence(commit_sha=sha, summary="Deployed revision")
         commits = (deployed, *analysis.git.commits)
         analysis.git = analysis.git.model_copy(update={
             "commits": commits[:MAX_COMMITS], "truncated": analysis.git.truncated or len(commits) > MAX_COMMITS,
@@ -334,7 +340,7 @@ async def process_one(
                         state = await run_investigation(
                             snapshot, analyze, incident_id=claim.incident_id, git_analyzer=git_analyzer,
                             git_evidence=analysis.git.commits if analysis.git else (),
-                            git_diff=analysis.git_diff,
+                            git_diff=analysis.git_diff, code_context=analysis.code_context,
                             api_evidence=analysis.api_errors, api_analyzer=api_analyzer,
                             root_cause_analyzer=root_cause_analyzer, trace=trace,
                             local_fallback=is_openrouter and local_fallback,

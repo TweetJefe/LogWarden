@@ -132,6 +132,7 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     path = stack.workspace / "diff.jsonl"
     path.write_text(json.dumps({
         "timestamp": WHEN.isoformat(), "service_name": "diff", "level": "ERROR", "message": "database timeout",
+        "stack_trace": 'File "/opt/db.py", line 1, in configure',
         "status_code": 500, "method": "POST", "route": "/checkout",
     }), encoding="utf-8")
     service = desktop.create_service(ServiceCreate(
@@ -154,6 +155,11 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     assert diff.status == "available" and (diff.base_sha, diff.target_sha) == (base, target)
     file, = diff.files
     assert file.path == "src/db.py" and file.hunks[0].new_start == 1
+    assert result.code_context.commit_sha == target
+    location, = result.code_context.locations
+    assert location.path == file.path and location.changed_in_deployment is True
+    assert location.log_line_numbers == (1,) and location.line_number == 1
+    assert "code_context" not in result.git_analysis.model_dump_json()
     assert result.git_analysis.findings[0].evidence_ids == ("git:" + target,)
     calls = requests_for(stack, REPORT_MODEL)
     content, = [
@@ -161,5 +167,5 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
         if message["role"] == "user" and "deployment_diff" in message["content"]
     ]
     assert json.loads(content)["deployment_diff"]["files"][0]["file"] == "db.py"
-    assert head not in content and "src/" not in content
+    assert head not in content and "src/" not in content and "code_context" not in content
     assert "pool_limit" not in json.dumps(calls) and "pool_limit" not in result.model_dump_json()

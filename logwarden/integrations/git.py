@@ -7,20 +7,24 @@ from threading import Timer
 from time import monotonic
 
 from logwarden.core.config import Settings
+from logwarden.evidence.code import CodeContext, collect_code
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff, changed_files, with_hunks
 from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.schemas import GitContext, GitSnapshot
+from logwarden.evidence.stack_trace import StackTrace
 
 MAX_COMMITS = 20
 MAX_SUBJECT_CHARS = 240
 OMITTED_SUBJECT = "[subject omitted]"
 GIT_TIMEOUT_SECONDS = 5
 MAX_DIFF_BYTES = 128 * 1024
+MAX_TREE_BYTES = 4 * 1024 * 1024
+MAX_SOURCE_BYTES = 256 * 1024
 DIFF_OPTIONS = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all")
 
 
-class DiffTooLarge(ValueError):
+class GitOutputTooLarge(ValueError):
     pass
 
 
@@ -28,6 +32,7 @@ class GitClient:
     def __init__(self, settings: Settings):
         self.root = settings.git_source_root
         self.include_code = settings.git_diff_include_code
+        self.include_context = settings.git_context_include_code
         self.sources = settings.git_sources
         self.lookback = timedelta(hours=settings.git_lookback_hours)
 
@@ -41,6 +46,35 @@ class GitClient:
         if not context.git_repository or context.deployment is None or context.deployment.deployed_at > occurred_at:
             raise ValueError("Expected a deployment at or before the incident")
         return self._capture(Path(context.git_repository), occurred_at, context.deployment.commit_sha)
+
+    def capture_code(
+        self, context: GitContext, traces: tuple[StackTrace, ...], diff: DeploymentDiff | None = None,
+    ) -> CodeContext | None:
+        release = context.deployment
+        if not context.git_repository or not release or not traces:
+            return None
+        result = CodeContext(commit_sha=release.commit_sha, deployed_at=release.deployed_at, status="unavailable")
+        if diff and (diff.target_sha != release.commit_sha or diff.target_deployed_at != release.deployed_at):
+            diff = None
+        try:
+            repository = self._repository(Path(context.git_repository))
+            deadline = monotonic() + GIT_TIMEOUT_SECONDS
+            self._verify(repository, release.commit_sha, deadline=deadline)
+            tree = self._git(
+                repository, "ls-tree", "-r", "-z", "--full-tree", release.commit_sha, "--",
+                deadline=deadline, max_bytes=MAX_TREE_BYTES,
+            )
+
+            def read_blob(oid: str) -> bytes | None:
+                try:
+                    return self._git(repository, "cat-file", "blob", oid, deadline=deadline, max_bytes=MAX_SOURCE_BYTES)
+                except GitOutputTooLarge:
+                    return None
+
+            locations, truncated = collect_code(tree, traces, read_blob, diff=diff, include_code=self.include_context)
+            return result.model_copy(update={"status": "available", "locations": locations, "truncated": truncated})
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
+            return result
 
     def capture_diff(self, context: GitContext) -> DeploymentDiff | None:
         base = context.previous_deployment
@@ -71,7 +105,7 @@ class GitClient:
                         repository, *DIFF_OPTIONS, "--no-renames", "--unified=0", "--inter-hunk-context=0",
                         *revisions, "--", change.path, deadline=deadline,
                     )
-                except DiffTooLarge:
+                except GitOutputTooLarge:
                     truncated = True
                     continue
                 file = with_hunks(change, patch, include_code=self.include_code)
@@ -123,7 +157,9 @@ class GitClient:
         return repository
 
     @staticmethod
-    def _git(repository: Path, *args: str, deadline: float | None = None) -> bytes:
+    def _git(
+        repository: Path, *args: str, deadline: float | None = None, max_bytes: int = MAX_DIFF_BYTES,
+    ) -> bytes:
         env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR") if key in os.environ}
         env.update(
             GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
@@ -140,19 +176,19 @@ class GitClient:
                 timeout=GIT_TIMEOUT_SECONDS, check=True,
             ).stdout
         if monotonic() >= deadline:
-            raise TimeoutError("Git diff timed out")
+            raise TimeoutError("Git command timed out")
         with subprocess.Popen(
             command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ) as process:
             timer = Timer(max(0, deadline - monotonic()), process.kill)
             timer.start()
             try:
-                output = process.stdout.read(MAX_DIFF_BYTES + 1)
-                if len(output) > MAX_DIFF_BYTES:
+                output = process.stdout.read(max_bytes + 1)
+                if len(output) > max_bytes:
                     process.kill()
-                    raise DiffTooLarge()
+                    raise GitOutputTooLarge()
                 if process.wait():
-                    raise ValueError("Git diff failed")
+                    raise ValueError("Git command failed")
                 return output
             finally:
                 timer.cancel()
