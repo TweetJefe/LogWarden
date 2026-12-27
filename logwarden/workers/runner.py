@@ -15,6 +15,7 @@ from logwarden.core.config import (
     DEFAULT_CONCURRENT_INVESTIGATIONS, DEFAULT_OLLAMA_BASE_URL,
 )
 from logwarden.evidence.api import api_error
+from logwarden.evidence.code_search import query_from_frames
 from logwarden.evidence.exceptions import EvidenceConflictError
 from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.repository import EvidenceRepository
@@ -241,6 +242,12 @@ async def capture_git(snapshot: EvidenceResponse, analysis: InvestigationResult,
         )
     diff = analysis.git_diff
     code = analysis.code_context
+    if code and code.locations:
+        query = query_from_frames(code, analysis.stack_traces)
+        if query:
+            analysis.code_search = await asyncio.to_thread(
+                client.search_code, context, query, preferred_paths=tuple(location.path for location in code.locations),
+            )
     has_evidence = (diff and diff.files) or (code and any(location.preview for location in code.locations))
     sha = context.deployment.commit_sha
     if has_evidence and not any(item.commit_sha == sha for item in analysis.git.commits):

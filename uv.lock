@@ -1151,6 +1151,7 @@ worker = [
     { name = "httpx" },
     { name = "langgraph" },
     { name = "pydantic-ai-slim", extra = ["openrouter"] },
+    { name = "pygments" },
 ]
 
 [package.metadata]
@@ -1187,6 +1188,7 @@ worker = [
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "langgraph", specifier = ">=1.3,<2" },
     { name = "pydantic-ai-slim", extras = ["openrouter"], specifier = ">=1.107,<2" },
+    { name = "pygments", specifier = ">=2.19,<3" },
 ]
 
 [[package]]

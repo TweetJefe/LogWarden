@@ -57,4 +57,5 @@ def desktop_root():
     except tk.TclError as exc:
         pytest.skip(f"Tk display unavailable: {exc}")
     root.withdraw()
-    return root
+    yield root
+    gc.collect()

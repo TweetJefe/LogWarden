@@ -39,7 +39,7 @@ class CodeContext(BaseModel):
     truncated: bool = False
 
 
-def _hint(frame: StackFrame, language: str) -> str | None:
+def frame_hint(frame: StackFrame, language: str) -> str | None:
     if frame.dependency:
         return None
     hint = frame.file_path
@@ -48,6 +48,16 @@ def _hint(frame: StackFrame, language: str) -> str | None:
         if len(package) == 3:
             hint = package[0].replace(".", "/") + "/" + hint
     return source_path(hint.encode("utf-8"))
+
+
+def source_blob(header: bytes, raw: bytes) -> tuple[str, str] | None:
+    mode, kind, oid = header.split()
+    if mode not in (b"100644", b"100755") or kind != b"blob" or not OBJECT_ID.fullmatch(oid):
+        return None
+    path = source_path(raw)
+    if not path or {"node_modules", "site-packages", "dist-packages", "venv"}.intersection(path.split("/")):
+        return None
+    return path, oid.decode("ascii")
 
 
 def _match_paths(tree: bytes, hints: set[str]) -> dict[str, tuple[str, str]]:
@@ -64,13 +74,7 @@ def _match_paths(tree: bytes, hints: set[str]) -> dict[str, tuple[str, str]]:
         depths = names.get(path.rsplit("/", 1)[-1])
         if not depths:
             continue
-        mode, kind, oid = header.split()
-        candidate = None
-        if (
-            mode in (b"100644", b"100755") and kind == b"blob" and OBJECT_ID.fullmatch(oid)
-            and source_path(raw) and "node_modules" not in path.split("/")
-        ):
-            candidate = (path, oid.decode("ascii"))
+        candidate = source_blob(header, raw)
         if "/" in path and path in hints:
             exact[path] = candidate
         parts = path.split("/")
@@ -93,7 +97,7 @@ def _changed(diff: DeploymentDiff | None, path: str, line: int) -> bool | None:
     return None if diff.truncated else False
 
 
-def _lines(raw: bytes) -> list[str]:
+def source_lines(raw: bytes) -> list[str]:
     if not raw or b"\0" in raw or b"-----BEGIN " in raw:
         return []
     try:
@@ -113,7 +117,7 @@ def collect_code(
     for trace in traces:
         frames = reversed(trace.frames) if trace.language == "python" else trace.frames
         for frame in frames:
-            hint = _hint(frame, trace.language)
+            hint = frame_hint(frame, trace.language)
             if hint:
                 requests.append((hint, frame.line_number, trace.log_line_number))
     matches = _match_paths(tree, {hint for hint, _, _ in requests})
@@ -137,7 +141,7 @@ def collect_code(
             raw = read_blob(oid)
             if raw is None:
                 truncated = True
-            cache[oid] = _lines(raw) if raw else []
+            cache[oid] = source_lines(raw) if raw else []
         lines = cache[oid]
         if not 1 <= number <= len(lines):
             continue

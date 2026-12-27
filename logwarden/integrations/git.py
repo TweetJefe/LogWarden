@@ -7,12 +7,14 @@ from threading import Timer
 from time import monotonic
 
 from logwarden.core.config import Settings
-from logwarden.evidence.code import CodeContext, collect_code
+from logwarden.evidence.code import CodeContext, collect_code, source_blob
+from logwarden.evidence.code_search import MAX_MATCHES, CodeSearchQuery, CodeSearchResult
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff, changed_files, with_hunks
 from logwarden.evidence.items import GitEvidence
 from logwarden.evidence.schemas import GitContext, GitSnapshot
 from logwarden.evidence.stack_trace import StackTrace
+from logwarden.integrations.code_search import LANGUAGES, find_symbols
 
 MAX_COMMITS = 20
 MAX_SUBJECT_CHARS = 240
@@ -21,6 +23,8 @@ GIT_TIMEOUT_SECONDS = 5
 MAX_DIFF_BYTES = 128 * 1024
 MAX_TREE_BYTES = 4 * 1024 * 1024
 MAX_SOURCE_BYTES = 256 * 1024
+MAX_SEARCH_FILES = 24
+MAX_SEARCH_BYTES = 512 * 1024
 DIFF_OPTIONS = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all")
 
 
@@ -75,6 +79,75 @@ class GitClient:
             return result.model_copy(update={"status": "available", "locations": locations, "truncated": truncated})
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
             return result
+
+    def search_code(
+        self, context: GitContext, query: CodeSearchQuery, *, preferred_paths: tuple[str, ...] = (),
+    ) -> CodeSearchResult | None:
+        release = context.deployment
+        if not context.git_repository or not release:
+            return None
+        sha = release.commit_sha
+        result = CodeSearchResult(commit_sha=sha, symbols=query.symbols, status="unavailable")
+        try:
+            repository = self._repository(Path(context.git_repository))
+            deadline = monotonic() + GIT_TIMEOUT_SECONDS
+            self._verify(repository, sha, deadline=deadline)
+            candidates = self._search_candidates(repository, sha, query.symbols, deadline)
+            candidates.sort(key=lambda item: item[0] not in preferred_paths)
+            matches = []
+            symbols = set(query.symbols)
+            remaining = MAX_SEARCH_BYTES
+            truncated = len(candidates) > MAX_SEARCH_FILES
+            for path, oid in candidates[:MAX_SEARCH_FILES]:
+                if monotonic() >= deadline or remaining <= 0:
+                    truncated = True
+                    break
+                try:
+                    data = self._git(
+                        repository, "cat-file", "blob", oid, deadline=deadline, max_bytes=min(remaining, MAX_SOURCE_BYTES),
+                    )
+                    remaining -= len(data)
+                    matches.extend(find_symbols(path, data, symbols, deadline))
+                except (GitOutputTooLarge, TimeoutError, OverflowError, RecursionError, IndexError):
+                    truncated = True
+            matches.sort(key=lambda item: (not item.kind.endswith("_definition"), item.kind == "reference"))
+            return result.model_copy(update={
+                "status": "available", "matches": tuple(matches[:MAX_MATCHES]),
+                "truncated": truncated or len(matches) > MAX_MATCHES,
+            })
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
+            return result
+
+    def _search_candidates(
+        self, repository: Path, sha: str, symbols: tuple[str, ...], deadline: float,
+    ) -> list[tuple[str, str]]:
+        patterns = [arg for symbol in symbols for arg in ("-e", symbol)]
+        if all(symbol.isascii() and "$" not in symbol for symbol in symbols):
+            patterns.insert(0, "-w")
+        raw = self._git(
+            repository, "grep", "--no-color", "--no-textconv", "--no-recurse-submodules", "--threads=1",
+            "--full-name", "-I", "-F", "-l", "-z", *patterns, sha, "--",
+            deadline=deadline, max_bytes=MAX_TREE_BYTES, allow_no_match=True,
+        )
+        prefix = sha.encode("ascii") + b":"
+        paths = {item[len(prefix):] for item in raw.split(b"\0") if item.startswith(prefix)}
+        if not paths:
+            return []
+        tree = self._git(
+            repository, "ls-tree", "-r", "-z", "--full-tree", sha, "--",
+            deadline=deadline, max_bytes=MAX_TREE_BYTES,
+        )
+        candidates = []
+        for record in tree.split(b"\0"):
+            if not record:
+                continue
+            header, path = record.split(b"\t", 1)
+            if path not in paths:
+                continue
+            blob = source_blob(header, path)
+            if blob and Path(blob[0]).suffix.lower() in LANGUAGES:
+                candidates.append(blob)
+        return candidates
 
     def capture_diff(self, context: GitContext) -> DeploymentDiff | None:
         base = context.previous_deployment
@@ -159,6 +232,7 @@ class GitClient:
     @staticmethod
     def _git(
         repository: Path, *args: str, deadline: float | None = None, max_bytes: int = MAX_DIFF_BYTES,
+        allow_no_match: bool = False,
     ) -> bytes:
         env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR") if key in os.environ}
         env.update(
@@ -187,7 +261,8 @@ class GitClient:
                 if len(output) > max_bytes:
                     process.kill()
                     raise GitOutputTooLarge()
-                if process.wait():
+                status = process.wait()
+                if status and not (allow_no_match and status == 1 and not output):
                     raise ValueError("Git command failed")
                 return output
             finally:

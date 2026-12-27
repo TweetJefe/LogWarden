@@ -124,7 +124,10 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     repo = stack.workspace / "repositories" / "release-diff"
     build_history(
         repo, [(WHEN - timedelta(days=days), f"Version {days}") for days in (5, 4, 3)],
-        trees=[{"src/db.py": f"pool_limit = {n}\n".encode()} for n in (30, 2, 20)],
+        trees=[{
+            "src/db.py": f"def configure(): return pool_limit({n})\n".encode(),
+            "src/main.py": b"db.configure()\n",
+        } for n in (30, 2, 20)],
     )
     base, target, head = subprocess.check_output(
         ["git", "rev-list", "--reverse", "HEAD"], cwd=repo, text=True,
@@ -160,6 +163,10 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     assert location.path == file.path and location.changed_in_deployment is True
     assert location.log_line_numbers == (1,) and location.line_number == 1
     assert "code_context" not in result.git_analysis.model_dump_json()
+    assert result.code_search.status == "available" and result.code_search.commit_sha == target
+    assert [(m.kind, m.path, m.line_number) for m in result.code_search.matches] == [
+        ("function_definition", "src/db.py", 1), ("call", "src/main.py", 1),
+    ]
     assert result.git_analysis.findings[0].evidence_ids == ("git:" + target,)
     calls = requests_for(stack, REPORT_MODEL)
     content, = [
@@ -168,4 +175,5 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     ]
     assert json.loads(content)["deployment_diff"]["files"][0]["file"] == "db.py"
     assert head not in content and "src/" not in content and "code_context" not in content
+    assert "configure" not in json.dumps(calls) and "code_search" not in json.dumps(calls)
     assert "pool_limit" not in json.dumps(calls) and "pool_limit" not in result.model_dump_json()
