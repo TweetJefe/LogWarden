@@ -9,6 +9,7 @@ from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff
 from logwarden.evidence.items import GitEvidence
 from logwarden.integrations.git import MAX_COMMITS, MAX_SUBJECT_CHARS, OMITTED_SUBJECT
+from logwarden.investigations.agents.code_tools import CodeToolSource
 from logwarden.investigations.agents.contracts import (
     AgentInput,
     AgentResult,
@@ -17,7 +18,7 @@ from logwarden.investigations.agents.contracts import (
     Finding,
     GitAnalysisDraft,
 )
-from logwarden.investigations.agents.prompts import GIT_ANALYST_V3
+from logwarden.investigations.agents.prompts import GIT_ANALYST_V3, GIT_ANALYST_V4
 from logwarden.investigations.agents.runtime import AgentModel, run_agent
 from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
@@ -25,8 +26,11 @@ MAX_GIT_PAYLOAD_BYTES = 8192
 GitAnalyzer = Callable[[str], Awaitable[GitAnalysisDraft]]
 
 
-async def analyze_git(payload: str, *, model: AgentModel) -> GitAnalysisDraft:
-    return await run_agent(GIT_ANALYST_V3, payload, model=model)
+async def analyze_git(
+    payload: str, *, model: AgentModel, source: CodeToolSource | None = None,
+) -> GitAnalysisDraft:
+    tools = source.tools_for(payload) if source else ()
+    return await run_agent(GIT_ANALYST_V4 if tools else GIT_ANALYST_V3, payload, model=model, tools=tools)
 
 
 def prepare_commits(data: AgentInput, log_summary: str) -> tuple[str, dict[str, str]]:

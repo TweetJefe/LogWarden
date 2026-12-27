@@ -19,7 +19,7 @@ class Stack:
 
 
 @pytest.fixture(scope="module")
-def stack(tmp_path_factory):
+def stack(tmp_path_factory, request):
     url = os.getenv("LOGWARDEN_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set LOGWARDEN_TEST_DATABASE_URL to run the E2E tests")
@@ -33,9 +33,10 @@ def stack(tmp_path_factory):
     context = multiprocessing.get_context("spawn")
     reader, writer = context.Pipe(duplex=False)
     stop = context.Event()
+    code_tools = getattr(request, "param", None) == "code_tools"
     process = context.Process(
         target=run_stack,
-        args=(scoped.render_as_string(hide_password=False), workspace, credentials, writer, stop),
+        args=(scoped.render_as_string(hide_password=False), workspace, credentials, writer, stop, code_tools),
     )
     engine = create_engine(url)
     try:

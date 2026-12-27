@@ -3,7 +3,10 @@ from dataclasses import dataclass, field
 
 import httpx
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelAPIError, ModelHTTPError, UnexpectedModelBehavior, capture_run_messages
+from pydantic_ai import (
+    Agent, ModelAPIError, ModelHTTPError, Tool, UnexpectedModelBehavior, UsageLimitExceeded, capture_run_messages,
+)
+from pydantic_ai.capabilities import Hooks
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RunUsage, UsageLimits
 
@@ -73,10 +76,11 @@ def _diagnostics(response: ModelResponse, parsed: bool) -> GenerationDiagnostics
 
 
 async def _generate[Output: BaseModel](
-    agent: Agent[None, Output], payload: str, provider: str, max_tokens: int,
+    agent: Agent[None, Output], payload: str, provider: str, max_tokens: int, *, with_tools: bool,
 ) -> Output:
     step = current_step.get()
-    attempts = 2 if provider.casefold() == "openrouter" else 1
+    attempts = 2 if provider.casefold() == "openrouter" and not with_tools else 1
+    limits = UsageLimits(request_limit=3, tool_calls_limit=2) if with_tools else UsageLimits(request_limit=1)
     reason = None
     for attempt in range(attempts):
         usage = RunUsage()
@@ -92,18 +96,21 @@ async def _generate[Output: BaseModel](
         with capture_run_messages() as messages:
             try:
                 result = await agent.run(
-                    payload, instructions=correction, usage=usage, usage_limits=UsageLimits(request_limit=1),
+                    payload, instructions=correction, usage=usage, usage_limits=limits,
                 )
+            except UsageLimitExceeded:
+                raise ReportGenerationError("The agent reached its tool or request limit.") from None
             except UnexpectedModelBehavior:
                 result = None
             finally:
-                if step is not None:
+                if step is not None and not with_tools:
                     step.record_tokens(usage.input_tokens, usage.output_tokens)
 
         response = next((message for message in reversed(messages) if isinstance(message, ModelResponse)), None)
         reason = response.finish_reason if response is not None else None
         if step is not None:
-            if response is not None and step.http_attempts:
+            recorded = step.finishes and step.finishes[-1][0] == step.http_attempts
+            if response is not None and step.http_attempts and not recorded:
                 step.finishes.append((step.http_attempts, reason or "unknown", _diagnostics(response, result is not None)))
             step.check_deadline()
         if reason == "content_filter":
@@ -132,6 +139,7 @@ async def run_agent[Output: BaseModel](
     payload: str,
     *,
     model: AgentModel,
+    tools: tuple[Tool, ...] = (),
 ) -> Output:
     step = current_step.get()
     remaining = None
@@ -191,15 +199,32 @@ async def run_agent[Output: BaseModel](
             settings = prepared.settings
             if model.temperature is not None:
                 settings["temperature"] = model.temperature
+            capabilities = []
+            if tools and step is not None:
+                names = {tool.name for tool in tools}
+
+                async def record_response(ctx, *, request_context, response: ModelResponse) -> ModelResponse:
+                    step.record_tokens(response.usage.input_tokens, response.usage.output_tokens)
+                    if step.http_attempts and any(call.tool_name in names for call in response.tool_calls):
+                        step.finishes.append((
+                            step.http_attempts, response.finish_reason or "unknown", _diagnostics(response, True),
+                        ))
+                    step.check_deadline()
+                    return response
+
+                capabilities.append(Hooks(after_model_request=record_response))
+
             agent = Agent(
                 prepared.model,
+                tools=tools,
+                capabilities=capabilities,
                 name=spec.name,
                 output_type=spec.output_type,
                 instructions=spec.instructions,
                 model_settings=settings,
                 retries=0,
             )
-            return await _generate(agent, payload, model.provider, max_tokens)
+            return await _generate(agent, payload, model.provider, max_tokens, with_tools=bool(tools))
     except (AttemptLimitExceeded, InputSizeLimitExceeded, OutputTokenLimitExceeded):
         if step is not None and step.last_http_error == 429:
             raise ProviderQuotaError(429, provider=model.provider) from None

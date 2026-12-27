@@ -109,6 +109,13 @@ def source_lines(raw: bytes) -> list[str]:
     return text.removesuffix("\n").split("\n")
 
 
+def source_window(lines: list[str], start: int, end: int) -> tuple[str, ...]:
+    window = tuple(line.removesuffix("\r").expandtabs(4) for line in lines[start - 1:end])
+    if all(len(line) <= MAX_LINE_CHARS and line.isprintable() and not SENSITIVE.search(line) for line in window):
+        return window
+    return ()
+
+
 def collect_code(
     tree: bytes, traces: tuple[StackTrace, ...], read_blob: Callable[[str], bytes | None],
     *, diff: DeploymentDiff | None, include_code: bool,
@@ -147,11 +154,7 @@ def collect_code(
             continue
         start = max(1, number - CONTEXT_RADIUS)
         end = min(len(lines), number + CONTEXT_RADIUS)
-        preview = ()
-        if include_code:
-            window = tuple(line.removesuffix("\r").expandtabs(4) for line in lines[start - 1:end])
-            if all(len(line) <= MAX_LINE_CHARS and line.isprintable() and not SENSITIVE.search(line) for line in window):
-                preview = window
+        preview = source_window(lines, start, end) if include_code else ()
         locations.append(CodeLocation(
             path=path, line_number=number, start_line=start, end_line=end, log_line_numbers=tuple(sorted(log_lines)),
             changed_in_deployment=_changed(diff, path, number), preview=preview,

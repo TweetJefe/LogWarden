@@ -26,6 +26,7 @@ from logwarden.integrations.git import MAX_COMMITS, GitClient
 from logwarden.integrations.log_source import LogSourceClient
 from logwarden.integrations.openai_compatible import OpenAICompatibleAdapter
 from logwarden.investigations.agents.api_analyst import analyze_api
+from logwarden.investigations.agents.code_tools import CodeToolSource
 from logwarden.investigations.agents.contracts import Analyst
 from logwarden.investigations.agents.git_analyst import analyze_git
 from logwarden.investigations.agents.investigator import analyze_root_cause
@@ -336,7 +337,15 @@ async def process_one(
                     return route_analyzer(analyzer, stage, trace, models[stage], fallbacks) if stage in models else None
 
                 analyze = route(analyze_logs, Stage.LOG)
-                git_analyzer = route(analyze_git, Stage.GIT) if analysis.git is not None else None
+                git_analyzer = None
+                if analysis.git is not None:
+                    git_call = analyze_git
+                    if (
+                        git_client and git_client.code_tools_enabled and snapshot.git_context
+                        and analysis.git_revision and analysis.git_revision.status == "verified"
+                    ):
+                        git_call = partial(analyze_git, source=CodeToolSource(git_client, snapshot.git_context))
+                    git_analyzer = route(git_call, Stage.GIT)
                 api_analyzer = route(analyze_api, Stage.API)
                 root_cause_analyzer = route(analyze_root_cause, Stage.INVESTIGATOR)
                 if asyncio.get_running_loop().time() >= claim.lease_deadline:

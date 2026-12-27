@@ -107,8 +107,15 @@ async def provider_response(transport, request):
     usage = {"prompt_tokens": tokens, "completion_tokens": 15, "total_tokens": tokens + 15}
     if base == ROUTER:
         usage["cost"] = 0 if model.endswith(":free") else tokens / 1_000_000
-        function = {"name": body["tools"][0]["function"]["name"], "arguments": json.dumps(report)}
-        message = {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": function}]}
+        names = {tool["function"]["name"] for tool in body["tools"]}
+        if "search_code" in names:
+            name, report = "search_code", {"symbol": "pool_limit"}
+        elif "read_code" in names:
+            name, report = "read_code", {"match_id": 1}
+        else:
+            name = body["tools"][0]["function"]["name"]
+        function = {"name": name, "arguments": json.dumps(report)}
+        message = {"role": "assistant", "tool_calls": [{"id": f"call_{name}", "type": "function", "function": function}]}
         reason = "tool_calls"
         if model == "vendor/truncated":
             reason = "length"

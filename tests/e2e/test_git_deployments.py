@@ -177,3 +177,40 @@ def test_diff_uses_frozen_pair_and_only_sends_change_metadata_by_default(stack, 
     assert head not in content and "src/" not in content and "code_context" not in content
     assert "configure" not in json.dumps(calls) and "code_search" not in json.dumps(calls)
     assert "pool_limit" not in json.dumps(calls) and "pool_limit" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("stack", ["code_tools"], indirect=True)
+def test_git_agent_follows_symbol_in_deployed_code_without_persisting_source(stack, desktop):
+    repo = stack.workspace / "repositories" / "tool-demo"
+    build_history(repo, [(WHEN - timedelta(hours=2), "Deploy"), (WHEN + timedelta(hours=1), "Later")], trees=[
+        {"src/db.py": b"def acquire(): return pool_limit()\n", "internal/limits.py": b"def pool_limit(): return 37\n"},
+        {"internal/limits.py": b"def pool_limit(): return 42\n"},
+    ])
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=repo, text=True).strip()
+    path = stack.workspace / "tool-demo.jsonl"
+    path.write_text(json.dumps({
+        "timestamp": WHEN.isoformat(), "service_name": "demo", "level": "ERROR", "message": "database timeout",
+        "stack_trace": 'File "/opt/db.py", line 1, in acquire',
+    }), encoding="utf-8")
+    service = desktop.create_service(ServiceCreate(
+        name="demo", environment="production", log_path=path.name, git_repository=repo.name,
+    ))
+    incident = desktop.create_incident(IncidentCreate(service_id=service.id, error_code=500, description="Timeout"))
+    deploy(desktop, service, sha, WHEN - timedelta(minutes=5))
+    run = desktop.create_run(InvestigationCreate(
+        incident_id=incident.id, model_provider="openrouter", model_name=REPORT_MODEL,
+    ))
+    desktop.request("PUT", f"investigations/{run.id}/evidence", dict, params={"occurred_at": WHEN.isoformat()})
+    desktop.start(run.id)
+    detail = wait_for_run(desktop, run.id)
+    assert detail.status == "completed", detail.error_message
+    result = desktop.detail(run.id).result
+    assert result.git_analysis.findings[0].evidence_ids == ("git:" + sha,)
+    step, = [item for item in result.agent_metrics.steps if item.stage == "git"]
+    assert step.http_attempts == 3 and step.output_tokens == 45
+    assert "return 37" not in result.model_dump_json()
+    calls = requests_for(stack, REPORT_MODEL)
+    assert "return 42" not in json.dumps(calls) and "internal/" not in json.dumps(calls)
+    final, = [call["body"] for call in calls if "return 37" in json.dumps(call)]
+    assert final["messages"][-1]["role"] == "tool"
+    assert json.loads(final["messages"][-1]["content"])["lines"] == ["def pool_limit(): return 37"]

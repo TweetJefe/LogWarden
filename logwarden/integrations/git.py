@@ -7,8 +7,8 @@ from threading import Timer
 from time import monotonic
 
 from logwarden.core.config import Settings
-from logwarden.evidence.code import CodeContext, collect_code, source_blob
-from logwarden.evidence.code_search import MAX_MATCHES, CodeSearchQuery, CodeSearchResult
+from logwarden.evidence.code import CONTEXT_RADIUS, CodeContext, collect_code, source_blob, source_lines, source_window
+from logwarden.evidence.code_search import MAX_MATCHES, CodeSearchQuery, CodeSearchResult, SymbolMatch
 from logwarden.evidence.filters import SENSITIVE
 from logwarden.evidence.git_diff import DeploymentDiff, changed_files, with_hunks
 from logwarden.evidence.items import GitEvidence
@@ -37,6 +37,7 @@ class GitClient:
         self.root = settings.git_source_root
         self.include_code = settings.git_diff_include_code
         self.include_context = settings.git_context_include_code
+        self.code_tools_enabled = self.include_context and settings.git_code_tools_enabled
         self.sources = settings.git_sources
         self.lookback = timedelta(hours=settings.git_lookback_hours)
 
@@ -79,6 +80,33 @@ class GitClient:
             return result.model_copy(update={"status": "available", "locations": locations, "truncated": truncated})
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
             return result
+
+    def read_match(self, context: GitContext, match: SymbolMatch) -> tuple[int, tuple[str, ...]] | None:
+        release = context.deployment
+        if not self.code_tools_enabled or not context.git_repository or not release:
+            return None
+        try:
+            repository = self._repository(Path(context.git_repository))
+            deadline = monotonic() + GIT_TIMEOUT_SECONDS
+            self._verify(repository, release.commit_sha, deadline=deadline)
+            record = self._git(
+                repository, "ls-tree", "-z", "--full-tree", release.commit_sha, "--", match.path,
+                deadline=deadline, max_bytes=4096,
+            )
+            header, raw = record.removesuffix(b"\0").split(b"\t", 1)
+            blob = source_blob(header, raw)
+            if not blob or blob[0] != match.path:
+                return None
+            lines = source_lines(self._git(
+                repository, "cat-file", "blob", blob[1], deadline=deadline, max_bytes=MAX_SOURCE_BYTES,
+            ))
+            if match.line_number > len(lines):
+                return None
+            start = max(1, match.line_number - CONTEXT_RADIUS)
+            window = source_window(lines, start, match.line_number + CONTEXT_RADIUS)
+            return (start, window) if window else None
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, OverflowError):
+            return None
 
     def search_code(
         self, context: GitContext, query: CodeSearchQuery, *, preferred_paths: tuple[str, ...] = (),
