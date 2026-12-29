@@ -47,15 +47,19 @@ async def serve(credentials, ready, stop):
 
 
 def run_stack(database_url, workspace, credentials, ready, stop, mode):
-    code_tools = mode in ("code_tools", "code_analyst")
-    code_analyst = mode == "code_analyst"
-    attempts = {"code_tools": "6", "code_analyst": "7"}.get(mode, "4")
+    code_analyst = mode in ("code_analyst", "code_limited")
+    code_tools = code_analyst or mode == "code_tools"
+    attempts = "7" if code_analyst else "6" if code_tools else "4"
     os.chdir(workspace)
     os.environ.update(
         DATABASE_URL=database_url, LOG_SOURCE_ROOT=str(workspace), LOG_SOURCES="{}",
         GIT_SOURCE_ROOT=str(workspace / "repositories"), GIT_SOURCES='{"payments":"billing"}',
         GIT_LOOKBACK_HOURS="24", GIT_ANALYSIS_ENABLED="true", API_ANALYSIS_ENABLED="true",
         GIT_CODE_TOOLS_ENABLED=str(code_tools), GIT_CONTEXT_INCLUDE_CODE=str(code_tools),
+        GIT_DIFF_INCLUDE_CODE="false", GIT_CODE_ALLOWED_PATHS="[]", GIT_CODE_DENIED_PATHS='["restricted"]',
+        GIT_CODE_MAX_TOOL_CALLS="2", GIT_CODE_MAX_TOOL_BYTES="4096",
+        GIT_CODE_MAX_HTTP_ATTEMPTS="1" if mode == "code_limited" else "5",
+        GIT_CODE_MAX_INPUT_BYTES="131072", GIT_CODE_MAX_OUTPUT_TOKENS="5400",
         CODE_ANALYSIS_ENABLED=str(code_analyst), ROOT_CAUSE_ANALYSIS_ENABLED="true",
         OPENROUTER_MAX_ATTEMPTS_PER_RUN=attempts,
         OPENROUTER_MAX_OUTPUT_TOKENS_PER_RUN="8192" if code_analyst else "4096",

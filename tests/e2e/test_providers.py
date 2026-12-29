@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from logwarden.desktop.api import ApiError, DesktopApi
+from logwarden.desktop.api import ApiError
 from logwarden.detection.schemas import RuleCreate
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate, InvestigationUpdate
@@ -14,16 +14,6 @@ from logwarden.services.schemas import ServiceCreate
 from tests.e2e.helpers import desktop_session, provider_calls, wait_for, wait_for_run
 from tests.e2e.model_server import GATEWAY, OLLAMA, ROUTER
 from tests.support.git_history import build_history
-
-
-@pytest.fixture
-def desktop(stack):
-    client = DesktopApi(stack.url)
-    client.login(**stack.credentials)
-    try:
-        yield client
-    finally:
-        client.logout()
 
 
 @pytest.fixture

@@ -6,11 +6,15 @@ import httpx
 
 REPORT_MODEL = "openai/gpt-4o-mini"
 INVALID_CITATION_MODEL = "openai/gpt-4o"
+INVALID_CODE_MODEL = "vendor/invalid-code"
 ROUTER = "https://openrouter.ai/api/v1"
 GATEWAY = "http://127.0.0.1:8081/v1"
 OLLAMA = "http://127.0.0.1:11434/v1"
 CATALOGS = {
-    ROUTER: [REPORT_MODEL, INVALID_CITATION_MODEL, "vendor/reasoner", "vendor/truncated", "vendor/busy:free", "vendor/backup:free"],
+    ROUTER: [
+        REPORT_MODEL, INVALID_CITATION_MODEL, INVALID_CODE_MODEL, "vendor/reasoner",
+        "vendor/truncated", "vendor/busy:free", "vendor/backup:free",
+    ],
     GATEWAY: ["team-logs", "offline"],
     OLLAMA: ["qwen:7b", "qwen:cloud"],
 }
@@ -32,12 +36,16 @@ def analysis(body):
         }
     elif isinstance(prompt, dict) and "code_context" in prompt and "commits" not in prompt:
         tokens = 250
+        snippet = prompt["code_context"]["snippets"][0]
+        line = snippet["start_line"]
+        if body["model"] == INVALID_CODE_MODEL:
+            line += snippet["lines"].index("")
         report = {
             "summary": "Check the pool limit.",
             "hypotheses": [{
                 "explanation": "A low pool limit could delay checkout.",
                 "confidence": "low",
-                "citations": [{"snippet_id": 1, "line_number": 1}],
+                "citations": [{"snippet_id": snippet["snippet_id"], "line_number": line}],
             }],
             "next_steps": ["Compare pool usage to available capacity."],
         }
@@ -105,7 +113,7 @@ async def provider_response(transport, request):
     assert request.method == "POST" and path == "/chat/completions"
     model = body["model"]
     assert model in CATALOGS[base]
-    if model in {REPORT_MODEL, INVALID_CITATION_MODEL}:
+    if model in {REPORT_MODEL, INVALID_CITATION_MODEL, INVALID_CODE_MODEL}:
         key = "test-only"
     if model == "team-logs":
         key = "rotated-test"

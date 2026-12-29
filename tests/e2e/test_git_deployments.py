@@ -4,28 +4,17 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from logwarden.desktop.api import DesktopApi
 from logwarden.detection.schemas import RuleCreate
 from logwarden.incidents.schemas import IncidentCreate
 from logwarden.investigations.schemas import InvestigationCreate
 from logwarden.model_profiles.schemas import ProfileCreate
 from logwarden.providers.schemas import ProviderCreate
 from logwarden.services.schemas import ServiceCreate, ServiceUpdate
-from tests.e2e.helpers import requests_for, wait_for, wait_for_run
+from tests.e2e.helpers import deploy, requests_for, wait_for, wait_for_run
 from tests.e2e.model_server import REPORT_MODEL
 from tests.support.git_history import build_history
 
 WHEN = datetime(2026, 1, 2, 12, tzinfo=UTC)
-
-
-@pytest.fixture
-def desktop(stack):
-    client = DesktopApi(stack.url)
-    client.login(**stack.credentials)
-    try:
-        yield client
-    finally:
-        client.logout()
 
 
 def history(stack, name):
@@ -35,12 +24,6 @@ def history(stack, name):
         (WHEN - timedelta(hours=2), "Release B"),
     ])
     return subprocess.check_output(["git", "rev-list", "HEAD"], cwd=path, text=True).splitlines()
-
-
-def deploy(desktop, service, sha, at):
-    return desktop.request("POST", f"services/{service.id}/deployments", dict, json={
-        "commit_sha": sha, "deployed_at": at.isoformat(),
-    })
 
 
 def event(name):

@@ -10,6 +10,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from logwarden.desktop.api import DesktopApi
+
 
 @dataclass(frozen=True)
 class Stack:
@@ -63,3 +65,13 @@ def stack(tmp_path_factory, request):
         reader.close()
         writer.close()
         engine.dispose()
+
+
+@pytest.fixture
+def desktop(stack):
+    client = DesktopApi(stack.url)
+    client.login(**stack.credentials)
+    try:
+        yield client
+    finally:
+        client.logout()

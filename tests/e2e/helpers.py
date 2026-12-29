@@ -23,6 +23,27 @@ def wait_for_run(client, run_id):
     return wait_for("a terminal investigation status", finished)
 
 
+def rotate_log(path, client, service):
+    replacement = path.with_suffix(".new")
+    replacement.touch()
+
+    def rotate():
+        try:
+            replacement.replace(path)
+        except PermissionError:
+            return False
+        return True
+
+    wait_for("the log file to be released", rotate)
+    wait_for("log rotation", lambda: client.monitoring_status(service.id).byte_offset == 0)
+
+
+def deploy(desktop, service, sha, at):
+    return desktop.request("POST", f"services/{service.id}/deployments", dict, json={
+        "commit_sha": sha, "deployed_at": at.isoformat(),
+    })
+
+
 def provider_calls(stack, *, exclude=()):
     return [
         json.loads(path.read_text(encoding="utf-8"))

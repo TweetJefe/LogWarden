@@ -9,7 +9,7 @@ from logwarden.detection.schemas import RuleCreate
 from logwarden.investigations.usage import UsagePeriod
 from logwarden.notifications.enums import NotificationKind
 from logwarden.services.schemas import ServiceCreate
-from tests.e2e.helpers import desktop_session, requests_for, wait_for, wait_for_run
+from tests.e2e.helpers import desktop_session, requests_for, rotate_log, wait_for, wait_for_run
 from tests.e2e.model_server import INVALID_CITATION_MODEL, REPORT_MODEL
 from tests.support.git_history import build_history
 
@@ -78,18 +78,7 @@ def completed(stack):
         append_error(path, "10:02:00", "second burst")
         append_error(path, "10:02:01", "second burst")
         wait_for("the repeated burst", lambda: client.monitoring_status(service.id).entries_read == 4)
-        replacement = path.with_suffix(".new")
-        replacement.touch()
-
-        def rotate():
-            try:
-                replacement.replace(path)
-            except PermissionError:
-                return False
-            return True
-
-        wait_for("the log file to be released", rotate)
-        wait_for("log rotation", lambda: client.monitoring_status(service.id).byte_offset == 0)
+        rotate_log(path, client, service)
         return service, incident, run
     finally:
         client.logout()
