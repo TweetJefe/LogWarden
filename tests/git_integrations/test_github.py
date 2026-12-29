@@ -8,7 +8,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from logwarden.core.config import Settings
-from logwarden.git_integrations import github
+from logwarden.git_integrations import github, rest
 from logwarden.git_integrations.contracts import GitRepositoryQuery
 from logwarden.git_integrations.credentials import GitCredentials, GitCredentialService
 from logwarden.git_integrations.enums import GitProviderErrorCode, GitProviderType, RepositoryVisibility
@@ -248,7 +248,7 @@ async def test_invalid_account_response(body):
 
 
 async def test_response_size_is_bounded(monkeypatch):
-    monkeypatch.setattr(github, "MAX_RESPONSE_BYTES", 8)
+    monkeypatch.setattr(rest, "MAX_RESPONSE_BYTES", 8)
     async with adapter(lambda request: httpx.Response(200, json={"id": 1, "login": "me"})) as provider:
         with pytest.raises(GitProviderError) as error:
             await provider.check_connection()

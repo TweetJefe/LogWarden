@@ -5,9 +5,10 @@ from logwarden.core.config import Settings
 from logwarden.git_integrations.contracts import GitProvider
 from logwarden.git_integrations.factory import GitProviderFactory
 from logwarden.git_integrations.github import GitHubProvider
+from logwarden.git_integrations.gitlab import GitLabProvider
 from logwarden.git_integrations.repository import GitConnectionRepository
 
-_factory = GitProviderFactory([GitHubProvider])
+_factory = GitProviderFactory([GitHubProvider, GitLabProvider])
 
 
 def open_git_provider(
