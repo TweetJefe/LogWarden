@@ -11,6 +11,7 @@ from logwarden.auth.permissions import Permission, ROLE_PERMISSIONS
 from logwarden.db.dependencies import get_session
 from logwarden.detection.models import Detection, DetectionRule
 from logwarden.evidence.models import Evidence
+from logwarden.git_integrations.models import GitConnection, GitRepository
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.investigations.models import Investigation
 from logwarden.main import app
@@ -33,6 +34,9 @@ SERVICE = {"name": "billing", "environment": "staging", "log_path": "billing/app
 RULE_ID = uuid4()
 RULES = "/services/{service_id}/detection-rules"
 RULE = {"name": "Timeouts", "status_code": 504, "threshold": 3, "window_seconds": 60}
+GIT_CONNECTION_ID = uuid4()
+GIT_CONNECTION = {"name": "GitLab", "provider_type": "gitlab"}
+GIT_PATH = "/git-connections/{connection_id}"
 PROVIDER_ID = uuid4()
 PROVIDER = {"name": "Local model", "provider_type": "ollama", "base_url": "http://local:11434"}
 PROVIDER_PATH = "/providers/{provider_id}"
@@ -40,6 +44,13 @@ PROFILE_ID, PROFILE_PROVIDER_ID = uuid4(), uuid4()
 PROFILE = {"name": "First", "model_name": "team/llm", "provider_id": str(PROFILE_PROVIDER_ID)}
 PROFILE_PATH = "/model-profiles/{profile_id}"
 ROUTES = [
+    ("GET", "/git-connections", Permission.GIT_CONNECTION_MANAGE, None, 200),
+    ("GET", GIT_PATH, Permission.GIT_CONNECTION_MANAGE, None, 200),
+    ("POST", "/git-connections", Permission.GIT_CONNECTION_MANAGE, GIT_CONNECTION, 201),
+    ("PATCH", GIT_PATH, Permission.GIT_CONNECTION_MANAGE, {"is_enabled": False}, 200),
+    ("PUT", GIT_PATH + "/token", Permission.GIT_CONNECTION_MANAGE, {"token": None}, 200),
+    ("POST", GIT_PATH + "/test", Permission.GIT_CONNECTION_MANAGE, None, 200),
+    ("DELETE", GIT_PATH, Permission.GIT_CONNECTION_MANAGE, None, 204),
     ("GET", "/model-profiles", Permission.MODEL_PROFILE_READ, None, 200),
     ("GET", PROFILE_PATH, Permission.MODEL_PROFILE_READ, None, 200),
     ("POST", "/model-profiles", Permission.MODEL_PROFILE_MANAGE, PROFILE, 201),
@@ -111,6 +122,7 @@ def route_url(method, path, user_id=None):
         session_id=MANAGED_SESSION_ID,
         service_id=SERVICE_ID,
         rule_id=RULE_ID,
+        connection_id=GIT_CONNECTION_ID,
         provider_id=PROVIDER_ID,
         profile_id=PROFILE_ID,
         incident_id=DELETE_INCIDENT_ID if method == "DELETE" else INCIDENT_ID,
@@ -122,10 +134,14 @@ def route_url(method, path, user_id=None):
 async def business_data(user, session: AsyncSession, monkeypatch):
     async with session.begin():
         connection = await session.connection()
-        for model in (ProviderConfiguration, ModelProfile, Service, ServiceDeployment, LogCursor, DetectionRule, Detection,
+        for model in (GitConnection, GitRepository, ProviderConfiguration, ModelProfile, Service, ServiceDeployment,
+                      LogCursor, DetectionRule, Detection,
                       Incident, IncidentStatusChange,
                       Investigation, Evidence, Notification, NotificationRead):
             await connection.run_sync(model.__table__.create)
+        session.add(GitConnection(
+            id=GIT_CONNECTION_ID, name="GitHub", provider_type="github", base_url="https://github.com",
+        ))
         session.add(ProviderConfiguration(id=PROFILE_PROVIDER_ID, name="Profile provider", provider_type="openrouter"))
         await session.flush()
         session.add(ModelProfile(id=PROFILE_ID, name="Seed", provider_id=PROFILE_PROVIDER_ID, model_name="seed"))

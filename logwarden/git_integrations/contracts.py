@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, Protocol, Self
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from logwarden.git_integrations.enums import GitProviderType
+from logwarden.git_integrations.enums import GitProviderErrorCode, GitProviderType
 from logwarden.git_integrations.schemas import GitExternalId, GitRepositoryMetadata
 
 if TYPE_CHECKING:
@@ -20,6 +20,12 @@ class GitAccount(BaseModel):
 
     external_id: GitExternalId
     login: str = Field(min_length=1, max_length=255, pattern=r"^[^\s\p{C}]+$")
+
+
+class GitConnectionCheck(BaseModel):
+    status: Literal["ok", "disabled", "missing_token"] | GitProviderErrorCode
+    account: GitAccount | None = None
+    latency_ms: int | None = Field(default=None, ge=0)
 
 
 class GitRepositoryQuery(BaseModel):

@@ -5,6 +5,10 @@ class GitConnectionNotFoundError(Exception):
     pass
 
 
+class GitConnectionConflictError(Exception):
+    pass
+
+
 class GitCredentialError(Exception):
     pass
 

@@ -21,6 +21,14 @@ from logwarden.detection.exception_handlers import missing_rule_filter_handler, 
 from logwarden.detection.exceptions import MissingRuleFilterError, RuleNotFoundError
 from logwarden.evidence.exception_handlers import evidence_conflict_handler, evidence_not_found_handler
 from logwarden.evidence.exceptions import EvidenceConflictError, EvidenceNotFoundError
+from logwarden.git_integrations.exception_handlers import (
+    git_connection_conflict_handler,
+    git_connection_not_found_handler,
+    git_credential_handler,
+)
+from logwarden.git_integrations.exceptions import (
+    GitConnectionConflictError, GitConnectionNotFoundError, GitCredentialError,
+)
 from logwarden.incidents.exception_handlers import (
     incident_conflict_handler,
     incident_not_found_handler,
@@ -86,6 +94,10 @@ app.add_exception_handler(ServiceConflictError, service_conflict_handler)
 
 app.add_exception_handler(RuleNotFoundError, rule_not_found_handler)
 app.add_exception_handler(MissingRuleFilterError, missing_rule_filter_handler)
+
+app.add_exception_handler(GitConnectionNotFoundError, git_connection_not_found_handler)
+app.add_exception_handler(GitConnectionConflictError, git_connection_conflict_handler)
+app.add_exception_handler(GitCredentialError, git_credential_handler)
 
 app.add_exception_handler(ProviderNotFoundError, provider_not_found_handler)
 app.add_exception_handler(ProviderConflictError, provider_conflict_handler)

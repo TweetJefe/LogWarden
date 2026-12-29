@@ -4,6 +4,7 @@ from logwarden.audit.router import router as audit_router
 from logwarden.auth.router import router as auth_router
 from logwarden.detection.router import router as detection_router
 from logwarden.evidence.router import router as evidence_router
+from logwarden.git_integrations.router import router as git_connection_router
 from logwarden.health.router import router as health_router
 from logwarden.incidents.router import router as incident_router
 from logwarden.investigations.router import router as investigation_router
@@ -18,6 +19,7 @@ v1_router.include_router(auth_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(user_router)
 v1_router.include_router(provider_router)
+v1_router.include_router(git_connection_router)
 v1_router.include_router(profile_router)
 v1_router.include_router(service_router)
 v1_router.include_router(detection_router)

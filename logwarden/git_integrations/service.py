@@ -1,0 +1,98 @@
+from contextlib import asynccontextmanager
+from time import monotonic_ns
+from uuid import UUID
+
+from sqlalchemy.exc import IntegrityError
+
+from logwarden.auth.audit import audit
+from logwarden.core.config import Settings
+from logwarden.git_integrations.contracts import GitConnectionCheck
+from logwarden.git_integrations.credentials import GitCredentialService
+from logwarden.git_integrations.exceptions import (
+    GitConnectionConflictError, GitConnectionNotFoundError, GitCredentialError, GitProviderError,
+)
+from logwarden.git_integrations.models import GitConnection
+from logwarden.git_integrations.providers import open_git_provider
+from logwarden.git_integrations.repository import GitConnectionRepository
+from logwarden.git_integrations.schemas import (
+    GitConnectionCreate, GitConnectionFilters, GitConnectionResponse, GitConnectionUpdate, GitTokenUpdate,
+)
+from logwarden.users.schemas import UserResponse
+
+
+class GitConnectionService:
+    def __init__(self, repository: GitConnectionRepository, settings: Settings, actor: UserResponse):
+        self.repository = repository
+        self.settings = settings
+        self.actor = actor
+
+    @asynccontextmanager
+    async def _write(self):
+        try:
+            async with self.repository.session.begin():
+                yield
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "uq_git_connections_name":
+                raise GitConnectionConflictError("Git connection name already exists") from None
+            if constraint == "fk_git_repositories_connection":
+                raise GitConnectionConflictError("Git connection is used by a repository") from None
+            raise
+
+    async def _get(self, connection_id: UUID, *, lock: bool = False) -> GitConnection:
+        connection = await self.repository.get(connection_id, lock=lock)
+        if connection is None:
+            raise GitConnectionNotFoundError()
+        return connection
+
+    async def create(self, data: GitConnectionCreate) -> GitConnectionResponse:
+        async with self._write():
+            result = GitConnectionResponse.model_validate(await self.repository.create(data))
+        audit("git.connection.created", user_id=self.actor.id, git_connection_id=result.id)
+        return result
+
+    async def list_connections(self, filters: GitConnectionFilters) -> list[GitConnectionResponse]:
+        async with self.repository.session.begin():
+            rows = await self.repository.list_connections(filters)
+            return [GitConnectionResponse.model_validate(row) for row in rows]
+
+    async def get(self, connection_id: UUID) -> GitConnectionResponse:
+        async with self.repository.session.begin():
+            return GitConnectionResponse.model_validate(await self._get(connection_id))
+
+    async def update(self, connection_id: UUID, data: GitConnectionUpdate) -> GitConnectionResponse:
+        async with self._write():
+            connection = await self._get(connection_id, lock=True)
+            await self.repository.update(connection, data)
+            result = GitConnectionResponse.model_validate(connection)
+        audit("git.connection.updated", user_id=self.actor.id, git_connection_id=connection_id)
+        return result
+
+    async def delete(self, connection_id: UUID) -> None:
+        async with self._write():
+            await self.repository.delete(await self._get(connection_id, lock=True))
+        audit("git.connection.deleted", user_id=self.actor.id, git_connection_id=connection_id)
+
+    async def update_token(self, connection_id: UUID, data: GitTokenUpdate) -> GitConnectionResponse:
+        credentials = GitCredentialService(self.repository, self.settings.provider_encryption_key)
+        return await credentials.update_token(connection_id, data, actor=self.actor)
+
+    async def test_connection(self, connection_id: UUID) -> GitConnectionCheck:
+        started = None
+        try:
+            async with open_git_provider(self.repository, connection_id, self.settings) as provider:
+                started = monotonic_ns()
+                account = await provider.check_connection()
+                return GitConnectionCheck(
+                    status="ok", account=account, latency_ms=(monotonic_ns() - started) // 1_000_000,
+                )
+        except GitProviderError as exc:
+            latency = (monotonic_ns() - started) // 1_000_000 if started is not None else None
+            return GitConnectionCheck(status=exc.code, latency_ms=latency)
+        except GitCredentialError:
+            connection = await self.get(connection_id)
+            if not connection.is_enabled:
+                return GitConnectionCheck(status="disabled")
+            if not connection.has_token:
+                return GitConnectionCheck(status="missing_token")
+            raise

@@ -55,6 +55,15 @@ class GitConnectionCreate(GitConnectionSettings):
     is_enabled: StrictBool = True
 
 
+class GitConnectionFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_type: GitProviderType | None = None
+    is_enabled: bool | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
+
+
 class GitConnectionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
 

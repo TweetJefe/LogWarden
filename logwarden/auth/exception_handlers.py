@@ -88,6 +88,8 @@ async def validation_error_handler(
     tags = getattr(request.scope.get("route"), "tags", ())
     if "model-profiles" in tags:
         return JSONResponse(status_code=422, content={"detail": "Invalid model profile request"}, headers=AUTH_HEADERS)
+    if "git-connections" in tags:
+        return JSONResponse(status_code=422, content={"detail": "Invalid Git connection request"}, headers=AUTH_HEADERS)
     if "providers" in tags:
         return JSONResponse(
             status_code=422, content={"detail": "Invalid provider request"}, headers=AUTH_HEADERS,
