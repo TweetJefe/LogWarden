@@ -6,9 +6,11 @@ import pytest
 
 from logwarden.evidence.code import CodeContext, CodeLocation
 from logwarden.evidence.items import ApiEvidence, GitEvidence
+from logwarden.evidence.schemas import GitContext
 from logwarden.investigations import workflow
 from logwarden.investigations.agents.contracts import AgentStatus, Analyst, ApiAnalysisDraft, CodeAnalysisDraft, GitAnalysisDraft
 from logwarden.investigations.exceptions import DailyCostLimitExceeded, ProviderQuotaError, ReportGenerationError
+from logwarden.services.schemas import DeploymentCreate
 from tests.support.reports import draft, snapshot, synthesis
 
 pytestmark = pytest.mark.anyio
@@ -17,7 +19,12 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def evidence():
     logs = snapshot([("ERROR", "database timeout")])
+    line, = logs.lines
+    line.raw_line = json.dumps({**json.loads(line.raw_line), "stack_trace": 'File "private/db.py", line 12, in acquire'})
     commit = GitEvidence(commit_sha="b" * 40, summary="Change pool size", committed_at=logs.window_start)
+    logs.git_context = GitContext(
+        git_repository="billing", deployment=DeploymentCreate(commit_sha=commit.commit_sha, deployed_at=logs.window_start),
+    )
     request = ApiEvidence(
         request_id="line-1", line_number=1, timestamp=logs.window_start,
         method="GET", route="/billing", status_code=500,

@@ -69,6 +69,10 @@ class GitAnalysisDraft(Contract):
     next_steps: tuple[ReportText, ...] = Field(min_length=1, max_length=3)
 
 
+MAX_CODE_HYPOTHESES = 3
+MAX_CODE_CITATIONS = 3
+
+
 class CodeCitation(Contract):
     snippet_id: int = Field(strict=True, gt=0)
     line_number: LineNumber
@@ -77,12 +81,12 @@ class CodeCitation(Contract):
 class CodeHypothesis(Contract):
     explanation: ReportText
     confidence: Literal["low", "medium"]
-    citations: tuple[CodeCitation, ...] = Field(min_length=1, max_length=3)
+    citations: tuple[CodeCitation, ...] = Field(min_length=1, max_length=MAX_CODE_CITATIONS)
 
 
 class CodeAnalysisDraft(Contract):
     summary: ReportText
-    hypotheses: tuple[CodeHypothesis, ...] = Field(max_length=3)
+    hypotheses: tuple[CodeHypothesis, ...] = Field(max_length=MAX_CODE_HYPOTHESES)
     next_steps: tuple[ReportText, ...] = Field(min_length=1, max_length=3)
 
 

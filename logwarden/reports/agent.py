@@ -8,6 +8,21 @@ from logwarden.investigations.agents.contracts import (
 from logwarden.reports.models import Report, ReportFinding, ReportSection
 
 
+def report_section(item: AgentResult | RootCauseAnalysis) -> ReportSection:
+    return ReportSection(
+        source=item.agent if isinstance(item, AgentResult) else "investigator",
+        status=item.status,
+        summary=item.summary,
+        findings=tuple(
+            ReportFinding(
+                explanation=finding.explanation, confidence=finding.confidence,
+                evidence_ids=tuple(dict.fromkeys(finding.evidence_ids)),
+            )
+            for finding in item.findings
+        ),
+    )
+
+
 class ReportWriterAgent:
     @staticmethod
     def run(
@@ -25,18 +40,7 @@ class ReportWriterAgent:
         sections = []
         steps = {}
         for item in ordered:
-            sections.append(ReportSection(
-                source=item.agent if isinstance(item, AgentResult) else "investigator",
-                status=item.status,
-                summary=item.summary,
-                findings=tuple(
-                    ReportFinding(
-                        explanation=finding.explanation, confidence=finding.confidence,
-                        evidence_ids=tuple(dict.fromkeys(finding.evidence_ids)),
-                    )
-                    for finding in item.findings
-                ),
-            ))
+            sections.append(report_section(item))
             if item.status != AgentStatus.FAILED:
                 for step in item.next_steps:
                     steps.setdefault(" ".join(step.casefold().split()), step)

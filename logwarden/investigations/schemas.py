@@ -7,10 +7,13 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, m
 from logwarden.evidence.code import CodeContext
 from logwarden.evidence.code_search import CodeSearchResult
 from logwarden.evidence.git_diff import DeploymentDiff
-from logwarden.evidence.items import ApiEvidence, CommitSha
+from logwarden.evidence.items import ApiEvidence, CodeEvidence, CommitSha
 from logwarden.evidence.schemas import GitSnapshot
 from logwarden.evidence.stack_trace import StackTrace
-from logwarden.investigations.agents.contracts import AgentResult, RootCauseAnalysis
+from logwarden.investigations.agents.contracts import (
+    MAX_CODE_CITATIONS, MAX_CODE_HYPOTHESES, AgentResult, RootCauseAnalysis,
+)
+from logwarden.investigations.code_validation import valid_report_sources
 from logwarden.investigations.investigation_status import FallbackReason, InvestigationSource, InvestigationStatus
 from logwarden.investigations.metrics import AnalysisMetrics, GenerationAttempt
 from logwarden.reports.models import Report
@@ -110,6 +113,9 @@ class GitRevision(BaseModel):
 class InvestigationResult(BaseModel):
     stack_traces: tuple[StackTrace, ...] = Field(default=(), exclude_if=lambda value: not value)
     code_search: CodeSearchResult | None = Field(default=None, exclude_if=lambda value: value is None)
+    verified_code_evidence: tuple[CodeEvidence, ...] | None = Field(
+        default=None, max_length=MAX_CODE_HYPOTHESES * MAX_CODE_CITATIONS, exclude_if=lambda value: value is None,
+    )
     code_context: CodeContext | None = Field(default=None, exclude_if=lambda value: value is None)
     git_diff: DeploymentDiff | None = Field(default=None, exclude_if=lambda value: value is None)
     git_revision: GitRevision | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -140,4 +146,4 @@ class InvestigationDetail(InvestigationResponse):
             return None
         if report.context.incident_id is not None and report.context.incident_id != self.incident_id:
             return None
-        return report
+        return report if valid_report_sources(self.result, report) else None

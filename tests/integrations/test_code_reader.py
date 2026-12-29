@@ -141,7 +141,10 @@ async def test_first_deployment_outside_lookback_reaches_only_git_analyst(client
     evidence.window_start = evidence.window_end = WHEN + timedelta(days=5)
     evidence.git_context = GitContext(git_repository="app", deployment=release)
     row, = evidence.lines
-    row.raw_line = json.dumps({**json.loads(row.raw_line), "stack_trace": 'File "src/db.py", line 2, in acquire'})
+    row.raw_line = json.dumps({
+        **json.loads(row.raw_line), "timestamp": evidence.window_start.isoformat(),
+        "stack_trace": 'File "src/db.py", line 2, in acquire',
+    })
     result = analyze_snapshot(evidence)
     await capture_git(evidence, result, client)
     assert result.git_diff is None

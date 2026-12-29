@@ -388,6 +388,8 @@ async def process_one(
                 results = {item.agent: item for item in state.results}
                 analysis.git_analysis = results.get(Analyst.GIT)
                 analysis.code_analysis = results.get(Analyst.CODE)
+                if analysis.code_analysis is not None:
+                    analysis.verified_code_evidence = state.cited_code()
                 analysis.api_analysis = results.get(Analyst.API)
         except (EvidenceConflictError, ReportGenerationError, ExternalProviderBlocked) as exc:
             error = str(exc)

@@ -4,9 +4,8 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from logwarden.evidence.code import CONTEXT_RADIUS, MAX_LOCATIONS, CodeContext, CodeLocation, source_window
+from logwarden.evidence.code import MAX_LOCATIONS, CodeContext, CodeLocation
 from logwarden.evidence.filters import SENSITIVE
-from logwarden.evidence.git_diff import source_path
 from logwarden.evidence.items import CodeEvidence
 from logwarden.investigations.agents.code_tools import CodeToolSource
 from logwarden.investigations.agents.contracts import (
@@ -19,6 +18,7 @@ from logwarden.investigations.agents.contracts import (
 )
 from logwarden.investigations.agents.prompts import CODE_ANALYST_V1
 from logwarden.investigations.agents.runtime import AgentModel, run_agent
+from logwarden.investigations.code_validation import valid_preview
 from logwarden.investigations.exceptions import ReportGenerationError, RunLimitExceeded
 
 MAX_CODE_PAYLOAD_BYTES = 8192
@@ -38,14 +38,7 @@ def _snippets(code: CodeContext) -> Iterator[tuple[int, CodeLocation, tuple[Code
         return
     for index, location in enumerate(code.locations[:MAX_LOCATIONS], 1):
         lines = location.preview
-        if (
-            not lines or not location.log_line_numbers or not source_path(location.path.encode("utf-8"))
-            or not 1 <= location.start_line <= location.line_number <= location.end_line
-            or location.line_number - location.start_line > CONTEXT_RADIUS
-            or location.end_line - location.line_number > CONTEXT_RADIUS
-            or len(lines) != location.end_line - location.start_line + 1
-            or source_window(list(lines), 1, len(lines)) != lines
-        ):
+        if not valid_preview(location):
             continue
         rows = tuple(
             CodeEvidence(commit_sha=code.commit_sha, path=location.path, snippet_id=index, line_number=number)

@@ -21,6 +21,7 @@ from logwarden.investigations.agents.contracts import (
 from logwarden.investigations.agents.git_analyst import GitAnalystAgent, GitAnalyzer
 from logwarden.investigations.agents.investigator import InvestigatorAgent, RootCauseAnalyzer
 from logwarden.investigations.agents.log_analyst import LogAnalystAgent, LogAnalyzer
+from logwarden.investigations.code_validation import verified_context
 from logwarden.investigations.exceptions import CostLimitExceeded, ProviderQuotaError
 from logwarden.investigations.fallback import fallback_reason, local_analysis
 from logwarden.investigations.metrics import AnalysisTrace, Stage
@@ -85,6 +86,7 @@ async def run_investigation(
     local_fallback: bool = False,
 ) -> InvestigationState:
     trace = trace or AnalysisTrace()
+    code_context = verified_context(snapshot, code_context)
     code_rows = code_evidence(code_context) if code_analyzer is not None else ()
     initial = InvestigationState(
         context=InvestigationContext(

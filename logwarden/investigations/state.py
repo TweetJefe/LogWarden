@@ -3,7 +3,7 @@ from typing import Annotated, NotRequired, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 from typing_extensions import TypedDict
 
-from logwarden.evidence.items import EvidenceSet, LogEvidence
+from logwarden.evidence.items import CodeEvidence, EvidenceSet, LogEvidence
 from logwarden.investigations.agents.contracts import (
     AgentInput,
     AgentResult,
@@ -45,6 +45,13 @@ class InvestigationState(BaseModel):
     report: ReportResponse | None = None
     final_report: Report | None = None
     root_cause_analysis: RootCauseAnalysis | None = None
+
+    def cited_code(self) -> tuple[CodeEvidence, ...]:
+        cited = {
+            ref for result in self.results if result.agent == Analyst.CODE
+            for finding in result.findings for ref in finding.evidence_ids
+        }
+        return tuple(item for item in self.evidence if isinstance(item, CodeEvidence) and item.reference in cited)
 
     def require_report(self) -> ReportResponse:
         if self.report is None:

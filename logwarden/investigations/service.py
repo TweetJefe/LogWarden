@@ -4,6 +4,8 @@ from uuid import UUID
 from logwarden.core.config import DEFAULT_OLLAMA_BASE_URL, Settings
 from logwarden.incidents.exceptions import IncidentNotFoundError
 from logwarden.incidents.repository import IncidentRepository
+from logwarden.investigations.agents.contracts import AgentResult, AgentStatus, Analyst
+from logwarden.investigations.code_validation import valid_report_sources
 from logwarden.investigations.exceptions import (
     InvestigationConflictError,
     InvestigationNotFoundError,
@@ -123,7 +125,18 @@ class InvestigationService:
             entity = await self.repository.get_by_id(investigation_id)
             if entity is None:
                 raise InvestigationNotFoundError(investigation_id)
-            return InvestigationDetail.model_validate(entity)
+            detail = InvestigationDetail.model_validate(entity)
+
+        result = detail.result
+        if result is None or result.final_report is None or valid_report_sources(result, result.final_report):
+            return detail
+        failed = AgentResult(
+            investigation_id=detail.id, agent=Analyst.CODE, status=AgentStatus.FAILED,
+            summary="The saved code citations could not be verified. Other analyses are still available.",
+        )
+        return detail.model_copy(update={"result": result.model_copy(update={
+            "final_report": None, "root_cause_analysis": None, "code_analysis": failed, "verified_code_evidence": (),
+        })})
 
     async def get_report(self, investigation_id: UUID) -> Report:
         detail = await self.get_by_id(investigation_id)

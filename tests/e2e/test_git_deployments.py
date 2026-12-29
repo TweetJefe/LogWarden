@@ -227,6 +227,10 @@ def test_agent_follows_symbol_in_deployed_code_without_persisting_source(stack, 
     assert detail.agent_profile_ids == profiles
     if separate:
         ref = f"code:{sha}:1:1"
+        row, = result.verified_code_evidence
+        assert row.reference == ref and row.path == "src/db.py"
+        assert detail.exportable_report == result.final_report
+        assert "return pool_limit()" not in result.model_dump_json()
         assert result.code_analysis.findings[0].evidence_ids == (ref,)
         assert ref in result.root_cause_analysis.findings[0].evidence_ids
         assert {s.source for s in result.final_report.sections} == {"log", "api", "git", "code", "investigator"}
