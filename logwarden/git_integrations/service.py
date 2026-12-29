@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from time import monotonic_ns
 from uuid import UUID
@@ -6,7 +7,9 @@ from sqlalchemy.exc import IntegrityError
 
 from logwarden.auth.audit import audit
 from logwarden.core.config import Settings
-from logwarden.git_integrations.contracts import GitConnectionCheck
+from logwarden.git_integrations.contracts import (
+    GitConnectionCheck, GitOperationStatus, GitProvider, GitRepositoryDiscovery, GitRepositoryLookup, GitRepositoryQuery,
+)
 from logwarden.git_integrations.credentials import GitCredentialService
 from logwarden.git_integrations.exceptions import (
     GitConnectionConflictError, GitConnectionNotFoundError, GitCredentialError, GitProviderError,
@@ -15,7 +18,7 @@ from logwarden.git_integrations.models import GitConnection
 from logwarden.git_integrations.providers import open_git_provider
 from logwarden.git_integrations.repository import GitConnectionRepository
 from logwarden.git_integrations.schemas import (
-    GitConnectionCreate, GitConnectionFilters, GitConnectionResponse, GitConnectionUpdate, GitTokenUpdate,
+    GitConnectionCreate, GitConnectionFilters, GitConnectionResponse, GitConnectionUpdate, GitExternalId, GitTokenUpdate,
 )
 from logwarden.users.schemas import UserResponse
 
@@ -77,22 +80,45 @@ class GitConnectionService:
         credentials = GitCredentialService(self.repository, self.settings.provider_encryption_key)
         return await credentials.update_token(connection_id, data, actor=self.actor)
 
-    async def test_connection(self, connection_id: UUID) -> GitConnectionCheck:
+    async def _call_provider[T](
+        self, connection_id: UUID, operation: Callable[[GitProvider], Awaitable[T]],
+    ) -> tuple[GitOperationStatus, T | None, int | None]:
         started = None
         try:
             async with open_git_provider(self.repository, connection_id, self.settings) as provider:
                 started = monotonic_ns()
-                account = await provider.check_connection()
-                return GitConnectionCheck(
-                    status="ok", account=account, latency_ms=(monotonic_ns() - started) // 1_000_000,
-                )
+                result = await operation(provider)
+                return "ok", result, (monotonic_ns() - started) // 1_000_000
         except GitProviderError as exc:
             latency = (monotonic_ns() - started) // 1_000_000 if started is not None else None
-            return GitConnectionCheck(status=exc.code, latency_ms=latency)
+            return exc.code, None, latency
         except GitCredentialError:
             connection = await self.get(connection_id)
             if not connection.is_enabled:
-                return GitConnectionCheck(status="disabled")
+                return "disabled", None, None
             if not connection.has_token:
-                return GitConnectionCheck(status="missing_token")
+                return "missing_token", None, None
             raise
+
+    async def test_connection(self, connection_id: UUID) -> GitConnectionCheck:
+        status, account, latency = await self._call_provider(connection_id, lambda provider: provider.check_connection())
+        return GitConnectionCheck(status=status, account=account, latency_ms=latency)
+
+    async def list_repositories(self, connection_id: UUID, query: GitRepositoryQuery) -> GitRepositoryDiscovery:
+        status, page, latency = await self._call_provider(
+            connection_id, lambda provider: provider.list_repositories(query),
+        )
+        event = "git.repositories.listed" if status == "ok" else "git.repositories.list_failed"
+        audit(event, user_id=self.actor.id, git_connection_id=connection_id)
+        return GitRepositoryDiscovery(
+            status=status, latency_ms=latency, page=query.page, per_page=query.per_page,
+            items=page.items if page else (), has_more=page.has_more if page else False,
+        )
+
+    async def get_repository(self, connection_id: UUID, external_id: GitExternalId) -> GitRepositoryLookup:
+        status, repository, latency = await self._call_provider(
+            connection_id, lambda provider: provider.get_repository(external_id),
+        )
+        event = "git.repository.lookup" if status == "ok" else "git.repository.lookup_failed"
+        audit(event, user_id=self.actor.id, git_connection_id=connection_id)
+        return GitRepositoryLookup(status=status, latency_ms=latency, repository=repository)

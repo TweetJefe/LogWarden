@@ -22,8 +22,11 @@ class GitAccount(BaseModel):
     login: str = Field(min_length=1, max_length=255, pattern=r"^[^\s\p{C}]+$")
 
 
+GitOperationStatus = Literal["ok", "disabled", "missing_token"] | GitProviderErrorCode
+
+
 class GitConnectionCheck(BaseModel):
-    status: Literal["ok", "disabled", "missing_token"] | GitProviderErrorCode
+    status: GitOperationStatus
     account: GitAccount | None = None
     latency_ms: int | None = Field(default=None, ge=0)
 
@@ -34,6 +37,10 @@ class GitRepositoryQuery(BaseModel):
     page: int = Field(default=1, ge=1, le=2**31 - 1)
     per_page: int = Field(default=25, ge=1, le=MAX_PAGE_SIZE)
     search: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"^[^\p{C}]+$")
+
+
+class GitRepositoryFilters(GitRepositoryQuery):
+    model_config = ConfigDict(strict=False)
 
 
 class GitRepositoryPage(BaseModel):
@@ -47,6 +54,19 @@ class GitRepositoryPage(BaseModel):
         if len({item.external_id for item in self.items}) != len(self.items):
             raise ValueError("Duplicate repository ID in provider response")
         return self
+
+
+class GitRepositoryDiscovery(GitRepositoryPage):
+    status: GitOperationStatus
+    latency_ms: int | None = Field(default=None, ge=0)
+    page: int
+    per_page: int
+
+
+class GitRepositoryLookup(BaseModel):
+    status: GitOperationStatus
+    latency_ms: int | None = Field(default=None, ge=0)
+    repository: GitRepositoryMetadata | None = None
 
 
 class GitProvider(Protocol):

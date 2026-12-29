@@ -1,10 +1,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Path, Query, status
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES
-from logwarden.git_integrations.contracts import GitConnectionCheck
+from logwarden.git_integrations.contracts import (
+    GitConnectionCheck, GitRepositoryDiscovery, GitRepositoryFilters, GitRepositoryLookup,
+)
 from logwarden.git_integrations.dependencies import GitConnectionServiceDependency
 from logwarden.git_integrations.schemas import (
     GitConnectionCreate, GitConnectionFilters, GitConnectionResponse, GitConnectionUpdate, GitTokenUpdate,
@@ -34,6 +36,26 @@ async def list_git_connections(
 @router.get("/{connection_id}", responses=NOT_FOUND)
 async def get_git_connection(connection_id: UUID, service: GitConnectionServiceDependency) -> GitConnectionResponse:
     return await service.get(connection_id)
+
+
+@router.get(
+    "/{connection_id}/repositories", responses=NOT_FOUND | TOKEN_UNAVAILABLE,
+    description="Search accessible repositories without importing them. Check status before using items and has_more.",
+)
+async def list_git_repositories(
+    connection_id: UUID, filters: Annotated[GitRepositoryFilters, Query()], service: GitConnectionServiceDependency,
+) -> GitRepositoryDiscovery:
+    return await service.list_repositories(connection_id, filters)
+
+
+@router.get(
+    "/{connection_id}/repositories/{external_id}", responses=NOT_FOUND | TOKEN_UNAVAILABLE,
+    description="Fetch current metadata by provider ID. A missing remote repository returns status not_found.",
+)
+async def get_git_repository(
+    connection_id: UUID, external_id: Annotated[int, Path(gt=0, le=2**63 - 1)], service: GitConnectionServiceDependency,
+) -> GitRepositoryLookup:
+    return await service.get_repository(connection_id, external_id)
 
 
 @router.patch("/{connection_id}", responses=NOT_FOUND | DUPLICATE)

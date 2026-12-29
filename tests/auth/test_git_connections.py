@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from logwarden.db.database import settings
@@ -118,6 +119,7 @@ async def test_unknown_connection(api):
     for method, url, data in [
         ("GET", path, None), ("PATCH", path, {"name": "new"}), ("DELETE", path, None),
         ("PUT", path + "/token", {"token": TOKEN}), ("POST", path + "/test", None),
+        ("GET", path + "/repositories", None), ("GET", path + "/repositories/42", None),
     ]:
         response = await api.request(method, url, json=data)
         assert response.status_code == 404 and response.headers["cache-control"] == "no-store"
@@ -180,3 +182,136 @@ async def test_unavailable_token_storage_allows_clear(api, monkeypatch):
         assert TOKEN not in response.text and "PROVIDER_ENCRYPTION_KEY" not in response.text
     assert (await api.get(path)).json()["has_token"]
     assert not (await api.put(path + "/token", json={"token": None})).json()["has_token"]
+
+
+async def repository_path(api, body=GITHUB):
+    path = await create(api, body)
+    assert (await api.put(path + "/token", json={"token": TOKEN})).status_code == 200
+    return path + "/repositories"
+
+
+async def test_search_github_repositories_without_import(api, monkeypatch, session, caplog):
+    path = await repository_path(api)
+    caplog.set_level(logging.INFO, logger="uvicorn.error.logwarden.auth")
+
+    async def send(self, request):
+        assert request.method == "GET" and request.url.path == "/user/repos"
+        assert request.headers["authorization"] == "Bearer " + TOKEN
+        assert request.url.params["per_page"] == "100" and "search" not in request.url.params
+        return httpx.Response(200, json=[
+            {"id": 1, "full_name": "team/Docs", "visibility": "public"},
+            {"id": 2, "full_name": "team/Pay", "visibility": "private"},
+            {"id": 3, "full_name": "team/payments", "visibility": "private", "default_branch": "release/main",
+             "description": TOKEN, "clone_url": "https://ignored.invalid"},
+            {"id": 4, "full_name": "team/PAYOUT", "visibility": "internal"},
+        ])
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    response = await api.get(path, params={"search": "  PAY  ", "page": 2, "per_page": 1})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["status"] == "ok" and data["latency_ms"] >= 0
+    assert (data["page"], data["per_page"], data["has_more"]) == (2, 1, True)
+    assert data["items"] == [{
+        "external_id": 3, "full_path": "team/payments", "default_branch": "release/main", "visibility": "private",
+    }]
+    assert "git.repositories.listed" in caplog.text and TOKEN not in caplog.text
+    async with session.begin():
+        assert await session.scalar(select(GitRepository.id)) is None
+
+
+async def test_search_gitlab_repositories_with_namespace_and_pagination(api, monkeypatch):
+    path = await repository_path(api, GITLAB)
+
+    async def send(self, request):
+        assert str(request.url.copy_with(query=None)) == "https://git.example.org:8443/gitlab/api/v4/projects"
+        assert request.headers["private-token"] == TOKEN
+        params = request.url.params
+        assert params["membership"] == "true" and params["search_namespaces"] == "true"
+        assert params["search"] == "team + platform" and params["page"] == "1" and params["per_page"] == "25"
+        return httpx.Response(200, headers={"X-Next-Page": "2"}, json=[
+            {"id": 91, "path_with_namespace": "team/platform/api", "visibility": "internal", "default_branch": None},
+        ])
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    response = await api.get(path, params={"search": "team + platform"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "ok" and data["has_more"]
+    assert data["items"] == [{
+        "external_id": 91, "full_path": "team/platform/api", "default_branch": None, "visibility": "internal",
+    }]
+
+
+@pytest.mark.parametrize(("body", "url", "field"), [
+    (GITHUB, "https://api.github.com/repositories/42", "full_name"),
+    (GITLAB, "https://git.example.org:8443/gitlab/api/v4/projects/42", "path_with_namespace"),
+])
+async def test_repository_lookup_by_provider_id(api, monkeypatch, body, url, field):
+    path = await repository_path(api, body)
+
+    async def send(self, request):
+        assert request.method == "GET" and str(request.url) == url
+        return httpx.Response(200, json={"id": 42, field: "team/renamed", "visibility": "private", "owner": TOKEN})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    response = await api.get(path + "/42")
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["status"] == "ok" and data["latency_ms"] >= 0 and TOKEN not in response.text
+    assert data["repository"] == {
+        "external_id": 42, "full_path": "team/renamed", "default_branch": None, "visibility": "private",
+    }
+
+
+async def test_repository_discovery_rejects_bad_input_before_http(api):
+    path = await repository_path(api)
+    for params in (
+        {"page": 0}, {"per_page": 101}, {"page": "abc"}, {"search": "  "}, {"search": "x" * 256},
+        {"url": "https://other.invalid"}, {"token": TOKEN},
+    ):
+        response = await api.get(path, params=params)
+        assert response.status_code == 422 and TOKEN not in response.text
+    for value in ("0", "-1", "abc", str(2**63)):
+        assert (await api.get(path + "/" + value)).status_code == 422
+
+
+@pytest.mark.parametrize("suffix", ["", "/42"])
+async def test_repository_discovery_requires_active_stored_token(api, monkeypatch, suffix):
+    connection = await create(api)
+    path = connection + "/repositories" + suffix
+    assert (await api.get(path)).json()["status"] == "missing_token"
+    await api.put(connection + "/token", json={"token": TOKEN})
+    monkeypatch.setattr(settings, "provider_encryption_key", None)
+    assert (await api.get(path)).status_code == 503
+    await api.patch(connection, json={"is_enabled": False})
+    response = await api.get(path)
+    assert response.json()["status"] == "disabled" and response.json()["latency_ms"] is None
+
+
+async def test_empty_page_is_distinct_from_provider_failures(api, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error.logwarden.auth")
+    path = await repository_path(api)
+    responses = iter([
+        httpx.Response(200, json=[]), httpx.Response(429, json={"message": TOKEN}),
+        httpx.Response(404, json={"message": TOKEN}),
+        httpx.Response(200, json={"id": 43, "full_name": "team/app", "visibility": "private"}),
+    ])
+
+    async def send(self, request):
+        return next(responses)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    for status in ("ok", "rate_limited"):
+        response = await api.get(path)
+        assert response.status_code == 200 and TOKEN not in response.text
+        data = response.json()
+        assert data["status"] == status and data["items"] == [] and not data["has_more"]
+    for status in ("not_found", "invalid_response"):
+        response = await api.get(path + "/42")
+        assert response.status_code == 200 and TOKEN not in response.text
+        assert response.json()["status"] == status and response.json()["repository"] is None
+    assert caplog.text.count("git.repositories.listed") == 1
+    assert caplog.text.count("git.repositories.list_failed") == 1
+    assert caplog.text.count("git.repository.lookup_failed") == 2
+    assert TOKEN not in caplog.text
