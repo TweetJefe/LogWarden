@@ -90,8 +90,47 @@
 .op-finding { margin-top: 16px; background: var(--surface); border-radius: 16px; padding: 18px; }
 .ops .op-finding p { margin-block: 6px 14px; color: var(--ink); }
 .op-references { display: flex; flex-wrap: wrap; gap: 8px; font: 13px/1.5 monospace; }
-.op-references > * { display: flex; align-items: center; gap: 6px; border: 1px solid var(--outline); padding: 4px 10px; border-radius: 10px; text-align: left; }
+.op-references > * {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--outline);
+  padding: 4px 10px;
+  border-radius: 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .op-references button:hover, .op-line:hover { background: var(--hover); }
+.op-source-toggle[aria-expanded=true] { border-color: var(--ink); background: var(--canvas); }
+.op-source-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.op-source {
+  margin-top: 16px;
+  padding: 18px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.op-verified, .op-source-path, .op-source dd { display: flex; align-items: center; gap: 8px; }
+.op-verified { color: var(--resolved); font-size: 13px; font-weight: 500; }
+.op-source-path { margin: 10px 0 16px; font-size: 16px; }
+.op-source code { min-width: 0; user-select: all; }
+.op-source dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 24px; }
+.op-source dd { font-variant-numeric: tabular-nums; }
+.op-source dd code { font-size: 13px; }
+.op-source dd:last-child { flex-wrap: wrap; }
+.op-source dt, .op-source dd span, .op-source dd svg, .op-source-logs button span { color: var(--muted); }
+.op-source-logs { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.op-source-logs h3 { margin-bottom: 10px; font-weight: 500; }
+.op-source-logs .op-references { max-height: 170px; overflow: auto; padding: 6px; margin: -6px; }
+@media (max-width: 620px) {
+  .op-source { padding: 14px; }
+  .op-source dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .op-source dt:not(:first-child) { margin-top: 8px; }
+}
 .op-line { display: block; text-align: left; width: 100%; font-size: 14px; padding: 14px 0; white-space: pre-wrap; }
 .op-line code { color: var(--open); margin-right: 10px; }
 .op-fallback {

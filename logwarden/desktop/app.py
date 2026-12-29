@@ -542,6 +542,37 @@ class Desktop:
             text.insert("end", f"Line {n}", ("reference", tag))
             text.tag_bind(tag, "<Button-1>", lambda event: show_line(n))
 
+        def show_code(ref):
+            code = result.code_context
+            if result.verified_code_evidence is not None:
+                row = verified.get(ref)
+                if row is None:
+                    text.insert("end", "Source reference unavailable\n")
+                    return
+                location = code.locations[row.snippet_id - 1]
+                text.insert("end", f"{row.path}:{row.line_number}  Verified source reference\n")
+                text.insert("end", f"Commit {row.commit_sha}  Deployed {local_time(code.deployed_at)}\n")
+                text.insert("end", f"Stack frame at line {location.line_number}")
+                if location.changed_in_deployment is not None:
+                    change = "Changed" if location.changed_in_deployment else "Unchanged"
+                    text.insert("end", f"  {change} in this deployment")
+                text.insert("end", "\nLinked log lines  ")
+                for number in dict.fromkeys(location.log_line_numbers):
+                    link(number)
+                    text.insert("end", "  ")
+                text.insert("end", "\n")
+                return
+
+            parts = ref.split(":")
+            if code and len(parts) == 4 and parts[1] == code.commit_sha and parts[2].isdecimal() and parts[3].isdecimal():
+                index, line = int(parts[2]), int(parts[3])
+                if 1 <= index <= len(code.locations):
+                    location = code.locations[index - 1]
+                    if location.start_line <= line <= location.end_line:
+                        text.insert("end", f"{location.path}:{line}  {code.commit_sha[:10]}\n")
+                        return
+            text.insert("end", "Source reference unavailable\n")
+
         def show_reference(ref):
             if ref in commits:
                 commit = commits[ref]
@@ -551,15 +582,8 @@ class Desktop:
                 if row.line_number is not None:
                     link(row.line_number)
                 text.insert("end", f"   {row.method} {row.route}   HTTP {row.status_code}\n")
-            elif ref.startswith("code:") and result.code_context:
-                code = result.code_context
-                parts = ref.split(":")
-                if len(parts) == 4 and parts[1] == code.commit_sha and parts[2].isdecimal() and parts[3].isdecimal():
-                    index, line = int(parts[2]), int(parts[3])
-                    if 1 <= index <= len(code.locations):
-                        location = code.locations[index - 1]
-                        if location.start_line <= line <= location.end_line:
-                            text.insert("end", f"{location.path}:{line}  {code.commit_sha[:10]}\n")
+            elif ref.startswith("code:"):
+                show_code(ref)
             elif ref in lines:
                 link(lines[ref])
                 text.insert("end", "\n")
@@ -623,6 +647,9 @@ class Desktop:
             text.insert("end", run.error_message + "\n")
         result = run.result
         if result is not None:
+            verified = {}
+            if result.verified_code_evidence and run.exportable_report is not None:
+                verified = {row.reference: row for row in result.verified_code_evidence}
             commits = {item.reference: item for item in result.git.commits} if result.git else {}
             requests = {row.reference: row for row in result.api_errors}
             lines = {f"log:{n}": n for n in result.report.analyzed_line_numbers} if result.report else {}

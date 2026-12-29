@@ -41,7 +41,20 @@ export type ModelStep = {
   stage: string; fallback_index: number; fallback_trigger?: string | null; model_name?: string | null; status: string
 }
 
-type Data = {
+type CodeLocation = {
+  path: string; start_line: number; end_line: number
+  line_number?: number; log_line_numbers?: number[]; changed_in_deployment?: boolean | null
+}
+type CodeRow = { commit_sha: string; snippet_id: number; path: string; line_number: number }
+type Trace = { log_line_number: number; exception_type?: string | null }
+export type SourceLink = {
+  path: string; line: number; sha: string; deployed: string
+  frame: number; changed?: boolean | null
+  logs: { line: number; exception?: string | null }[]
+}
+type EvidenceLink = { text: string; line?: number | null; source?: SourceLink }
+
+export type Data = {
   generation_attempts?: GenerationAttempt[]
   agent_metrics: { steps?: ModelStep[]; duration_ms: number; cost: { credits: string } | null } | null
   analyzed_lines: number; fallback_reason: string | null
@@ -52,9 +65,12 @@ type Data = {
     hypotheses: (Omit<Finding, 'evidence_ids'> & { line_numbers: number[] })[]
   } | null
   code_context?: {
-    commit_sha: string
-    locations: { path: string; start_line: number; end_line: number }[]
+    commit_sha: string; deployed_at?: string; status?: string; locations: CodeLocation[]
   } | null
+  git_revision?: { commit_sha: string | null; deployed_at: string | null; status: string } | null
+  verified_code_evidence?: CodeRow[] | null
+  stack_traces?: Trace[]
+  code_analysis?: { status: string } | null
   git: { commits: { commit_sha: string; summary: string }[] } | null
   api_errors: { request_id: string; method: string; route: string; status_code: number; line_number: number | null }[]
 }
@@ -106,21 +122,55 @@ export function reportFor(data: Data): Report | null {
   }
 }
 
-export function reference(id: string, data: Data) {
-  const match = /^log:([1-9]\d*)$/.exec(id)
-  if (match) return { text: id, line: Number(match[1]) }
-  const code = /^code:([a-f0-9]{40}|[a-f0-9]{64}):([1-9]\d*):([1-9]\d*)$/.exec(id)
+function validLine(value: number | null): value is number {
+  return value !== null && Number.isSafeInteger(value) && value > 0
+}
+
+function sourceReference(id: string, match: RegExpExecArray, data: Data): EvidenceLink {
   const context = data.code_context
-  if (code && context && code[1] === context.commit_sha) {
-    const location = context.locations[Number(code[2]) - 1]
-    const line = Number(code[3])
-    if (location && line >= location.start_line && line <= location.end_line) {
-      return { text: location.path + ':' + line + ' \u00b7 ' + context.commit_sha.slice(0, 10) }
-    }
+  const snippet = Number(match[2])
+  const line = Number(match[3])
+  const location = context?.locations[snippet - 1]
+  if (!context || context.commit_sha !== match[1] || !location?.path || !validLine(line)
+    || !validLine(location.start_line) || !validLine(location.end_line)
+    || line < location.start_line || line > location.end_line) return { text: id }
+
+  const sha = context.commit_sha
+  const text = location.path + ':' + line + ' · ' + sha.slice(0, 10)
+  const rows = data.verified_code_evidence
+  if (rows == null) return { text }
+
+  const revision = data.git_revision
+  const deployed = context.deployed_at
+  const frame = location.line_number
+  const numbers = location.log_line_numbers
+  const hits = rows.filter(row => row.commit_sha === sha && row.snippet_id === snippet && row.line_number === line)
+  if (hits.length !== 1 || hits[0]?.path !== location.path || context.status !== 'available'
+    || revision?.status !== 'verified' || revision.commit_sha !== sha || !revision.deployed_at
+    || !deployed || revision.deployed_at !== deployed || !Number.isFinite(Date.parse(deployed))
+    || !frame || !Number.isSafeInteger(frame) || frame < location.start_line || frame > location.end_line
+    || !numbers?.length || !numbers.every(validLine)) return { text: id }
+
+  const traces = new Map(data.stack_traces?.map(trace => [trace.log_line_number, trace]))
+  if (!numbers.every(number => traces.has(number))) return { text: id }
+  const logs = [...new Set(numbers)].map(number => ({ line: number, exception: traces.get(number)?.exception_type }))
+  return { text, source: { path: location.path, line, sha, deployed, frame, changed: location.changed_in_deployment, logs } }
+}
+
+export function reference(id: string, data: Data): EvidenceLink {
+  const match = /^log:([1-9]\d*)$/.exec(id)
+  if (match) {
+    const line = Number(match[1])
+    return validLine(line) ? { text: id, line } : { text: id }
   }
+  const code = /^code:([a-f0-9]{40}|[a-f0-9]{64}):([1-9]\d*):([1-9]\d*)$/.exec(id)
+  if (code) return sourceReference(id, code, data)
   const commit = data.git?.commits.find(row => 'git:' + row.commit_sha === id)
   if (commit) return { text: commit.commit_sha.slice(0, 10) + ' · ' + commit.summary }
   const request = data.api_errors.find(row => 'api:' + row.request_id === id)
-  if (request) return { text: [request.method, request.route, request.status_code].join(' '), line: request.line_number }
+  if (request) {
+    const text = [request.method, request.route, request.status_code].join(' ')
+    return validLine(request.line_number) ? { text, line: request.line_number } : { text }
+  }
   return { text: id }
 }

@@ -3,9 +3,10 @@ import { ArrowLeft, ArrowUpRight, FileText, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { call } from '../../shared/client'
 import { Button, Dialog } from '../../shared/ui'
-import { active, phase, reference, reportFor, type Detail, type GenerationAttempt, type ModelStep } from './data'
+import { active, phase, reportFor, type Detail, type GenerationAttempt, type ModelStep } from './data'
 import { Badge, Feedback, Loading, Stamp, useDesk, useLoad, useTask } from './shared'
 import { Refresh } from './Lists'
+import { EvidenceReferences } from './EvidenceReferences'
 
 function Evidence({ id, line, close }: { id: string; line: number; close: () => void }) {
   const { t } = useTranslation()
@@ -132,6 +133,7 @@ function Results({ run, inspect }: { run: Detail; inspect: (line: number) => voi
       {data.agent_metrics?.cost && <span>{t('credits')} · {data.agent_metrics.cost.credits}</span>}
     </div>
     <GenerationHistory steps={data.agent_metrics?.steps} attempts={data.generation_attempts ?? []} failed={run.status === 'failed'} fallback={data.fallback_reason}/>
+    {!data.final_report && data.code_analysis?.status === 'failed' && <p role="status">{t('sourceReviewFailed')}</p>}
     {report?.assessment === 'insufficient_evidence' && <p>{t('insufficient')}</p>}
     {report?.sections.map(section => (
       <article key={section.source} className="op-section">
@@ -143,14 +145,7 @@ function Results({ run, inspect }: { run: Detail; inspect: (line: number) => voi
         {section.findings.map((finding, i) => <div key={i} className="op-finding">
           <span className="micro">{t('confidence')} · {t(finding.confidence)}</span>
           <p>{finding.explanation}</p>
-          <div className="op-references">
-            {finding.evidence_ids.map((id, index) => {
-              const ref = reference(id, data)
-              const line = ref.line
-              return line ? <button key={index} onClick={() => inspect(line)}>{ref.text}<ArrowUpRight size={14}/></button>
-                : <code key={index}>{ref.text}</code>
-            })}
-          </div>
+          <EvidenceReferences ids={finding.evidence_ids} data={data} inspect={inspect}/>
         </div>)}
       </article>
     ))}

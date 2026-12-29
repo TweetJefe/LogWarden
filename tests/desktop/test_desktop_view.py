@@ -209,3 +209,48 @@ def test_code_section_shows_deployed_path_and_line_without_log_link(desktop_root
         assert "line-12" not in text.tag_names()
     finally:
         ui.close()
+
+
+def test_verified_code_has_distinct_frame_and_log_links(desktop_root):
+    ui = Desktop(desktop_root)
+    run_id = uuid4()
+    date = "2026-01-03T08:15:00Z"
+    sha = "b" * 40
+    section = dict(source="code", status="completed", summary="Pool wait", findings=[
+        dict(explanation="Pool contention", confidence="low", evidence_ids=[f"code:{sha}:1:11"]),
+    ])
+    run = InvestigationDetail(
+        id=run_id, incident_id=uuid4(), status="completed", created_at=date, queued_at=date,
+        started_at=date, finished_at=date, model_provider="openrouter", model_name="vendor/model",
+        error_message=None, result={
+            "analyzed_lines": 1, "errors": [],
+            "git_revision": dict(status="verified", commit_sha=sha, deployed_at=date),
+            "stack_traces": [dict(log_line_number=87, language="python", frames=[
+                dict(file_path="db.py", line_number=12),
+            ])],
+            "code_context": dict(commit_sha=sha, deployed_at=date, status="available", locations=[
+                dict(path="src/db.py", start_line=10, end_line=15, line_number=12, log_line_numbers=[87]),
+            ]),
+            "verified_code_evidence": [dict(commit_sha=sha, snippet_id=1, path="src/db.py", line_number=11)],
+            "code_analysis": dict(investigation_id=run_id, agent="code", status="completed",
+                                  summary=section["summary"], findings=section["findings"]),
+            "final_report": {
+                "context": dict(investigation_id=run_id, service_name="demo", window_start=date, window_end=date),
+                "assessment": "hypotheses", "next_steps": [],
+                "sections": [dict(source="log", status="completed", summary="Timeout", findings=[]), section],
+            },
+        },
+    )
+    try:
+        text = tk.Text(desktop_root)
+        ui.render_result(text, run, lambda line: None)
+        content = text.get("1.0", "end")
+        assert "src/db.py:11" in content and sha in content and "Stack frame at line 12" in content
+        assert text.tag_ranges("line-87") and not text.tag_ranges("line-11") and not text.tag_ranges("line-12")
+        run.result.verified_code_evidence = ()
+        text = tk.Text(desktop_root)
+        ui.render_result(text, run, lambda line: None)
+        assert "Source reference unavailable" in text.get("1.0", "end")
+        assert not text.tag_ranges("line-87")
+    finally:
+        ui.close()
