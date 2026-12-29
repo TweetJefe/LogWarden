@@ -32,6 +32,7 @@ class Permission(StrEnum):
     SERVICE_READ = "service:read"
     SERVICE_MANAGE = "service:manage"
     PROVIDER_MANAGE = "provider:manage"
+    GIT_CONNECTION_MANAGE = "git_connection:manage"
     MODEL_PROFILE_READ = "model_profile:read"
     MODEL_PROFILE_MANAGE = "model_profile:manage"
 
@@ -70,6 +71,7 @@ _ADMIN = _ENGINEER | {
     Permission.AUDIT_READ,
     Permission.SERVICE_MANAGE,
     Permission.PROVIDER_MANAGE,
+    Permission.GIT_CONNECTION_MANAGE,
     Permission.MODEL_PROFILE_MANAGE,
 }
 

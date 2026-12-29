@@ -15,6 +15,7 @@ def audit(
     user_id: UUID | None = None,
     target_user_id: UUID | None = None,
     provider_id: UUID | None = None,
+    git_connection_id: UUID | None = None,
     profile_id: UUID | None = None,
     scope: LoginScope | None = None,
     permission: Permission | None = None,
@@ -32,6 +33,8 @@ def audit(
         record["provider_id"] = str(provider_id)
     if permission is not None:
         record["permission"] = permission.value
+    if git_connection_id is not None:
+        record["git_connection_id"] = str(git_connection_id)
     if profile_id is not None:
         record["profile_id"] = str(profile_id)
     if scope is not None:

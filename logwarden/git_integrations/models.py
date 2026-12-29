@@ -2,9 +2,9 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, String, UniqueConstraint, func, text, true,
+    BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, LargeBinary, String, UniqueConstraint, func, text, true,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from logwarden.db.base import Base
 from logwarden.git_integrations.enums import GitProviderType, RepositoryVisibility
@@ -22,6 +22,8 @@ class GitConnection(Base):
         )
     )
     base_url: Mapped[str] = mapped_column(String(2048))
+    encrypted_token: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True, deferred_raiseload=True)
+    has_token: Mapped[bool] = column_property(encrypted_token.is_not(None))
     is_enabled: Mapped[bool] = mapped_column(server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -30,6 +32,10 @@ class GitConnection(Base):
 
     __table_args__ = (
         Index("uq_git_connections_name", func.lower(name), unique=True),
+        CheckConstraint(
+            "encrypted_token IS NULL OR octet_length(encrypted_token) BETWEEN 30 AND 4125",
+            name="ck_git_connections_token_size",
+        ),
         CheckConstraint("name = btrim(name) AND name <> ''", name="ck_git_connections_name"),
         CheckConstraint(
             "(provider_type = 'github' AND base_url = 'https://github.com') OR "

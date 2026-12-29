@@ -1,6 +1,6 @@
 import base64
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -42,6 +42,12 @@ def test_master_secret_not_exported():
     settings = Settings(_env_file=None, database_url="unused", provider_encryption_key=key)
     assert "provider_encryption_key" not in settings.model_dump()
     assert key.get_secret_value() not in repr(settings)
+
+
+def test_read_existing_provider_ciphertext_after_shared_storage_extraction():
+    key = SecretStr(base64.urlsafe_b64encode(bytes(range(32))).decode("ascii"))
+    encrypted = bytes.fromhex("0143f5bb50b1009177aff73346a54eb46ae48643382872613af5271c5f392971a097044c361ef815")
+    assert decrypt_api_key(key, UUID(int=1), CONFIG, encrypted) == SecretStr("compat-test")
 
 
 def test_ciphertext_is_fresh_and_bound_to_the_connection():

@@ -7,26 +7,10 @@ from sqlalchemy.exc import IntegrityError
 from logwarden.git_integrations.enums import GitProviderType, RepositoryVisibility
 from logwarden.git_integrations.models import GitConnection, GitRepository
 from logwarden.git_integrations.schemas import (
-    GitConnectionCreate, GitConnectionResponse, GitRepositoryCreate, GitRepositoryResponse,
+    GitConnectionResponse, GitRepositoryCreate, GitRepositoryResponse,
 )
 
 pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture
-async def connections(session):
-    async with session.begin():
-        db = await session.connection()
-        await db.run_sync(GitConnection.__table__.create)
-        await db.run_sync(GitRepository.__table__.create)
-        github = GitConnection(name="Team", provider_type=GitProviderType.GITHUB, base_url="https://github.com")
-        settings = GitConnectionCreate(
-            name="Company", provider_type=GitProviderType.GITLAB, base_url="https://git.example.org/gitlab/",
-        )
-        gitlab = GitConnection(**settings.model_dump())
-        session.add_all([github, gitlab])
-        await session.flush()
-        return github.id, gitlab.id
 
 
 async def test_repository_identity_survives_rename_and_is_scoped_to_connection(session, connections):
@@ -41,7 +25,7 @@ async def test_repository_identity_survives_rename_and_is_scoped_to_connection(s
         gitlab = GitConnectionResponse.model_validate(await session.get(GitConnection, gitlab_id))
         assert gitlab.base_url == "https://git.example.org/gitlab"
         assert set(gitlab.model_dump()) == {
-            "id", "name", "provider_type", "base_url", "is_enabled", "created_at", "updated_at",
+            "id", "name", "provider_type", "base_url", "is_enabled", "has_token", "created_at", "updated_at",
         }
         repo = GitRepository(**data.model_dump())
         other = GitRepository(

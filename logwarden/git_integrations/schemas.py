@@ -3,7 +3,7 @@ from typing import Annotated, Self
 from uuid import UUID
 
 from pydantic import (
-    AfterValidator, AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationInfo,
+    AfterValidator, AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationInfo,
     field_validator, model_validator,
 )
 
@@ -71,8 +71,24 @@ class GitConnectionUpdate(BaseModel):
 class GitConnectionResponse(GitConnectionSettings):
     id: UUID
     base_url: str = Field(max_length=2048)
+    has_token: bool
     created_at: AwareDatetime
     updated_at: AwareDatetime
+
+
+class GitTokenUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    token: SecretStr | None = Field(exclude=True, repr=False, description="Set a token or send null to remove it.")
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, token: SecretStr | None) -> SecretStr | None:
+        if token is not None:
+            value = token.get_secret_value()
+            if not 1 <= len(value) <= 4096 or not value.isascii() or not value.isprintable() or " " in value:
+                raise ValueError("Invalid Git access token")
+        return token
 
 
 class GitRepositoryMetadata(BaseModel):
