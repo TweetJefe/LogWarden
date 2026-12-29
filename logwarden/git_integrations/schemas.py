@@ -91,10 +91,13 @@ class GitTokenUpdate(BaseModel):
         return token
 
 
+GitExternalId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
+
+
 class GitRepositoryMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True, hide_input_in_errors=True)
 
-    external_id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    external_id: GitExternalId
     full_path: str = Field(min_length=3, max_length=1024, pattern=r"^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)+$")
     default_branch: str | None = Field(default=None, min_length=1, max_length=512)
     visibility: RepositoryVisibility

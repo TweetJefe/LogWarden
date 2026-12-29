@@ -1,7 +1,5 @@
 import base64
 import logging
-import os
-from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -13,33 +11,12 @@ from logwarden.auth.exceptions import PermissionDeniedError
 from logwarden.git_integrations.credentials import GitCredentialService, resolve_git_credentials
 from logwarden.git_integrations.exceptions import GitConnectionNotFoundError, GitCredentialError
 from logwarden.git_integrations.models import GitConnection
-from logwarden.git_integrations.repository import GitConnectionRepository
 from logwarden.git_integrations.schemas import GitTokenUpdate
 from logwarden.users.enums import UserRole
-from logwarden.users.schemas import UserResponse
 
 pytestmark = pytest.mark.anyio
 TOKEN = SecretStr("test-git-token")
 REPLACEMENT = SecretStr("replacement-test-token")
-
-
-@pytest.fixture
-def key():
-    return SecretStr(base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"))
-
-
-@pytest.fixture
-def admin():
-    now = datetime.now(UTC)
-    return UserResponse(
-        id=uuid4(), username="admin", role=UserRole.ADMIN, is_active=True,
-        created_at=now, updated_at=now, last_login_at=None,
-    )
-
-
-@pytest.fixture
-def repository(session, connections):
-    return GitConnectionRepository(session)
 
 
 @pytest.mark.parametrize("data", [

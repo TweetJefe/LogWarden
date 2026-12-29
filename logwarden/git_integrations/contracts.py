@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar, Protocol, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from logwarden.git_integrations.enums import GitProviderType
+from logwarden.git_integrations.schemas import GitExternalId, GitRepositoryMetadata
+
+if TYPE_CHECKING:
+    import httpx
+
+    from logwarden.git_integrations.credentials import GitCredentials
+
+MAX_PAGE_SIZE = 100
+
+
+class GitAccount(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    external_id: GitExternalId
+    login: str = Field(min_length=1, max_length=255, pattern=r"^[^\s\p{C}]+$")
+
+
+class GitRepositoryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, str_strip_whitespace=True)
+
+    page: int = Field(default=1, ge=1, le=2**31 - 1)
+    per_page: int = Field(default=25, ge=1, le=MAX_PAGE_SIZE)
+    search: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"^[^\p{C}]+$")
+
+
+class GitRepositoryPage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    items: tuple[GitRepositoryMetadata, ...] = Field(max_length=MAX_PAGE_SIZE)
+    has_more: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def check_repositories(self) -> Self:
+        if len({item.external_id for item in self.items}) != len(self.items):
+            raise ValueError("Duplicate repository ID in provider response")
+        return self
+
+
+class GitProvider(Protocol):
+    provider_type: ClassVar[GitProviderType]
+
+    def __init__(self, credentials: GitCredentials, *, client: httpx.AsyncClient) -> None: ...
+
+    async def check_connection(self) -> GitAccount: ...
+
+    async def list_repositories(self, query: GitRepositoryQuery) -> GitRepositoryPage: ...
+
+    async def get_repository(self, external_id: GitExternalId) -> GitRepositoryMetadata: ...
