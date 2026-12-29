@@ -5,6 +5,7 @@ from logwarden.core.config import Settings
 from logwarden.db.base import Base
 from logwarden.detection.models import Detection, DetectionRule
 from logwarden.evidence.models import Evidence
+from logwarden.git_integrations.models import GitConnection, GitRepository
 from logwarden.incidents.models import Incident, IncidentStatusChange
 from logwarden.investigations.models import Investigation
 from sqlalchemy import engine_from_config
