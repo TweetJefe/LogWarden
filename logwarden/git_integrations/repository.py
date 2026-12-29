@@ -3,8 +3,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from logwarden.git_integrations.models import GitConnection
-from logwarden.git_integrations.schemas import GitConnectionCreate, GitConnectionFilters, GitConnectionUpdate
+from logwarden.git_integrations.contracts import GitRepositoryQuery
+from logwarden.git_integrations.models import GitConnection, GitRepository
+from logwarden.git_integrations.schemas import (
+    GitConnectionCreate, GitConnectionFilters, GitConnectionUpdate, GitRepositoryCreate,
+)
 
 
 class GitConnectionRepository:
@@ -50,3 +53,29 @@ class GitConnectionRepository:
         ).execution_options(populate_existing=True)
         row = (await self.session.execute(statement)).one_or_none()
         return (row[0], row[1]) if row else None
+
+    async def find_imported(self, connection_id: UUID, external_id: int) -> GitRepository | None:
+        statement = select(GitRepository).where(
+            GitRepository.connection_id == connection_id, GitRepository.external_id == external_id,
+        ).execution_options(populate_existing=True)
+        return await self.session.scalar(statement)
+
+    async def save_repository(self, repository: GitRepository | None, data: GitRepositoryCreate) -> GitRepository:
+        if repository is None:
+            repository = GitRepository(**data.model_dump())
+            self.session.add(repository)
+        else:
+            repository.full_path = data.full_path
+            repository.default_branch = data.default_branch
+            repository.visibility = data.visibility
+        await self.session.flush()
+        await self.session.refresh(repository)
+        return repository
+
+    async def list_imported(self, connection_id: UUID, query: GitRepositoryQuery) -> list[GitRepository]:
+        statement = select(GitRepository).where(GitRepository.connection_id == connection_id)
+        if query.search is not None:
+            statement = statement.where(GitRepository.full_path.icontains(query.search, autoescape=True))
+        statement = statement.order_by(GitRepository.full_path, GitRepository.external_id)
+        statement = statement.limit(query.per_page + 1).offset((query.page - 1) * query.per_page)
+        return list(await self.session.scalars(statement))

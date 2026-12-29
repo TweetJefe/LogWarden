@@ -8,7 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from logwarden.auth.audit import audit
 from logwarden.core.config import Settings
 from logwarden.git_integrations.contracts import (
-    GitConnectionCheck, GitOperationStatus, GitProvider, GitRepositoryDiscovery, GitRepositoryLookup, GitRepositoryQuery,
+    GitConnectionCheck, GitOperationStatus, GitProvider, GitRepositoryDiscovery, GitRepositoryImportResult,
+    GitRepositoryLookup, GitRepositoryQuery, ImportedRepositoryPage,
 )
 from logwarden.git_integrations.credentials import GitCredentialService
 from logwarden.git_integrations.exceptions import (
@@ -18,7 +19,8 @@ from logwarden.git_integrations.models import GitConnection
 from logwarden.git_integrations.providers import open_git_provider
 from logwarden.git_integrations.repository import GitConnectionRepository
 from logwarden.git_integrations.schemas import (
-    GitConnectionCreate, GitConnectionFilters, GitConnectionResponse, GitConnectionUpdate, GitExternalId, GitTokenUpdate,
+    GitConnectionCreate, GitConnectionFilters, GitConnectionResponse, GitConnectionUpdate, GitExternalId,
+    GitRepositoryCreate, GitRepositoryResponse, GitTokenUpdate,
 )
 from logwarden.users.schemas import UserResponse
 
@@ -122,3 +124,38 @@ class GitConnectionService:
         event = "git.repository.lookup" if status == "ok" else "git.repository.lookup_failed"
         audit(event, user_id=self.actor.id, git_connection_id=connection_id)
         return GitRepositoryLookup(status=status, latency_ms=latency, repository=repository)
+
+    async def import_repository(self, connection_id: UUID, external_id: GitExternalId) -> GitRepositoryImportResult:
+        async with self.repository.session.begin():
+            connection = GitConnectionResponse.model_validate(await self._get(connection_id))
+            previous = await self.repository.find_imported(connection_id, external_id)
+            revision = previous.updated_at if previous is not None else None
+
+        status, metadata, latency = await self._call_provider(
+            connection_id, lambda provider: provider.get_repository(external_id),
+        )
+        if metadata is None:
+            audit("git.repository.import_failed", user_id=self.actor.id, git_connection_id=connection_id)
+            return GitRepositoryImportResult(status=status, latency_ms=latency)
+
+        async with self._write():
+            current = await self._get(connection_id, lock=True)
+            if GitConnectionResponse.model_validate(current) != connection:
+                raise GitConnectionConflictError("Git connection changed during import. Try again.")
+            data = GitRepositoryCreate(connection_id=connection_id, **metadata.model_dump())
+            existing = await self.repository.find_imported(connection_id, external_id)
+            current_revision = existing.updated_at if existing is not None else None
+            if current_revision != revision and (existing is None or GitRepositoryCreate.model_validate(existing) != data):
+                raise GitConnectionConflictError("Repository changed during import. Try again.")
+            saved = GitRepositoryResponse.model_validate(await self.repository.save_repository(existing, data))
+        audit("git.repository.imported", user_id=self.actor.id, git_connection_id=connection_id)
+        return GitRepositoryImportResult(status="ok", latency_ms=latency, repository=saved)
+
+    async def list_imported(self, connection_id: UUID, query: GitRepositoryQuery) -> ImportedRepositoryPage:
+        async with self.repository.session.begin():
+            await self._get(connection_id)
+            rows = await self.repository.list_imported(connection_id, query)
+            return ImportedRepositoryPage(
+                page=query.page, per_page=query.per_page, has_more=len(rows) > query.per_page,
+                items=tuple(GitRepositoryResponse.model_validate(row) for row in rows[:query.per_page]),
+            )

@@ -52,6 +52,8 @@ ROUTES = [
     ("POST", GIT_PATH + "/test", Permission.GIT_CONNECTION_MANAGE, None, 200),
     ("GET", GIT_PATH + "/repositories", Permission.GIT_CONNECTION_MANAGE, None, 200),
     ("GET", GIT_PATH + "/repositories/{external_id}", Permission.GIT_CONNECTION_MANAGE, None, 200),
+    ("POST", GIT_PATH + "/imported-repositories", Permission.GIT_CONNECTION_MANAGE, {"external_id": 42}, 200),
+    ("GET", GIT_PATH + "/imported-repositories", Permission.GIT_CONNECTION_MANAGE, None, 200),
     ("DELETE", GIT_PATH, Permission.GIT_CONNECTION_MANAGE, None, 204),
     ("GET", "/model-profiles", Permission.MODEL_PROFILE_READ, None, 200),
     ("GET", PROFILE_PATH, Permission.MODEL_PROFILE_READ, None, 200),

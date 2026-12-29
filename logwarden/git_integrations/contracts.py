@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logwarden.git_integrations.enums import GitProviderErrorCode, GitProviderType
-from logwarden.git_integrations.schemas import GitExternalId, GitRepositoryMetadata
+from logwarden.git_integrations.schemas import GitExternalId, GitRepositoryMetadata, GitRepositoryResponse
 
 if TYPE_CHECKING:
     import httpx
@@ -67,6 +67,25 @@ class GitRepositoryLookup(BaseModel):
     status: GitOperationStatus
     latency_ms: int | None = Field(default=None, ge=0)
     repository: GitRepositoryMetadata | None = None
+
+
+class GitRepositoryImport(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    external_id: GitExternalId
+
+
+class GitRepositoryImportResult(BaseModel):
+    status: GitOperationStatus
+    latency_ms: int | None = Field(default=None, ge=0)
+    repository: GitRepositoryResponse | None = None
+
+
+class ImportedRepositoryPage(BaseModel):
+    page: int
+    per_page: int
+    items: tuple[GitRepositoryResponse, ...] = Field(max_length=MAX_PAGE_SIZE)
+    has_more: bool
 
 
 class GitProvider(Protocol):

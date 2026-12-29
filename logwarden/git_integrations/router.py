@@ -5,7 +5,8 @@ from fastapi import APIRouter, Path, Query, status
 
 from logwarden.auth.authorization import AUTHORIZATION_RESPONSES
 from logwarden.git_integrations.contracts import (
-    GitConnectionCheck, GitRepositoryDiscovery, GitRepositoryFilters, GitRepositoryLookup,
+    GitConnectionCheck, GitRepositoryDiscovery, GitRepositoryFilters, GitRepositoryImport,
+    GitRepositoryImportResult, GitRepositoryLookup, ImportedRepositoryPage,
 )
 from logwarden.git_integrations.dependencies import GitConnectionServiceDependency
 from logwarden.git_integrations.schemas import (
@@ -56,6 +57,27 @@ async def get_git_repository(
     connection_id: UUID, external_id: Annotated[int, Path(gt=0, le=2**63 - 1)], service: GitConnectionServiceDependency,
 ) -> GitRepositoryLookup:
     return await service.get_repository(connection_id, external_id)
+
+
+@router.post(
+    "/{connection_id}/imported-repositories",
+    responses=NOT_FOUND | TOKEN_UNAVAILABLE | {409: {"description": "Git connection or repository changed during import"}},
+    description="Fetch current metadata and save or refresh the repository. Only status ok confirms a saved import.",
+)
+async def import_git_repository(
+    connection_id: UUID, data: GitRepositoryImport, service: GitConnectionServiceDependency,
+) -> GitRepositoryImportResult:
+    return await service.import_repository(connection_id, data.external_id)
+
+
+@router.get(
+    "/{connection_id}/imported-repositories", responses=NOT_FOUND,
+    description="List saved metadata without contacting the Git provider. Search matches the saved path.",
+)
+async def list_imported_git_repositories(
+    connection_id: UUID, filters: Annotated[GitRepositoryFilters, Query()], service: GitConnectionServiceDependency,
+) -> ImportedRepositoryPage:
+    return await service.list_imported(connection_id, filters)
 
 
 @router.patch("/{connection_id}", responses=NOT_FOUND | DUPLICATE)
